@@ -8,7 +8,7 @@
   <description>
     <p>A no-code environment for creating Atari 2600 games using Blockly and batari Basic: blocks for the game logic, editors for sprites, playfields, title screens, text, sound and music, and an emulator to play the result.</p>
   </description>
-  <url type="homepage">https://github.com/haroldo-ok/vcs-game-maker</url>
+  <url type="homepage">https://github.com/AbstractPolygon/vcs-game-maker-absply</url>
   <launchable type="desktop-id">io.github.AbstractPolygon.VCSGameMaker.desktop</launchable>
   <content_rating type="oars-1.1"/>
   <categories>
