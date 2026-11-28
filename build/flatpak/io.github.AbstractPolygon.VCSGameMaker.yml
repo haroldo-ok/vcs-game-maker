@@ -1,7 +1,8 @@
 # The Flatpak of VCS Game Maker: the Electron program the packager built (out/*-linux-*), with the Electron base app of Flathub
 # (zypak-wrapper starts it inside the Flatpak sandbox). .github/workflows/flatpak.yml copies this folder next to the built program and
-# fills in APP_DIR (the packaged program) before it runs flatpak-builder.
-app-id: io.github.haroldo_ok.VCSGameMaker
+# fills in APP_DIR (the packaged program) before it runs flatpak-builder; the workflows also copy LICENSE and LICENSE-MIT-haroldo
+# from the top of the repo into that folder.
+app-id: io.github.AbstractPolygon.VCSGameMaker
 runtime: org.freedesktop.Platform
 runtime-version: '24.08'
 sdk: org.freedesktop.Sdk
@@ -26,9 +27,11 @@ modules:
       - install -d /app/vcs-game-maker
       - cp -a app/. /app/vcs-game-maker/
       - install -Dm755 vcs-game-maker.sh /app/bin/vcs-game-maker
-      - install -Dm644 io.github.haroldo_ok.VCSGameMaker.desktop /app/share/applications/io.github.haroldo_ok.VCSGameMaker.desktop
-      - install -Dm644 io.github.haroldo_ok.VCSGameMaker.metainfo.xml /app/share/metainfo/io.github.haroldo_ok.VCSGameMaker.metainfo.xml
-      - install -Dm644 icon-512.png /app/share/icons/hicolor/512x512/apps/io.github.haroldo_ok.VCSGameMaker.png
+      - install -Dm644 io.github.AbstractPolygon.VCSGameMaker.desktop /app/share/applications/io.github.AbstractPolygon.VCSGameMaker.desktop
+      - install -Dm644 io.github.AbstractPolygon.VCSGameMaker.metainfo.xml /app/share/metainfo/io.github.AbstractPolygon.VCSGameMaker.metainfo.xml
+      - install -Dm644 icon-512.png /app/share/icons/hicolor/512x512/apps/io.github.AbstractPolygon.VCSGameMaker.png
+      - install -Dm644 LICENSE $FLATPAK_DEST/share/licenses/$FLATPAK_ID/LICENSE
+      - install -Dm644 LICENSE-MIT-haroldo $FLATPAK_DEST/share/licenses/$FLATPAK_ID/LICENSE-MIT-haroldo
     sources:
       - type: dir
         path: APP_DIR
@@ -36,8 +39,12 @@ modules:
       - type: file
         path: vcs-game-maker.sh
       - type: file
-        path: io.github.haroldo_ok.VCSGameMaker.desktop
+        path: io.github.AbstractPolygon.VCSGameMaker.desktop
       - type: file
-        path: io.github.haroldo_ok.VCSGameMaker.metainfo.xml
+        path: io.github.AbstractPolygon.VCSGameMaker.metainfo.xml
       - type: file
         path: icon-512.png
+      - type: file
+        path: LICENSE
+      - type: file
+        path: LICENSE-MIT-haroldo

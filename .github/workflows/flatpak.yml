@@ -36,15 +36,17 @@ jobs:
           echo "Packaged program: $app"
           mkdir flatpak-work
           cp -a build/flatpak/. flatpak-work/
-          sed -i "s#APP_DIR#$app#" flatpak-work/io.github.haroldo_ok.VCSGameMaker.yml
+          cp LICENSE LICENSE-MIT-haroldo flatpak-work/
+          sed -i "s#APP_DIR#$app#" flatpak-work/io.github.AbstractPolygon.VCSGameMaker.yml
           cd flatpak-work
-          flatpak-builder --user --install-deps-from=flathub --force-clean --repo=repo build-dir io.github.haroldo_ok.VCSGameMaker.yml
-          flatpak build-bundle repo "../VCS-Game-Maker-Linux-${{ matrix.arch }}.flatpak" io.github.haroldo_ok.VCSGameMaker
+          flatpak-builder --user --install-deps-from=flathub --force-clean --repo=repo build-dir io.github.AbstractPolygon.VCSGameMaker.yml
+          flatpak build-bundle repo "../VCS-Game-Maker-Linux-${{ matrix.arch }}.flatpak" io.github.AbstractPolygon.VCSGameMaker
       # The program has to be in the installed Flatpak (the window itself needs a display, so it is not started here).
       - name: Install the bundle and look for the program
         run: |
           flatpak install --user -y --bundle "VCS-Game-Maker-Linux-${{ matrix.arch }}.flatpak"
-          flatpak run --command=ls io.github.haroldo_ok.VCSGameMaker -l /app/vcs-game-maker/vcs-game-maker
+          flatpak run --command=ls io.github.AbstractPolygon.VCSGameMaker -l /app/vcs-game-maker/vcs-game-maker
+          flatpak run --command=ls io.github.AbstractPolygon.VCSGameMaker -l /app/share/licenses/io.github.AbstractPolygon.VCSGameMaker
       - uses: actions/upload-artifact@v7
         with:
           name: flatpak-${{ matrix.arch }}

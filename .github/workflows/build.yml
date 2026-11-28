@@ -89,9 +89,10 @@ jobs:
           flatpak remote-add --user --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
           mkdir flatpak-work
           cp -a build/flatpak/. flatpak-work/
-          sed -i "s#APP_DIR#$app#" flatpak-work/io.github.haroldo_ok.VCSGameMaker.yml
+          cp LICENSE LICENSE-MIT-haroldo flatpak-work/
+          sed -i "s#APP_DIR#$app#" flatpak-work/io.github.AbstractPolygon.VCSGameMaker.yml
           mkdir -p out/make/flatpak
-          (cd flatpak-work && flatpak-builder --user --install-deps-from=flathub --force-clean --repo=repo build-dir io.github.haroldo_ok.VCSGameMaker.yml && flatpak build-bundle repo "$OLDPWD/out/make/flatpak/VCS-Game-Maker-Linux-$arch.flatpak" io.github.haroldo_ok.VCSGameMaker)
+          (cd flatpak-work && flatpak-builder --user --install-deps-from=flathub --force-clean --repo=repo build-dir io.github.AbstractPolygon.VCSGameMaker.yml && flatpak build-bundle repo "$OLDPWD/out/make/flatpak/VCS-Game-Maker-Linux-$arch.flatpak" io.github.AbstractPolygon.VCSGameMaker)
       - name: Put the snap files together
         if: runner.os == 'Linux'
         run: |
