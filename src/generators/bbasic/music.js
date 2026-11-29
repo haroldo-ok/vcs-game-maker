@@ -1,9 +1,11 @@
 'use strict';
 
 import {isPxe} from '../../utils/pxe';
+import {SUBROUTINE_END_MARK, subroutineEndLabel} from './return-kind';
+import {chipNoteRegister} from './dpcplus-audio';
 import {chunk} from 'lodash';
 
-import {findSongById, processSongsStorageDefaults, DEFAULT_PATTERN_STEPS, LENGTH_UNITS_PER_STEP} from '../../blocks/music';
+import {findSongById, processSongsStorageDefaults, DEFAULT_PATTERN_STEPS, LENGTH_UNITS_PER_STEP, LANE_CHANNEL, songClips} from '../../blocks/music';
 import {functionCallDiscardVarName} from '../../blocks/function';
 import {processSoundEffectsStorageDefaults, DEFAULT_ARPEGGIO_DIVISION, DEFAULT_NOISE_PRIORITY} from '../../blocks/soundfx';
 import {MAX_DATA_TABLE_VALUES} from '../../blocks/data';
@@ -32,8 +34,9 @@ export const setMusicDpcPlusPlan = (plan) => {
 };
 // The channel a track plays on: the chip's channels 2 and 3 only exist while the chip plays the sounds (any other channel
 // number is channel 0), channel 1 is always the TIA's.
-const trackChannel = (track) => {
-  const channel = Number(track.channel) || 0;
+// A row set to "Any (lane)" (LANE_CHANNEL) plays on the channel of the lane its clip is on (lane, see songClips).
+const trackChannel = (track, lane = 0) => {
+  const channel = track.channel === LANE_CHANNEL ? Number(lane) || 0 : Number(track.channel) || 0;
   if (channel === 1) return 1;
   return channel >= 2 && dpcPlusPlan && dpcPlusPlan.isChannel(channel) ? channel : 0;
 };
@@ -201,6 +204,21 @@ export const musicPageVarName = (channel) => `musicCh${channel}Page`;
 // since the same pattern (and so the same starting page) can be reached from
 // more than one sequence position.
 export const musicSeqPosVarName = (channel) => `musicCh${channel}SeqPos`;
+// A channel's page, list position and repeats left in one byte (see musicPosLayout).
+export const musicPosVarName = (channel) => `musicCh${channel}Pos`;
+// How a channel's page, list position and repeats left are kept: packed in one byte (musicPosVarName) where they fit in 8 bits, the page in
+// the low bits, the position above it and the repeats left above that, each as few bits as the songs need (the page: up to the channel's
+// pages; the position: up to the longest list, which it counts to; the repeats: up to the most an entry starts with). Not packed (the page,
+// position and shared repeat variables, as before) when they do not fit, or when no more than one of the three is needed.
+const bitsFor = (max) => (max <= 0 ? 0 : Math.floor(Math.log2(max)) + 1);
+export const musicPosLayout = (songs, channel, pageCount, multiSeq, hasRepeats) => {
+  const pageBits = pageCount > 1 ? bitsFor(pageCount - 1) : 0;
+  const seqBits = multiSeq ? bitsFor(Math.max(1, ...songs.map((song) => song.sequenceLengths[channel] ?? song.sequenceLength))) : 0;
+  const repBits = multiSeq && hasRepeats ? bitsFor(Math.max(0, ...songs.map((song) => (song.repeatsMax || {})[channel] || 0))) : 0;
+  const packed = [pageBits, seqBits, repBits].filter(Boolean).length >= 2 && pageBits + seqBits + repBits <= 8;
+  return {packed, pageBits, seqBits, repBits, seqShift: pageBits, repShift: pageBits + seqBits, pageMask: (1 << pageBits) - 1,
+    seqMask: ((1 << seqBits) - 1) << pageBits, repMask: ((1 << repBits) - 1) << (pageBits + seqBits)};
+};
 // Only reserved/used for a project where some included song's  Sequence
 // list actually repeats a pattern several times in a row (see
 // resolveProjectMusic's  groups/sequenceRepeatCount, and blocks/music.js's
@@ -339,8 +357,14 @@ export const primaryChannelFor = (resolvedSong) => String(Math.min(...[...resolv
 // position" mental model). Out-of-range (chip deleted, or the number was
 // never valid) resolves to -1, same as a not-found lookup always has.
 export const chipIdToSeqIndex = (rawSong, chipId) => {
-  const sequence = (rawSong && rawSong.sequence) || [];
-  return chipId >= 1 && chipId <= sequence.length ? chipId - 1 : -1;
+  const count = rawSong ? songClips(rawSong).length : 0;
+  return chipId >= 1 && chipId <= count ? chipId - 1 : -1;
+};
+// Where a chip's (a clip's) events are told: the channel whose list has it and its place there (see clipPlaces in resolveProjectMusic), or null.
+// For a song made before the playlist, the song's lowest channel and the chip's place in the sequence, as before.
+const clipPlace = (resolvedSong, rawSong, chipId) => {
+  const index = chipIdToSeqIndex(rawSong, chipId);
+  return index === -1 ? null : (resolvedSong.clipPlaces || [])[index] || null;
 };
 
 export const resolveMusicEventFlags = (workspace, music, notePlayedIndexById = new Map()) => {
@@ -371,11 +395,12 @@ export const resolveMusicEventFlags = (workspace, music, notePlayedIndexById = n
         // itself decided to include this song (e.g. it's referenced by some
         // "Play song" block somewhere) - a chip-finished watch on a song
         // nothing ever plays has no runtime signal to hook into either.
-        const resolvedSong = music && seqIndex !== -1 && music.songs.find((s) => s.songId === songId);
-        if (!resolvedSong) return;
+        const resolvedSong = music && seqIndex !== -1 && music.songs.find((s) => `${s.songId}` === `${songId}`);
+        const place = resolvedSong && clipPlace(resolvedSong, rawSong, chipId);
+        if (!place) return;
         resolvedPairs.set(key, {
-          songId, chipId, seqIndex, songIndex: resolvedSong.songIndex,
-          primaryChannel: primaryChannelFor(resolvedSong),
+          songId, chipId, seqIndex: place.seqIndex, songIndex: resolvedSong.songIndex,
+          primaryChannel: place.channel,
         });
         seenPairKeys.push(key);
       });
@@ -398,10 +423,11 @@ export const resolveMusicEventFlags = (workspace, music, notePlayedIndexById = n
         (music ? music.songs : []).forEach((resolvedSong) => {
           const rawSong = findSongById(resolvedSong.songId);
           const seqIndex = chipIdToSeqIndex(rawSong, chipId);
-          if (seqIndex === -1) return;
+          const place = seqIndex !== -1 && clipPlace(resolvedSong, rawSong, chipId);
+          if (!place) return;
           occurrences.push({
-            songId: resolvedSong.songId, songIndex: resolvedSong.songIndex, seqIndex,
-            primaryChannel: primaryChannelFor(resolvedSong),
+            songId: resolvedSong.songId, songIndex: resolvedSong.songIndex, seqIndex: place.seqIndex,
+            primaryChannel: place.channel,
           });
         });
         if (!occurrences.length) return;
@@ -578,6 +604,12 @@ const musicInstrumentTableName = () => '_musicInstruments';
 const musicInstrumentVolumeTableName = () => '_musicInstrVolume';
 const musicInstrumentWatchTableName = () => '_musicInstrWatch';
 const musicInstrumentPitchTableName = () => '_musicInstrPitch';
+// The arpeggio's phases (see arpTableLines in generateMusicChecks): where each range's phases start in the token table, how many it has, and
+// the tokens of ARPEGGIO_PHASE_SEQUENCES one after another (bit 0: the base minus the interval, bit 1: an octave up, bit 2: an octave down).
+const musicArpStartTableName = () => '_musicArpStart';
+const musicArpLengthTableName = () => '_musicArpLen';
+const musicArpTokenTableName = () => '_musicArpTokens';
+const arpTokenByte = (token) => (token.endsWith('A') ? 1 : 0) | (token[0] === 'U' ? 2 : 0) | (token[0] === 'D' ? 4 : 0);
 const musicInstrumentArpSpeedTableName = () => '_musicInstrArpSpeed';
 const musicInstrumentArpIntervalTableName = () => '_musicInstrArpInterval';
 // One entry per position in a song's  sequence (see resolveProjectMusic)
@@ -614,6 +646,10 @@ const musicSeqRepeatTableName = (songIndex) =>
 // read, at the cost of one small per-song offset table shared by both.
 const musicCombinedSeqTableName = (channel) => `_musicCh${channel}SeqAll`;
 const musicCombinedSeqRepeatTableName = () => '_musicSeqRepAll';
+// The second repeat tables, of channels 2 and 3 (see sequenceRepeatPackedB in resolveProjectMusic), and with songs whose channels' lists differ
+// in length, each channel's list's length in every song (see seqLenPerChannel).
+const repeatTableB = (name) => `${name}B`;
+const musicSeqLenTableName = (channel) => `_musicCh${channel}SeqLen`;
 // One entry per song (in songIndex order) - that song's  start offset
 // within EVERY combined table above (musicCombinedSeqTableName for each
 // channel, and musicCombinedSeqRepeatTableName) - all built by concatenating
@@ -701,6 +737,14 @@ export const musicSeqLenVarName = () => 'musicSeqLen';
 // every song used to be the only one: without this, switching from a song
 // that used a channel to one that doesn't would leave that channel stuck
 // "active," still reading stale data from whatever it was last playing.
+// The repeat counters' start for a channel: the first entry's repeats, from the second table for channels 2 and 3 when there is one.
+const firstRepeats = (song, channel) => ((Number(channel) >= 2 && song.sequenceRepeatPackedB) || song.sequenceRepeatPacked)[0] || 0;
+// A packed channel's byte at the start of a song (see musicPosLayout): its start page, position 0, and the first entry's repeats left (the
+// channel's nibble of firstRepeats: the low one for channels 0 and 2, the high one for 1 and 3).
+const packedPosStart = (song, channel, layout) => {
+  const repeats = Number(channel) % 2 ? firstRepeats(song, channel) >> 4 : firstRepeats(song, channel) & 15;
+  return (song.channelStartPage[channel] || 0) | (layout.repBits ? repeats << layout.repShift : 0);
+};
 const buildMusicPlayResetBody = (Blockly, song, music) => {
   const resolveVar = (canonicalName) =>
     Blockly.BBasic.nameDB_.getName(canonicalName, Blockly.Names.DEVELOPER_VARIABLE_TYPE);
@@ -712,7 +756,8 @@ const buildMusicPlayResetBody = (Blockly, song, music) => {
   // it for a song with only one group that still repeats several times.
   const multiSeq = song.totalSteps > 1;
   return Object.entries(music.channelPages).map(([channel, pages]) => {
-    const pageReset = pages.length > 1 ? `${resolveRW(musicPageVarName(channel)).write} = 0\n` : '';
+    // (The page the channel's list starts at: a list that starts with a rest, stored after the patterns, does not start at page 0.)
+    const pageReset = pages.length > 1 && !music.posLayout[channel].packed ? `${resolveRW(musicPageVarName(channel)).write} = ${song.channelStartPage[channel] || 0}\n` : '';
     const seqReset = multiSeq ? `${resolveVar(musicSeqPosVarName(channel))} = 0\n` : '';
     // The first group's  repeat count, already packed for both channels
     // (see resolveProjectMusic's  sequenceRepeatPacked) - a plain full
@@ -720,7 +765,7 @@ const buildMusicPlayResetBody = (Blockly, song, music) => {
     // reset (nothing worth preserving from whatever the shared byte held
     // before).
     const seqRepeatReset = multiSeq && music.hasRepeats ?
-      `${resolveVar(musicSeqRepeatVarName(channel))} = ${song.sequenceRepeatPacked[0] || 0}\n` : '';
+      `${resolveVar(musicSeqRepeatVarName(channel))} = ${firstRepeats(song, channel)}\n` : '';
     // Phase 0, counter 1 packed into one byte (see musicArpCounterPhaseVarName's
     // comment - counter in the low nibble) - a plain "= 1" already leaves
     // the high (phase) nibble zeroed too, same as the old two-statement
@@ -728,7 +773,11 @@ const buildMusicPlayResetBody = (Blockly, song, music) => {
     const arpReset = music.channelHasArpeggio[channel] ?
       `${resolveVar(musicArpCounterPhaseVarName(channel))} = 1\n` :
       '';
-    return `${resolveRW(musicIndexVarName(channel)).write} = 0\n${pageReset}${seqReset}${seqRepeatReset}${arpReset}` +
+    // (Packed: the page, position and repeats left in one byte.)
+    const layout = music.posLayout[channel];
+    const positionReset = layout.packed ? `${resolveVar(musicPosVarName(channel))} = ${packedPosStart(song, channel, layout)}\n` :
+      `${pageReset}${seqReset}${seqRepeatReset}`;
+    return `${resolveRW(musicIndexVarName(channel)).write} = 0\n${positionReset}${arpReset}` +
       `${resolveVar(musicTimerVarName(channel))} = 1\n` +
       `${flagsVar}{${musicChannelActiveBit(channel)}} = 1\n`;
   }).join('') + (Blockly.BBasic.avoxVoiceResetLines ? Blockly.BBasic.avoxVoiceResetLines() : '');
@@ -760,17 +809,19 @@ const buildMusicPlaySongResetBody = (Blockly, song, music) => {
     // per-nibble update, same reasoning as buildMusicPlayResetBody's
     // identical line.
     const seqRepeatReset = music.hasRepeats ?
-      `${resolveVar(musicSeqRepeatVarName(channel))} = ${song.sequenceRepeatPacked[0] || 0}\n` : '';
+      `${resolveVar(musicSeqRepeatVarName(channel))} = ${firstRepeats(song, channel)}\n` : '';
     // pageVar only actually exists (see generateMusicChecks'  comment)
     // once this channel's  combined data spans more than one page -
     // writing to it otherwise would reference a dev var that was never
     // reserved at all.
-    const pageReset = music.channelPages[channel].length > 1 ?
+    const pageReset = music.channelPages[channel].length > 1 && !music.posLayout[channel].packed ?
       `${resolveRW(musicPageVarName(channel)).write} = ${song.channelStartPage[channel]}\n` : '';
+    // (Packed: the page, position and repeats left in one byte.)
+    const layout = music.posLayout[channel];
+    const positionReset = layout.packed ? `${resolveVar(musicPosVarName(channel))} = ${packedPosStart(song, channel, layout)}\n` :
+      `${pageReset}${resolveVar(musicSeqPosVarName(channel))} = 0\n${seqRepeatReset}`;
     return `${resolveRW(musicIndexVarName(channel)).write} = 0\n` +
-      pageReset +
-      `${resolveVar(musicSeqPosVarName(channel))} = 0\n` +
-      seqRepeatReset +
+      positionReset +
       arpReset +
       `${resolveVar(musicTimerVarName(channel))} = 1\n` +
       `${flagsVar}{${musicChannelActiveBit(channel)}} = 1\n`;
@@ -841,14 +892,36 @@ export const registerMusicPlayResetSubroutine = (Blockly, singleSongShared) => {
 
 // Every channel actually used by at least one note anywhere in the song -
 // only those need a data table + dev vars; an unused channel costs nothing.
+// (A row set to "Any (lane)" uses the lanes of its pattern's clips.)
 export const musicChannelsUsedBySong = (song) => {
   const channels = new Set();
+  const clips = songClips(song);
   (song.patterns || []).forEach((pattern) => {
     (pattern.tracks || []).forEach((track) => {
-      if ((track.notes || []).length) channels.add(trackChannel(track));
+      if (!(track.notes || []).length) return;
+      if (track.channel !== LANE_CHANNEL) {
+        channels.add(trackChannel(track));
+        return;
+      }
+      clips.filter((clip) => `${clip.patternId}` === `${pattern.id}`).forEach((clip) => channels.add(trackChannel(track, clip.lane)));
     });
   });
   return channels;
+};
+
+// What a song plays, pattern by pattern: one unit for each pattern its clips use, and for a pattern with rows set to "Any (lane)" one for
+// each lane it is on (those rows play on another channel there), {key, pattern, lane}. The key names the unit's data.
+const patternHasLaneRows = (pattern) => (pattern.tracks || []).some((track) => track.channel === LANE_CHANNEL && (track.notes || []).length);
+const unitKeyOf = (pattern, lane) => (patternHasLaneRows(pattern) ? `${pattern.id}@${lane}` : `${pattern.id}`);
+export const songUnits = (song) => {
+  const units = new Map();
+  songClips(song).forEach((clip) => {
+    const pattern = (song.patterns || []).find(({id}) => `${id}` === `${clip.patternId}`);
+    if (!pattern) return;
+    const key = unitKeyOf(pattern, clip.lane);
+    if (!units.has(key)) units.set(key, {key, pattern, lane: clip.lane});
+  });
+  return [...units.values()];
 };
 
 // Flattens ONE pattern into an absolute-frame-timed event list per channel:
@@ -869,8 +942,9 @@ export const musicChannelsUsedBySong = (song) => {
 // A pattern's  encoded data is therefore always the same regardless of
 // where in a sequence it's referenced, which is exactly what makes reusing
 // it safe.
+// lane: the lane of the clip the pattern plays from (the channel of its rows set to "Any (lane)").
 const flattenPatternEvents = (song, pattern, channels, soundEffects, config = {}, notePlayedIndexById = new Map(),
-    channelHasEnvelopeOverride = null) => {
+    channelHasEnvelopeOverride = null, lane = 0) => {
   const perChannel = {};
   channels.forEach((channel) => {
     perChannel[channel] = [];
@@ -998,7 +1072,7 @@ const flattenPatternEvents = (song, pattern, channels, soundEffects, config = {}
     notesByChannel[channel] = [];
   });
   (pattern.tracks || []).forEach((track) => {
-    const channel = trackChannel(track);
+    const channel = trackChannel(track, lane);
     if (!notesByChannel[channel]) return;
     if (isMusicTrackMuted(mutedTrackIds, soloedTrackIds, song, pattern, track)) return;
     const baseSound = soundEffects.find(({id}) => `${id}` === `${track.soundEffectId}`);
@@ -1513,7 +1587,7 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
   // rather than compiled in as a dead entry.
   const resolvedSongs = songRefs
       .map((id) => ({id, song: findSongById(id)}))
-      .filter(({song}) => song && (song.sequence || []).length > 0);
+      .filter(({song}) => song && songClips(song).length > 0);
   if (!resolvedSongs.length) return null;
 
   // Union of every channel ANY included song actually uses - drives dev var
@@ -1541,9 +1615,11 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
         (pattern.tracks || []).forEach((track) => {
           const id = `${track.soundEffectId}`;
           if (!notePlayedIndexById.has(id)) return;
-          const channel = trackChannel(track);
           if (!notePlayedChannelsById.has(id)) notePlayedChannelsById.set(id, new Set());
-          notePlayedChannelsById.get(id).add(channel);
+          // (A row set to "Any (lane)" plays on the lanes of its pattern's clips.)
+          const lanes = track.channel === LANE_CHANNEL ?
+            songClips(song).filter((clip) => `${clip.patternId}` === `${pattern.id}`).map((clip) => clip.lane) : [0];
+          lanes.forEach((lane) => notePlayedChannelsById.get(id).add(trackChannel(track, lane)));
         });
       });
     });
@@ -1577,11 +1653,8 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
     return index;
   };
   resolvedSongs.forEach(({song}) => {
-    const distinctPatternIds = [...new Set((song.sequence || []).map((group) => `${group.patternId}`))];
-    distinctPatternIds.forEach((patternId) => {
-      const pattern = (song.patterns || []).find(({id: pid}) => `${pid}` === patternId);
-      if (!pattern) return;
-      const perChannel = flattenPatternEvents(song, pattern, channels, soundEffects, config, notePlayedIndexById);
+    songUnits(song).forEach(({pattern, lane}) => {
+      const perChannel = flattenPatternEvents(song, pattern, channels, soundEffects, config, notePlayedIndexById, null, lane);
       Object.entries(perChannel).forEach(([channel, events]) => {
         events.forEach((event) => {
           if (!isRestEvent(event)) getInstrumentIndex(instrumentSetOf(event));
@@ -1614,11 +1687,8 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
     channelHasEnvelopeGlobal[channel] = false;
   });
   resolvedSongs.forEach(({song}) => {
-    const distinctPatternIds = [...new Set((song.sequence || []).map((group) => `${group.patternId}`))];
-    distinctPatternIds.forEach((patternId) => {
-      const pattern = (song.patterns || []).find(({id: pid}) => `${pid}` === patternId);
-      if (!pattern) return;
-      const perChannel = flattenPatternEvents(song, pattern, channels, soundEffects, config, notePlayedIndexById);
+    songUnits(song).forEach(({pattern, lane}) => {
+      const perChannel = flattenPatternEvents(song, pattern, channels, soundEffects, config, notePlayedIndexById, null, lane);
       Object.entries(perChannel).forEach(([channel, events]) => {
         if (musicChannelHasEnvelope(events)) channelHasEnvelopeGlobal[channel] = true;
       });
@@ -1680,75 +1750,72 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
   });
 
   const songs = resolvedSongs.map(({id, song}, songIndex) => {
-    // song.sequence is already stored as {id, patternId, count} groups (see
-    // DEFAULT_SONGS/normalizeSequenceGroups in blocks/music.js - a resized
-    // Sequence chip repeating a pattern several times in a row is one group
-    // with count > 1, not one entry per repeat) - kept as groups all the way
-    // through to the compiled ROM's  runtime sequence table too now (see
-    // sequenceStartPage/sequenceRepeatCount below and generateMusicChecks'
-    // repeat-count handling), rather than expanded back into one raw
-    // entry per real repeat the way an earlier version of this function did:
-    // storing one page byte plus one repeat-count byte per GROUP costs a
-    // fixed 2 bytes regardless of how many times it repeats, instead of one
-    // byte per actual repeat.
-    const groups = (song.sequence || []).map((group) => ({
-      patternId: group.patternId,
-      // Capped at MAX_SEQ_REPEAT_COUNT (16), not 255 - see
-      // musicSeqRepeatVarName's  comment on why the runtime repeat
-      // counter is packed into a 4-bit nibble.
-      count: Math.max(1, Math.min(MAX_SEQ_REPEAT_COUNT, Math.round(Number(group.count) || 1))),
-    }));
-    // Every DISTINCT pattern THIS song's sequence references, in the order
-    // each is first seen - a Set (not sorted/deduped some other way) so
-    // groups[0]'s  pattern always ends up first, which is what lets
-    // channelStartPage below resolve without a separate lookup.
-    const distinctPatternIds = [...new Set(groups.map(({patternId}) => `${patternId}`))];
-    // patternStartPage[channel][patternId] = which page (an index into the
-    // COMBINED channelPages array, spanning every included song) that
-    // pattern's  data starts at - built up as each of THIS song's
-    // distinct patterns is paged below, then used for channelStartPage/
-    // sequenceStartPage afterwards.
-    const patternStartPage = {};
+    // The song's clips (see songClips in blocks/music.js): a song made before the playlist has its sequence as clips on lane 0, one after the
+    // other. The repeat count is capped at MAX_SEQ_REPEAT_COUNT (16): the runtime repeat counter is a nibble (see musicSeqRepeatVarName).
+    const placed = Array.isArray(song.clips) && song.clips.length > 0;
+    const allClips = songClips(song);
+    const clips = allClips
+        .map((clip, sourceIndex) => ({...clip, sourceIndex, count: Math.min(MAX_SEQ_REPEAT_COUNT, clip.count),
+          pattern: (song.patterns || []).find(({id: pid}) => `${pid}` === `${clip.patternId}`)}))
+        .filter(({pattern}) => pattern)
+        .map((clip) => ({...clip, key: unitKeyOf(clip.pattern, clip.lane)}));
+    // unitStartPage[channel][key] = which page (an index into the COMBINED channelPages array, spanning every included song) a unit's data
+    // (a pattern as one of its clips plays it, see songUnits, or a rest) starts at.
+    const unitStartPage = {};
     channels.forEach((channel) => {
-      patternStartPage[channel] = {};
+      unitStartPage[channel] = {};
     });
-    // The notes of the voice instruments of each pattern, by the watch index of the instrument: the key of the phrase of each (see speech.js), in the
+    // How long each unit plays (frames), and on which channels it has notes.
+    const unitFrames = {};
+    const unitNotes = {};
+    // The notes of the voice instruments of each unit, by the watch index of the instrument: the key of the phrase of each (see speech.js), in the
     // order the watch fires. The channel they are on is kept too: the program counts the firings of an instrument, so they must all be on one channel.
     const patternVoice = {};
     const voiceChannels = {};
+    // A unit's events as pages of the channel's data. A unit whose bytes are the same as those of one already stored (a pattern repeated with
+    // another name, a copy that was never edited, a rest as long as another) is read from there: the pages of the two are the same run of
+    // tables, so they are stored once.
+    const storeUnit = (channel, key, events) => {
+      const pages = eventsToPages(events, getInstrumentIndex, isChipChannel(channel));
+      const stored = channelPages[channel];
+      const sameRun = (start) => pages.every((page, i) => stored[start + i] && stored[start + i].join() === page.join());
+      let sharedStart = -1;
+      for (let start = 0; start + pages.length <= stored.length && sharedStart === -1; start++) {
+        if (sameRun(start)) sharedStart = start;
+      }
+      if (sharedStart !== -1) {
+        unitStartPage[channel][key] = sharedStart;
+      } else {
+        unitStartPage[channel][key] = stored.length;
+        channelPages[channel].push(...pages);
+        pages.forEach(() => channelPageSongIds[channel].push(id));
+      }
+      if (channelPages[channel].length > MAX_MUSIC_PAGES) {
+        throw new Error(`Combined music data needs ${channelPages[channel].length} data tables on ` +
+          `channel ${channel} (summed across every song used for playback), but only ${MAX_MUSIC_PAGES} ` +
+          'are supported per channel currently - try shorter/simpler songs, or fewer of them.');
+      }
+    };
 
-    distinctPatternIds.forEach((patternId) => {
-      const pattern = (song.patterns || []).find(({id: pid}) => `${pid}` === patternId);
-      if (!pattern) return;
+    songUnits(song).forEach(({key, pattern, lane}) => {
       const perChannel = flattenPatternEvents(song, pattern, channels, soundEffects, config, notePlayedIndexById,
-          channelHasEnvelopeGlobal);
-      patternVoice[patternId] = {};
+          channelHasEnvelopeGlobal, lane);
+      patternVoice[key] = {};
+      unitNotes[key] = {};
+      unitFrames[key] = 0;
       Object.entries(perChannel).forEach(([channel, events]) => {
         events.filter((event) => event.speech !== null && event.speech !== undefined && Number(event.notePlayedIndex) > 0).forEach((event) => {
           const np = Number(event.instrumentNp);
-          if (!patternVoice[patternId][np]) patternVoice[patternId][np] = [];
-          patternVoice[patternId][np].push({key: event.speech, frames: event.speechFrames || 0});
+          if (!patternVoice[key][np]) patternVoice[key][np] = [];
+          patternVoice[key][np].push({key: event.speech, frames: event.speechFrames || 0});
           if (!voiceChannels[np]) voiceChannels[np] = new Set();
           voiceChannels[np].add(channel);
         });
       });
       Object.entries(perChannel).forEach(([channel, events]) => {
-        const pages = eventsToPages(events, getInstrumentIndex, isChipChannel(channel));
-        // A pattern whose bytes are the same as those of one already stored (a pattern repeated with another name, or a copy that was
-        // never edited) is read from there: the pages of the two are the same run of tables, so they are stored once.
-        const stored = channelPages[channel];
-        const sameRun = (start) => pages.every((page, i) => stored[start + i] && stored[start + i].join() === page.join());
-        let sharedStart = -1;
-        for (let start = 0; start + pages.length <= stored.length && sharedStart === -1; start++) {
-          if (sameRun(start)) sharedStart = start;
-        }
-        if (sharedStart !== -1) {
-          patternStartPage[channel][patternId] = sharedStart;
-        } else {
-          patternStartPage[channel][patternId] = stored.length;
-          channelPages[channel].push(...pages);
-          pages.forEach(() => channelPageSongIds[channel].push(id));
-        }
+        unitFrames[key] = Math.max(unitFrames[key], events.reduce((sum, event) => sum + event.frames, 0));
+        unitNotes[key][channel] = events.some((event) => !isRestEvent(event));
+        storeUnit(channel, key, events);
         if (musicChannelHasEnvelope(events)) channelHasEnvelope[channel] = true;
         if (musicChannelHasArpeggio(events)) channelHasArpeggio[channel] = true;
         if (events.some((event) => Number(event.notePlayedIndex) > 0 && !isRestEvent(event))) anyWatch = true;
@@ -1763,55 +1830,112 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
           }
           if (mode === 2) channelHasVolumeMarkers[channel] = true;
         });
-        if (channelPages[channel].length > MAX_MUSIC_PAGES) {
-          throw new Error(`Combined music data needs ${channelPages[channel].length} data tables on ` +
-            `channel ${channel} (summed across every song used for playback), but only ${MAX_MUSIC_PAGES} ` +
-            'are supported per channel currently - try shorter/simpler songs, or fewer of them.');
-        }
       });
     });
 
-    // This song's  start page in the COMBINED per-channel table - still
-    // always groups[0]'s  pattern, same as the single-song version of
-    // this same comment, just no longer always page 0 once an earlier
-    // song's  pages already occupy the front of that table.
-    const channelStartPage = {};
-    channels.forEach((channel) => {
-      channelStartPage[channel] = patternStartPage[channel][`${groups[0] && groups[0].patternId}`] ?? 0;
+    // When each clip plays, in frames from the start of the song: a placed clip at its start (steps of the song's tempo), one of a song made
+    // before the playlist right after the one before it (by the frames the patterns really take, so the song plays as it did).
+    const stepFrames = (30 / (Number(song.tempo) || 120)) * framesPerSecond();
+    let after = 0;
+    const timeline = clips.map((clip, index) => {
+      const start = placed ? Math.round(clip.start * stepFrames) : after;
+      const frames = (unitFrames[clip.key] || 0) * clip.count;
+      after = start + frames;
+      return {clip, index, start, end: start + frames};
     });
+    const songEnd = Math.max(0, ...timeline.map(({end}) => end));
+    // Each channel's list: the clips that play on it in the order they start, with a rest for each gap and one to the end of the song (so every
+    // channel ends with the song, and they stay in step when it loops). A clip plays on a channel where it has notes; on a channel where it has
+    // none, a clip of a song made before the playlist plays its silence there too unless a clip that plays at the same time has notes (so such a
+    // song, with no clip at the same time as another, has every clip on every channel and the same tables as before), while a placed clip's time
+    // there is part of a rest (fewer entries). Two clips with notes on one channel at the same time cannot both play there.
+    const hasNotes = (timed, channel) => !!(unitNotes[timed.clip.key] && unitNotes[timed.clip.key][channel]);
+    const overlap = (a, b) => a.start < b.end && b.start < a.end;
+    const inOrder = timeline.slice().sort((a, b) => a.start - b.start || a.clip.lane - b.clip.lane || a.index - b.index);
+    const entries = {};
+    channels.forEach((channel) => {
+      const list = [];
+      let cursor = 0;
+      inOrder.forEach((timed) => {
+        const notes = hasNotes(timed, channel);
+        if (!notes && (placed || inOrder.some((other) => other !== timed && hasNotes(other, channel) && overlap(other, timed)))) return;
+        if (timed.start < cursor) {
+          if (!notes) return;
+          throw new Error(`Two patterns of the song "${song.name || id}" play on channel ${channel} at the same time: ` +
+            'move one of them, or set its instruments to another channel.');
+        }
+        if (timed.start > cursor) list.push({rest: timed.start - cursor});
+        list.push({key: timed.clip.key, count: timed.clip.count, clipIndex: timed.index});
+        cursor = timed.end;
+      });
+      if (songEnd > cursor) list.push({rest: songEnd - cursor});
+      entries[channel] = list;
+    });
+    // A rest: silent events of at most MAX_EVENT_FRAMES each (a duration byte holds no more, see flattenPatternEvents), stored once for each
+    // length, as the units are.
+    const restEvent = (frames) => ({audv: 0, audc: 0, audf: 0, frames, envelope: false, arpeggioSpeed: 0, arpeggioInterval: 0, arpeggioRange: 0,
+      notePlayedIndex: 0, envelopeAttack: 0, envelopeDecay: 0, envelopeDecayEnd: 0, envelopeRelease: 0, envelopeSustainLength: 0,
+      envelopeReleaseStart: 0, instrumentNp: 0, instrumentAudv: 0, hitPitch: 255, envelopeAttackEnd: 100, speech: null, speechFrames: 0});
+    const restEvents = (frames) => Array.from({length: Math.ceil(frames / MAX_EVENT_FRAMES)},
+        (_, i) => restEvent(Math.min(MAX_EVENT_FRAMES, frames - i * MAX_EVENT_FRAMES)));
+    channels.forEach((channel) => {
+      entries[channel].filter((entry) => entry.rest !== undefined).forEach((entry) => {
+        if (unitStartPage[channel][`rest${entry.rest}`] === undefined) storeUnit(channel, `rest${entry.rest}`, restEvents(entry.rest));
+      });
+    });
+    const startPageOf = (channel, entry) => unitStartPage[channel][entry.rest !== undefined ? `rest${entry.rest}` : entry.key] ?? 0;
 
-    // One lookup per GROUP (not per distinct pattern, and - now - not per
-    // real repeat either) - several positions referencing the same pattern
-    // all resolve to that one pattern's (single) start page, which is
-    // exactly how the same bytes end up read from more than one place in
-    // the sequence without ever being stored more than once.
+    // This song's  start page in the COMBINED per-channel table, and the start page of each entry of each channel's list: several entries of
+    // the same unit all resolve to its (single) start page, which is how the same bytes are read from more than one place without being
+    // stored more than once.
     const sequenceStartPage = {};
+    const channelStartPage = {};
+    const sequenceLengths = {};
     channels.forEach((channel) => {
-      sequenceStartPage[channel] = groups.map(({patternId}) => patternStartPage[channel][`${patternId}`] ?? 0);
+      sequenceStartPage[channel] = entries[channel].map((entry) => startPageOf(channel, entry));
+      channelStartPage[channel] = sequenceStartPage[channel][0] ?? 0;
+      sequenceLengths[channel] = entries[channel].length;
     });
-    // Parallel to sequenceStartPage above, same one-entry-per-group shape,
-    // but ONE shared table (not per-channel) - how many total times that
-    // group's  pattern plays before the sequence moves on (see
-    // musicSeqRepeatVarName/generateMusicChecks), pre-packed into the SAME
-    // nibble layout the runtime var itself uses (channel 0's
-    // repeats-remaining count in the low nibble, channel 1's in the high
-    // nibble - both the SAME number, since a group's  repeat count
-    // doesn't actually vary by channel, just stored redundantly in both
-    // nibbles so each channel's  masked read/write never has to know or
-    // care whether the other channel is even in use).
-    const sequenceRepeatPacked = groups.map(({count}) => {
-      const repeatsLeft = count - 1;
-      return repeatsLeft + repeatsLeft * 16;
+    const sequenceLength = Math.max(0, ...Object.values(sequenceLengths));
+    // How many times each entry plays before the list moves on (see musicSeqRepeatVarName/generateMusicChecks), packed in the nibble layout
+    // of the runtime counters: channel 0's repeats left in the low nibble and channel 1's in the high one, and in a second table (only when
+    // they differ from the first) channel 2's and 3's. A channel that is not used takes the first channel's count.
+    const firstChannel = [...channels][0];
+    const repeatsLeft = (channel, i) => {
+      // (The song's channels are numbers.)
+      const list = entries[channels.has(Number(channel)) ? channel : firstChannel] || [];
+      return list[i] && list[i].count ? list[i].count - 1 : 0;
+    };
+    const packed = (low, high) => Array.from({length: sequenceLength}, (_, i) => repeatsLeft(low, i) + repeatsLeft(high, i) * 16);
+    const sequenceRepeatPacked = packed('0', '1');
+    const packedB = packed('2', '3');
+    const sequenceRepeatPackedB = packedB.join() === sequenceRepeatPacked.join() ? null : packedB;
+
+    // Where each clip's "sequence chip" events are told (see clipPlace): the entry of the clip on the channel that tells the song's events (the
+    // lowest one the song uses) when it plays there, otherwise on the first channel it plays on with notes, or on at all.
+    const primary = primaryChannelFor({channelsUsed: musicChannelsUsedBySong(song)});
+    // (By the clip's place among all the song's clips, as the chip ids count them, see chipIdToSeqIndex.)
+    const clipPlaces = allClips.map(() => null);
+    timeline.forEach(({clip, index}) => {
+      const placeOn = (channel) => {
+        const seqIndex = (entries[channel] || []).findIndex((entry) => entry.clipIndex === index);
+        return seqIndex === -1 ? null : {channel: `${channel}`, seqIndex};
+      };
+      const sorted = [...channels].sort((a, b) => Number(a) - Number(b));
+      clipPlaces[clip.sourceIndex] = placeOn(primary) || sorted.map((channel) => (hasNotes(timeline[index], channel) ? placeOn(channel) : null))
+          .find(Boolean) || sorted.map(placeOn).find(Boolean) || null;
     });
 
-    // The notes of each voice instrument over the whole sequence (a group that repeats gives its notes again): what the program says, one at each
+    // The notes of each voice instrument over the whole song (an entry that repeats gives its notes again): what the program says, one at each
     // firing of the watch of the instrument. The program counts them, so a voice instrument has all its notes of a song on one channel.
     const voiceNotes = {};
     Object.entries(voiceChannels).forEach(([np, usedChannels]) => {
       if (usedChannels.size > 1) {
         throw new Error('A voice instrument has notes on both channels in one song: the program says its words in the order of its notes, so its notes have to stay on one channel.');
       }
-      voiceNotes[np] = groups.flatMap(({patternId, count}) => Array.from({length: count}, () => (patternVoice[patternId] && patternVoice[patternId][np]) || []).flat());
+      const voiceChannel = [...usedChannels][0];
+      voiceNotes[np] = entries[voiceChannel].filter((entry) => entry.key !== undefined)
+          .flatMap(({key, count}) => Array.from({length: count}, () => (patternVoice[key] && patternVoice[key][np]) || []).flat());
     });
 
     return {
@@ -1822,12 +1946,16 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
       channelStartPage,
       sequenceStartPage,
       sequenceRepeatPacked,
-      // Now the number of GROUPS (Sequence chips), not the number of real
-      // repeats summed together - see generateMusicChecks'  multiSeq,
-      // which needs the real repeat-inclusive total instead, computed
-      // separately below as totalSteps.
-      sequenceLength: groups.length,
-      totalSteps: groups.reduce((sum, {count}) => sum + count, 0),
+      sequenceRepeatPackedB,
+      // The number of entries of each channel's list (they differ only when clips play at the same time), and the most of them.
+      sequenceLengths,
+      sequenceLength,
+      // The most repeats left an entry of each channel's list starts with (see musicPosLayout).
+      repeatsMax: Object.fromEntries([...channels].map((channel) =>
+        [channel, Math.max(0, ...entries[channel].map((entry) => (entry.count || 1) - 1))])),
+      clipPlaces,
+      // The most plays (an entry repeated counts each time) of any channel's list: more than 1 needs the sequence position.
+      totalSteps: Math.max(0, ...[...channels].map((channel) => entries[channel].reduce((sum, entry) => sum + (entry.count || 1), 0))),
     };
   });
 
@@ -1849,7 +1977,10 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
   // either many songs or long sequences falls back to the original
   // per-song table + if-chain dispatch instead (see musicSeqTableName),
   // exactly as before this prototype existed.
-  const combinedSeqTables = songs.length > 1 && cumulative <= MAX_DATA_TABLE_VALUES;
+  // A song whose channels' lists differ in length (clips at the same time) checks the length of each channel's list (see generateMusicChecks), and
+  // the combined tables, whose offsets are one for every channel, are not used then.
+  const seqLenPerChannel = songs.some((song) => Object.values(song.sequenceLengths).some((length) => length !== song.sequenceLength));
+  const combinedSeqTables = songs.length > 1 && cumulative <= MAX_DATA_TABLE_VALUES && !seqLenPerChannel;
 
   return {
     songs,
@@ -1883,7 +2014,14 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
     // reserved/generated at all (see bbasic.js's dev-var reservation and
     // generateMusicChecks/generateMusicDataTables below), so a project with
     // no repeated patterns pays nothing extra for this feature.
-    hasRepeats: songs.some((song) => song.sequenceRepeatPacked.some((packed) => packed > 0)),
+    hasRepeats: songs.some((song) => [...song.sequenceRepeatPacked, ...(song.sequenceRepeatPackedB || [])].some((packed) => packed > 0)),
+    seqLenPerChannel,
+    // A second table of repeats for channels 2 and 3 (see sequenceRepeatPackedB).
+    repeatTablesB: songs.some((song) => song.sequenceRepeatPackedB),
+    // Each channel's page, list position and repeats left in one byte where they fit (see musicPosLayout).
+    posLayout: Object.fromEntries([...channels].map((channel) => [channel, musicPosLayout(songs, channel, channelPages[channel].length,
+        songs.length > 1 || songs[0].totalSteps > 1, songs.some((song) => [...song.sequenceRepeatPacked, ...(song.sequenceRepeatPackedB || [])]
+            .some((packed) => packed > 0)))])),
   };
 };
 
@@ -1914,14 +2052,92 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
 //     is worth reserving without real music to play).
 // @param {{general: ?Object, pairs: Map, byChipId: Map, notePlayed: Map}} musicEventFlags
 //     this.musicEventFlags (see resolveMusicEventFlags).
-export const reserveMusicDevVars = (reserveDevVar, reserveDevVarRW, music, musicEventFlags) => {
+// The channels one player plays (see the shared player in generateMusicChecks): on standard and PXE the TIA's two channels, when both play;
+// on DPC+ the chip's voices that play (two or three, voices next to each other: X reaches the voice's NOTE register), with no arpeggio and
+// no sound effect on them. The project has no sound volume limit (whose code uses X) and no AtariVox voice instrument, the channels' page,
+// list position and repeats left fit one byte (the layout of all: the most bits any needs), and the player's tables fit an index (255
+// entries). Null: each channel has its code, as before. chip: the group is the chip's (its notes are written to the chip's registers).
+export const musicSharedGroup = (music, config, soundMaxVolumeUsed) => {
+  if (!music || !config || soundMaxVolumeUsed) return null;
+  const chip = config.kernel === 'dpcplus' && !isPxe(config);
+  const channels = chip ? ['0', '2', '3'].filter((channel) => music.channelPages[channel] && isChipChannel(channel)) : ['0', '1'];
+  if (channels.length < 2 || !channels.every((channel) => music.channelPages[channel])) return null;
+  if (music.songs.some((song) => Object.keys(song.voiceNotes || {}).length)) return null;
+  if (chip) {
+    const voices = channels.map((channel) => Number(chipNoteRegister(channel).slice(4)));
+    if (voices.some((voice, i) => i && voice !== voices[i - 1] + 1)) return null;
+    if (channels.some((channel) => (music.channelHasArpeggio || {})[channel] || (music.channelHasSoundEffectDuration || {})[channel])) return null;
+  }
+  const pages = channels.reduce((sum, channel) => sum + music.channelPages[channel].length, 0);
+  const entries = music.songs.reduce((sum, song) => sum + channels.reduce((count, channel) =>
+    count + (song.sequenceLengths[channel] ?? song.sequenceLength), 0), 0);
+  if (pages > 255 || entries > 255 || music.songs.length * channels.length > 255) return null;
+  const most = (key) => Math.max(...channels.map((channel) => music.posLayout[channel][key]));
+  const pageBits = most('pageBits');
+  const seqBits = most('seqBits');
+  const repBits = most('repBits');
+  if (pageBits + seqBits + repBits > 8) return null;
+  return {channels, chip, layout: {packed: pageBits + seqBits + repBits > 0, pageBits, seqBits, repBits, seqShift: pageBits, repShift: pageBits + seqBits,
+    pageMask: (1 << pageBits) - 1, seqMask: ((1 << seqBits) - 1) << pageBits, repMask: ((1 << repBits) - 1) << (pageBits + seqBits)}};
+};
+// The shared player's fields, in the order of the block (each a byte for each channel of the group): the index in the page, the frames
+// left, the instrument, the page/position/repeats byte, where the note started and the sound effect's frames (for the resume after a sound
+// effect), the arpeggio's three bytes, the envelope's countdown and shape. Only the ones the music needs.
+const musicSharedFields = (music) => {
+  const group = music.shared.channels;
+  const any = (map) => group.some((channel) => (map || {})[channel]);
+  return [
+    {key: 'index', name: musicIndexVarName, text: (c) => `channel ${c}'s position within its current pattern`},
+    {key: 'timer', name: musicTimerVarName, text: (c) => `channel ${c}'s frames-left-on-current-note countdown`},
+    ...(music.instrumentBytes.length ? [{key: 'instrument', name: musicLastAudcVarName, text: (c) => `channel ${c}'s instrument line`}] : []),
+    ...(music.shared.layout.packed ? [{key: 'pos', name: musicPosVarName, text: (c) => `channel ${c}'s page, position in its list and repeats left, packed`}] : []),
+    ...(any(music.channelHasSoundEffectDuration) ? [
+      {key: 'start', name: musicStartVarName, text: (c) => `channel ${c}'s where the note being played starts in its data`},
+      {key: 'duration', name: (c) => `channnel${c}duration`, text: (c) => `frames left before AUDV${c} auto-silences`},
+    ] : []),
+    ...(any(music.channelHasArpeggio) ? [
+      {key: 'arpSpeedRange', name: musicArpSpeedRangeVarName, text: (c) => `channel ${c}'s arpeggio: speed/range packed byte`},
+      {key: 'arpCounterPhase', name: musicArpCounterPhaseVarName, text: (c) => `channel ${c}'s arpeggio: frame countdown/cycle position packed byte`},
+      {key: 'arpBaseInterval', name: musicArpBaseIntervalVarName, text: (c) => `channel ${c}'s arpeggio: base note's pitch`},
+    ] : []),
+    ...(any(music.channelHasEnvelope) ? [
+      {key: 'envelopeStage', name: (c) => `envelopeStage${c}`, text: (c) => `channel ${c}'s attack+decay frame countdown`},
+      ...(envelopeFlatOn() ? [] : [{key: 'envelopeConfig', name: (c) => `envelopeConfig${c}`, text: (c) => `number of the volume shape channel ${c} plays (255 for none)`}]),
+    ] : []),
+    // (The chip's: what its sound registers of the channel become, see generators/bbasic/dpcplus-audio.js.)
+    ...(music.shared.chip ? [
+      {key: 'audc', name: (c) => `dpcAudc${c}`, text: (c) => `channel ${c} waveform (AUDC)`},
+      {key: 'audv', name: (c) => `dpcAudv${c}`, text: (c) => `channel ${c} volume (AUDV)`},
+    ] : []),
+  ];
+};
+export const reserveMusicDevVars = (reserveDevVar, reserveDevVarRW, music, musicEventFlags, shared = {}) => {
   if (!music) return;
   const multiSong = music.songs.length > 1;
   // totalSteps (real repeats included), not sequenceLength (now a GROUP
   // count - see resolveProjectMusic above) - see buildMusicPlayResetBody's
   // comment for why those two differ.
   const multiSeq = multiSong || music.songs[0].totalSteps > 1;
+  // The channels one player plays (see musicSharedGroup): each field of their variables is a block (the field's bytes side by side, a byte
+  // for each channel), so the player reaches a channel's by an index (lda field,x); they keep their names for every other use.
+  music.shared = shared.reserveDevVarBlock ? musicSharedGroup(music, shared.config, shared.soundMaxVolumeUsed) : null;
+  if (music.shared) {
+    const group = music.shared.channels;
+    group.forEach((channel) => {
+      music.posLayout[channel] = music.shared.layout;
+    });
+    const blocks = musicSharedFields(music).map((field) => group.map((channel) => [field.name(channel), field.text(channel)]));
+    blocks.forEach((block) => shared.reserveDevVarBlock(block));
+    const names = blocks.flat();
+    // (The read and write sides of these Superchip pairs are the same name: the bytes are in the block.)
+    [musicIndexVarName, musicLastAudcVarName, musicStartVarName].forEach((nameOf) => group.forEach((channel) => {
+      if (!names.some(([canonical]) => canonical === nameOf(channel))) return;
+      const name = reserveDevVar(nameOf(channel));
+      shared.rwPairs[nameOf(channel)] = {read: name, write: name};
+    }));
+  }
   for (const channel of Object.keys(music.channelPages)) {
+    if (music.shared && music.shared.channels.includes(channel)) continue;
     reserveDevVarRW(musicIndexVarName(channel), 'this channel\'s position within its current pattern');
     reserveDevVar(musicTimerVarName(channel), undefined, 'this channel\'s frames-left-on-current-note countdown');
     // Only reserved once this channel actually plays some real (audible)
@@ -1951,6 +2167,11 @@ export const reserveMusicDevVars = (reserveDevVar, reserveDevVarRW, music, music
     // waste in an earlier version of this: a whole dev var reserved and
     // written to on every pattern transition for a value nothing
     // downstream ever read back).
+    // (Packed: the page, list position and repeats left in one byte, see musicPosLayout.)
+    if (music.posLayout[channel].packed) {
+      reserveDevVar(musicPosVarName(channel), undefined, 'this channel\'s data-table page, position in its list and repeats left, packed');
+      continue;
+    }
     if (music.channelPages[channel].length > 1) {
       reserveDevVarRW(musicPageVarName(channel), 'this channel\'s current data-table page');
     }
@@ -1958,6 +2179,8 @@ export const reserveMusicDevVars = (reserveDevVar, reserveDevVarRW, music, music
       reserveDevVar(musicSeqPosVarName(channel), undefined, 'this channel\'s position within the song sequence');
     }
   }
+  // (The shared repeat counters only for channels whose repeats are not packed with their page and position.)
+  const unpackedRepeats = (pair) => Object.keys(music.channelPages).some((channel) => pair.includes(channel) && !music.posLayout[channel].packed);
   // Only reserved once the project actually has a repeated pattern
   // somewhere (see musicSeqRepeatVarName's  comment) - a project with
   // none pays nothing extra for this feature. ONE shared var for every
@@ -1965,8 +2188,8 @@ export const reserveMusicDevVars = (reserveDevVar, reserveDevVarRW, music, music
   // the packed-nibble layout), reserved once here regardless of how many
   // channels the project actually uses.
   if (multiSeq && music.hasRepeats) {
-    reserveDevVar(musicSeqRepeatVarName(), undefined, 'shared packed-nibble repeat counters, channels 0 and 1');
-    if (dpcPlusPlan && (dpcPlusPlan.isChannel(2) || dpcPlusPlan.isChannel(3))) {
+    if (unpackedRepeats(['0', '1'])) reserveDevVar(musicSeqRepeatVarName(), undefined, 'shared packed-nibble repeat counters, channels 0 and 1');
+    if (dpcPlusPlan && (dpcPlusPlan.isChannel(2) || dpcPlusPlan.isChannel(3)) && unpackedRepeats(['2', '3'])) {
       reserveDevVar(musicSeqRepeatVarName(2), undefined, 'packed-nibble repeat counters, channels 2 and 3');
     }
   }
@@ -2104,7 +2327,7 @@ export default (Blockly) => {
     const playingBit = `${resolveVar(musicFlagsVarName())}{${musicPlayingBit}}`;
     if (music.songs.length <= 1) return [playingBit, Blockly.BBasic.ORDER_ATOMIC];
     const songId = Number(block.getFieldValue('SONG'));
-    const target = music.songs.find((s) => s.songId === songId);
+    const target = music.songs.find((s) => `${s.songId}` === `${songId}`);
     if (!target) return ['0', Blockly.BBasic.ORDER_ATOMIC];
     const songIndexVar = resolveVar(musicSongIndexVarName());
     return [`${playingBit} && ${songIndexVar} = ${target.songIndex}`, Blockly.BBasic.ORDER_LOGICAL_AND];
@@ -2230,7 +2453,7 @@ export default (Blockly) => {
     // musicJustStoppedSongVarName's  multiSong reservation gate.
     if (music.songs.length <= 1) return generateSongStopped(block);
     const songId = Number(block.getFieldValue('SONG'));
-    const target = music.songs.find((s) => s.songId === songId);
+    const target = music.songs.find((s) => `${s.songId}` === `${songId}`);
     // A stale dropdown (song deleted, or never actually included by
     // resolveProjectMusic - e.g. nothing ever plays it) has no runtime
     // songIndex to match against at all - permanently no-ops, same leniency
@@ -2368,6 +2591,13 @@ export default (Blockly) => {
   // resolveMusicEventFlags'  comment on "!!music" already documents for
   // a different var).
   const musicSeqPosVarExists = (music) => music.songs.length > 1 || music.songs[0].totalSteps > 1;
+  // The test that a channel is at a place of its list: its position variable, or (packed, see musicPosLayout) its position bits masked
+  // into temp1 first and compared with the place shifted up as they are.
+  const positionTest = (music, channel, seqIndex) => {
+    const layout = music.posLayout[channel];
+    if (!layout.packed) return {pre: [], cond: `${resolveVar(musicSeqPosVarName(channel))} = ${seqIndex}`};
+    return {pre: [`temp1 = ${resolveVar(musicPosVarName(channel))} & ${layout.seqMask}`], cond: `temp1 = ${seqIndex << layout.seqShift}`};
+  };
   Blockly.BBasic['music_sequence_chip_playing_by_id'] = function(block) {
     const music = Blockly.BBasic.projectMusic;
     if (!music) return ['0', Blockly.BBasic.ORDER_ATOMIC];
@@ -2390,16 +2620,28 @@ export default (Blockly) => {
     // -1) is "playing" for the song's entire runtime, so the song-level
     // check alone is already the whole answer.
     if (!musicSeqPosVarExists(music)) return [songCheck, Blockly.BBasic.ORDER_LOGICAL_AND];
-    const seqPosVar = resolveVar(musicSeqPosVarName(primaryChannelFor(resolvedSong)));
-    return [`${songCheck} && ${seqPosVar} = ${seqIndex}`, Blockly.BBasic.ORDER_LOGICAL_AND];
+    const place = clipPlace(resolvedSong, rawSong, chipId);
+    if (!place) return ['0', Blockly.BBasic.ORDER_ATOMIC];
+    const test = positionTest(music, place.channel, place.seqIndex);
+    if (!test.pre.length) return [`${songCheck} && ${test.cond}`, Blockly.BBasic.ORDER_LOGICAL_AND];
+    // (Packed: built into the scratch variable, as music_sequence_chip_playing_current_song does.)
+    const result = Blockly.BBasic.superchipRwPairs[functionCallDiscardVarName()];
+    return [[
+      `${result.write} = 0`,
+      ...test.pre,
+      `if ${test.cond} then ${result.write} = 1`,
+      ...(music.songs.length > 1 ? [`if ${resolveVar(musicSongIndexVarName())} <> ${resolvedSong.songIndex} then ${result.write} = 0`] : []),
+      `if !${playingBit} then ${result.write} = 0`,
+      result.read,
+    ].join('\n'), Blockly.BBasic.ORDER_ATOMIC];
   };
   Blockly.BBasic['music_sequence_chip_playing_current_song'] = function(block) {
     const music = Blockly.BBasic.projectMusic;
     if (!music) return ['0', Blockly.BBasic.ORDER_ATOMIC];
     const chipId = Number(block.getFieldValue('CHIP_ID'));
     const occurrences = music.songs
-        .map((resolvedSong) => ({resolvedSong, seqIndex: chipIdToSeqIndex(findSongById(resolvedSong.songId), chipId)}))
-        .filter(({seqIndex}) => seqIndex !== -1);
+        .map((resolvedSong) => ({resolvedSong, place: clipPlace(resolvedSong, findSongById(resolvedSong.songId), chipId)}))
+        .filter(({place}) => place);
     if (!occurrences.length) return ['0', Blockly.BBasic.ORDER_ATOMIC];
     const playingBit = `${resolveVar(musicFlagsVarName())}{${musicPlayingBit}}`;
     if (!musicSeqPosVarExists(music)) {
@@ -2415,10 +2657,10 @@ export default (Blockly) => {
     // current_song) can.
     const songIndexVar = music.songs.length > 1 ? resolveVar(musicSongIndexVarName()) : null;
     const resultPair = Blockly.BBasic.superchipRwPairs[functionCallDiscardVarName()];
-    const dispatch = occurrences.map(({resolvedSong, seqIndex}) => {
-      const seqPosVar = resolveVar(musicSeqPosVarName(primaryChannelFor(resolvedSong)));
+    const dispatch = occurrences.flatMap(({resolvedSong, place}) => {
+      const test = positionTest(music, place.channel, place.seqIndex);
       const songGuard = songIndexVar ? `if ${songIndexVar} = ${resolvedSong.songIndex} then ` : '';
-      return `${songGuard}if ${seqPosVar} = ${seqIndex} then ${resultPair.write} = 1`;
+      return [...test.pre, `${songGuard}if ${test.cond} then ${resultPair.write} = 1`];
     });
     const lines = [
       `${resultPair.write} = 0`,
@@ -2494,6 +2736,11 @@ export default (Blockly) => {
             sets.map((set) => set.speedRange)),
         instrumentTableOf(musicInstrumentArpIntervalTableName(), 'Arpeggio interval of each instrument line, shifted up 5 bits',
             sets.map((set) => set.interval)),
+        instrumentTableOf(musicArpStartTableName(), 'Where the phases of each arpeggio range start in the phase table',
+            ARPEGGIO_PHASE_SEQUENCES.map((_, range) => ARPEGGIO_PHASE_SEQUENCES.slice(0, range).reduce((sum, sequence) => sum + sequence.length, 0))),
+        instrumentTableOf(musicArpLengthTableName(), 'How many phases each arpeggio range has', ARPEGGIO_PHASE_SEQUENCES.map((sequence) => sequence.length)),
+        instrumentTableOf(musicArpTokenTableName(), 'The phases of every arpeggio range: base or base minus the interval (bit 0), an octave up (bit 1) or down (bit 2)',
+            ARPEGGIO_PHASE_SEQUENCES.flat().map(arpTokenByte)),
       ] : []),
     ].join('\n\n') : '';
     // One small lookup table per channel - see generateMusicChecks'
@@ -2513,16 +2760,21 @@ export default (Blockly) => {
     // packed byte it stores doesn't need to vary by channel), one row per
     // GROUP, whenever music.hasRepeats - a project with no repeated
     // patterns anywhere never generates this second table at all.
+    // (Only for the channels with their code: the channels of the shared player have its tables of the lists, see buildSharedPlayer. The
+    // repeat table of channels 0 and 1, or of every channel without the second one, and the second, of channels 2 and 3.)
+    const playedByChannel = Object.keys(music.channelPages).filter((channel) => !(music.shared && music.shared.channels.includes(channel)));
+    const repeatsA = playedByChannel.some((channel) => !music.repeatTablesB || Number(channel) < 2);
+    const repeatsB = playedByChannel.some((channel) => Number(channel) >= 2);
     let seqTables;
     if (music.songs.length === 1) {
       const song = music.songs[0];
       if (song.totalSteps > 1) {
-        const pageTables = Object.keys(music.channelPages).map((channel) => {
+        const pageTables = playedByChannel.map((channel) => {
           const rows = chunk(song.sequenceStartPage[channel], 16).map((row) => '  ' + row.join(', '));
           return tableComment(`Channel ${channel} sequence order (which note-data page plays at each step)`) +
             ` data ${musicSeqTableName(channel)}\n${rows.join('\n')}\nend`;
         }).join('\n\n');
-        const repeatTable = music.hasRepeats ? (() => {
+        const repeatTable = music.hasRepeats && repeatsA ? (() => {
           const repeatRows = chunk(song.sequenceRepeatPacked, 16).map((row) => '  ' + row.join(', '));
           return '\n\n' + tableComment('Repeat count per sequence step (channel 0 low nibble, channel 1 high nibble)') +
             ` data ${musicSeqRepeatTableName()}\n${repeatRows.join('\n')}\nend`;
@@ -2541,14 +2793,14 @@ export default (Blockly) => {
       const offsetRows = chunk(music.songSeqOffset, 16).map((row) => '  ' + row.join(', '));
       const offsetTable = tableComment('Each song\'s starting offset into the combined sequence tables below') +
         ` data ${musicSongSeqOffsetTableName()}\n${offsetRows.join('\n')}\nend`;
-      const pageTables = Object.keys(music.channelPages).map((channel) => {
+      const pageTables = playedByChannel.map((channel) => {
         const combined = music.songs.flatMap((song) => song.sequenceStartPage[channel]);
         const rows = chunk(combined, 16).map((row) => '  ' + row.join(', '));
         return tableComment(`Channel ${channel} sequence order for every song combined (see the offset table above ` +
           `for where each song's slice starts)`) + ` data ${musicCombinedSeqTableName(channel)}\n` +
           `${rows.join('\n')}\nend`;
       }).join('\n\n');
-      const repeatTable = music.hasRepeats ? (() => {
+      const repeatTable = music.hasRepeats && repeatsA ? (() => {
         const combined = music.songs.flatMap((song) => song.sequenceRepeatPacked);
         const repeatRows = chunk(combined, 16).map((row) => '  ' + row.join(', '));
         return '\n\n' + tableComment(`Repeat count per sequence step for every song combined (channel 0 low nibble, ` +
@@ -2565,12 +2817,12 @@ export default (Blockly) => {
       // applies via its  totalSteps > 1 check.
       seqTables = music.songs.filter((song) => song.totalSteps > 1).map((song) => {
         const label = songLabel(song.songId);
-        const pageTables = Object.keys(music.channelPages).map((channel) => {
+        const pageTables = playedByChannel.map((channel) => {
           const rows = chunk(song.sequenceStartPage[channel], 16).map((row) => '  ' + row.join(', '));
           return tableComment(`${label}: channel ${channel} sequence order (which note-data page plays at each step)`) +
             ` data ${musicSeqTableName(channel, song.songIndex)}\n${rows.join('\n')}\nend`;
         }).join('\n\n');
-        const repeatTable = music.hasRepeats ? (() => {
+        const repeatTable = music.hasRepeats && repeatsA ? (() => {
           const repeatRows = chunk(song.sequenceRepeatPacked, 16).map((row) => '  ' + row.join(', '));
           return '\n\n' + tableComment(`${label}: repeat count per sequence step (channel 0 low nibble, channel 1 high ` +
             `nibble)`) + ` data ${musicSeqRepeatTableName(song.songIndex)}\n${repeatRows.join('\n')}\nend`;
@@ -2594,6 +2846,29 @@ export default (Blockly) => {
     // resumeRead's  comment just below on this exact class of bug - a
     // table and the code reading it must always share a bank, with no tag
     // needed when they do).
+    // The second repeat tables, of channels 2 and 3, with the same layout as the first (see sequenceRepeatPackedB), and with songs whose
+    // channels' lists differ in length, each channel's table of its list's length in every song (see seqLenPerChannel).
+    const extraTables = [];
+    if (music.repeatTablesB && music.hasRepeats && repeatsB) {
+      const repeatsB = (song) => song.sequenceRepeatPackedB || song.sequenceRepeatPacked;
+      const comment = 'Repeat count per sequence step (channel 2 low nibble, channel 3 high nibble)';
+      if (music.songs.length === 1) {
+        if (music.songs[0].totalSteps > 1) extraTables.push(instrumentTableOf(repeatTableB(musicSeqRepeatTableName()), comment, repeatsB(music.songs[0])));
+      } else if (music.combinedSeqTables) {
+        extraTables.push(instrumentTableOf(repeatTableB(musicCombinedSeqRepeatTableName()), comment, music.songs.flatMap(repeatsB)));
+      } else {
+        music.songs.filter((song) => song.totalSteps > 1).forEach((song) =>
+          extraTables.push(instrumentTableOf(repeatTableB(musicSeqRepeatTableName(song.songIndex)), comment, repeatsB(song))));
+      }
+    }
+    if (music.seqLenPerChannel && music.songs.length > 1) {
+      playedByChannel.forEach((channel) => extraTables.push(instrumentTableOf(musicSeqLenTableName(channel),
+          `Channel ${channel}: the number of entries of its list in each song`,
+          music.songs.map((song) => Math.max(1, song.sequenceLengths[channel] ?? song.sequenceLength)))));
+    }
+    if (extraTables.length) seqTables = [seqTables, ...extraTables].filter(Boolean).join('\n\n');
+    // (No channel with its code: not the song offsets either.)
+    if (!playedByChannel.length) seqTables = '';
     const anyChannelHasEnvelope = Object.values(music.channelHasEnvelope || {}).some(Boolean);
     const envelopeAdLenTable = anyChannelHasEnvelope ? (() => {
       const configs = getEnvelopeConfigs();
@@ -2675,6 +2950,10 @@ export default (Blockly) => {
   // lightweight (and inline) as it always was, since there's no dispatch to
   // share in the first place.
   const pageDispatchLabel = (channel) => `_musicpr${channel}_dispatch`;
+  // The return that ends one of the player's subroutines (the page reads, the instrument and envelope markers): marked as generateSubroutineBody in
+  // generators/bbasic.js marks one, so narrowSubroutineReturns (return-kind.js) makes it a return thisbank (an rts: 1 byte and 6 cycles, not 11 bytes
+  // and 19 cycles) when every call is a gosub in its bank, as the player's calls are.
+  const subroutineReturn = (name) => [` return ${SUBROUTINE_END_MARK} ${name}`, subroutineEndLabel(name)];
   // Also leaves temp2 holding the NEXT byte after temp1's  index (table[
   // index+1]) - a cheap, bounded addition (2 lines per page, not a
   // duplicated chain) that lets a caller reading two always-consecutive
@@ -2699,10 +2978,11 @@ export default (Blockly) => {
   ];
   // table[index] into a target, as asm (the index can be a Superchip read variable).
   const tableLookupAsm = (table, indexVar, target) => [' asm', `       ldx ${indexVar}`, `       lda ${table},x`, `       sta ${target}`, 'end'];
-  const buildPageDispatchSubroutine = (channel, tables, pageVar) => {
+  // (pageLines put the page in pageVar first: a packed channel's page is the low bits of its byte, see musicPosLayout.)
+  const buildPageDispatchSubroutine = (channel, tables, pageVar, pageLines = []) => {
     if (tables.length <= 1) return null;
     const doneLabel = `_musicpr${channel}_done`;
-    const lines = [pageDispatchLabel(channel)];
+    const lines = [pageDispatchLabel(channel), ...pageLines];
     tables.forEach((table, page) => {
       const isLast = page === tables.length - 1;
       if (!isLast) {
@@ -2716,7 +2996,7 @@ export default (Blockly) => {
       }
     });
     lines.push(doneLabel);
-    lines.push(' return');
+    lines.push(...subroutineReturn(pageDispatchLabel(channel)));
     return lines.join('\n');
   };
   // indexExpr is read into temp1 first (skipped when it's already temp1
@@ -2824,6 +3104,11 @@ export default (Blockly) => {
     const perChannelChecks = allChannels.map((channel) => {
       const pages = music.channelPages[channel];
       const tables = pages.map((_, page) => musicDataTableName(channel, page));
+      // A channel the shared player plays (see buildSharedPlayer below): only its resume after a sound effect is here, reading through the
+      // shared player's read (X its place in the group).
+      const sharedSlot = music.shared ? music.shared.channels.indexOf(channel) : -1;
+      const resumeRead = () => (sharedSlot !== -1 ? [' asm', `       ldx #${sharedSlot}`, '       lda temp1', '       jsr _musg_read', 'end'] :
+        pagedReadLines(tables, pageVar, 'temp1', channel));
       const multiPage = tables.length > 1;
       // Only reserved/used at all when there's actually more than one page
       // to dispatch across - a channel whose distinct patterns all
@@ -2843,10 +3128,26 @@ export default (Blockly) => {
       // which use the matching ...Write variable instead) - routed through
       // Superchip's read/write pool (see reserveMusicDevVars' comment on
       // why these three specifically are safe for it).
-      const pagePair = multiPage ? resolveRW(musicPageVarName(channel)) : null;
+      // A packed channel (see musicPosLayout) keeps its page, list position and repeats left in one byte (posVar): the page in the low bits
+      // (a page break adds 1), the position above it (an advance adds 1 << seqShift; a table is read by the position shifted down into
+      // temp2), the repeats left above that.
+      const layout = music.posLayout[channel];
+      const posVar = layout.packed ? resolveVar(musicPosVarName(channel)) : null;
+      const keepOut = (mask) => 255 & ~mask;
+      const pagePair = multiPage && !posVar ? resolveRW(musicPageVarName(channel)) : null;
       const pageVar = pagePair ? pagePair.read : null;
       const pageVarWrite = pagePair ? pagePair.write : null;
-      const seqPosVar = multiSeq ? resolveVar(musicSeqPosVarName(channel)) : null;
+      const seqPosVar = multiSeq && !posVar ? resolveVar(musicSeqPosVarName(channel)) : null;
+      // The list position into temp2 (packed), the variable that holds it (not packed).
+      const seqIndexLines = !posVar ? [] : [' asm', `       lda ${posVar}`, `       and #${layout.seqMask}`,
+        ...Array(layout.seqShift).fill('       lsr'), '       sta temp2', 'end'];
+      const seqIndexVar = posVar ? 'temp2' : seqPosVar;
+      // The page from temp1 (packed), or a value straight to the page variable.
+      const pageAssign = (expr) => (posVar ? ` temp1 = ${expr}` : ` ${pageVarWrite} = ${expr}`);
+      const pageMerge = posVar ? [` ${posVar} = (${posVar} & ${keepOut(layout.pageMask)}) | temp1`] : [];
+      // The page for the page dispatch to compare: temp2 (packed: the low bits of the byte), or the page variable.
+      const dispatchPageLines = posVar && multiPage ? [` temp2 = ${posVar} & ${layout.pageMask}`] : [];
+      const dispatchPageVar = posVar ? 'temp2' : pageVar;
       // Emitted right before seqPosVar's  advance below (the exact point
       // where seqPosVar still holds the position that just exhausted its
       // repeats) - see resolveMusicEventFlags'  comment for the full
@@ -2881,8 +3182,11 @@ export default (Blockly) => {
                 .map((occurrence) => ({varName: entry.varName, bit: entry.bit,
                   songIndex: occurrence.songIndex, seqIndex: occurrence.seqIndex}))),
         ];
-        const setLine = ({varName, bit, seqIndex}) =>
-          ` if ${seqPosVar} = ${seqIndex} then ${resolveVar(varName)}{${bit}} = 1`;
+        // (Packed: the position's bits into temp2 once, compared with each place shifted up as they are.)
+        const setLine = ({varName, bit, seqIndex}) => (posVar ?
+          ` if temp2 = ${seqIndex << layout.seqShift} then ${resolveVar(varName)}{${bit}} = 1` :
+          ` if ${seqPosVar} = ${seqIndex} then ${resolveVar(varName)}{${bit}} = 1`);
+        if (posVar && occurrences.length) lines.push(` temp2 = ${posVar} & ${layout.seqMask}`);
         if (!multiSong) {
           occurrences.forEach((occurrence) => lines.push(setLine(occurrence)));
           return lines;
@@ -2918,8 +3222,16 @@ export default (Blockly) => {
       // channel 1's in the high nibble (see musicSeqRepeatVarName's
       // comment) - seqRepeatHigh picks which nibble THIS channel's
       // reads/writes below mask against.
-      const seqRepeatVar = multiSeq && music.hasRepeats ? resolveVar(musicSeqRepeatVarName(channel)) : null;
+      const seqRepeatVar = multiSeq && music.hasRepeats && !posVar ? resolveVar(musicSeqRepeatVarName(channel)) : null;
+      // (Packed with repeats: they are the top bits of posVar.)
+      const repeatsPacked = !!posVar && layout.repBits > 0;
       const seqRepeatHigh = channel === '1' || channel === '3';
+      // (Channels 2 and 3 read the second repeat tables when there are any.)
+      const repeatTable = (name) => (music.repeatTablesB && (channel === '2' || channel === '3') ? repeatTableB(name) : name);
+      // The length of this channel's list: in a single song a number, with more songs the variable the song sets, or when the channels'
+      // lists differ in length the entry of the song in this channel's table of lengths.
+      const channelSeqLen = !multiSong ? `${singleSong.sequenceLengths[channel] ?? singleSong.sequenceLength}` :
+        music.seqLenPerChannel ? 'temp2' : seqLenExpr;
       // Only channel 1's  high-nibble read (seqRepeatVar / 16) actually
       // needs division - channel 0's low-nibble read is a plain & mask.
       if (seqRepeatVar && seqRepeatHigh) Blockly.BBasic.usesDivMul = true;
@@ -2940,10 +3252,12 @@ export default (Blockly) => {
       // musicCombinedSeqTableName's  table - see its  comment. temp1
       // is safe to reuse here (immediately consumed, same convention as
       // pagedReadLines/the repeat-count masking below).
-      const buildPageResetLines = (tag) => !pageVar ? [] : music.combinedSeqTables ? [
+      // (Packed: the position into temp2 first, the page worked out into temp1 and put in the low bits of posVar.)
+      const buildPageResetLines = (tag) => (!multiPage ? [] : [...seqIndexLines, ...buildPageLookupLines(tag), ...pageMerge]);
+      const buildPageLookupLines = (tag) => (music.combinedSeqTables ? [
         ` temp1 = ${musicSongSeqOffsetTableName()}[${songIndexVar}]`,
-        ` temp1 = temp1 + ${seqPosVar}`,
-        ` ${pageVarWrite} = ${musicCombinedSeqTableName(channel)}[temp1]`,
+        ` temp1 = temp1 + ${seqIndexVar}`,
+        pageAssign(`${musicCombinedSeqTableName(channel)}[temp1]`),
       ] : multiSong ? [
         ...music.songs.map((song, i) => {
           const isLast = i === music.songs.length - 1;
@@ -2958,8 +3272,8 @@ export default (Blockly) => {
           // single already-known byte - a plain literal assignment costs
           // fewer bytes AND no indexed table read at runtime.
           const lookup = song.totalSteps > 1 ?
-            ` ${pageVarWrite} = ${musicSeqTableName(channel, song.songIndex)}[${seqPosVar}]` :
-            ` ${pageVarWrite} = ${song.channelStartPage[channel]}`;
+            pageAssign(`${musicSeqTableName(channel, song.songIndex)}[${seqIndexVar}]`) :
+            pageAssign(`${song.channelStartPage[channel]}`);
           return isLast ? lookup : [
             ` if ${songIndexVar} <> ${song.songIndex} then goto ${nextLabel}`,
             lookup,
@@ -2968,7 +3282,7 @@ export default (Blockly) => {
           ].join('\n');
         }),
         `_music${channel}_seqpage${tag}_done`,
-      ] : [` ${pageVarWrite} = ${musicSeqTableName(channel)}[${seqPosVar}]`];
+      ] : [pageAssign(`${musicSeqTableName(channel)}[${seqIndexVar}]`)]);
       const indexPair = resolveRW(musicIndexVarName(channel));
       const indexVar = indexPair.read;
       const indexVarWrite = indexPair.write;
@@ -3113,7 +3427,7 @@ export default (Blockly) => {
       // PAGE_BREAK_SENTINEL, or LOOP_SENTINEL) - exactly what every caller
       // already expects right after its  peek.
       const instrumentMarkerLabel = `_music${channel}_skipinstr`;
-      const skipInstrumentMarkers = lastAudcVar ? [` gosub ${instrumentMarkerLabel}`] : [];
+      const skipInstrumentMarkers = [];
       const buildInstrumentMarkerSubroutine = () => !lastAudcVar ? null : [
         instrumentMarkerLabel,
         ` if temp1 <> ${INSTRUMENT_CHANGE_SENTINEL} then goto ${instrumentMarkerLabel}_done`,
@@ -3130,7 +3444,7 @@ export default (Blockly) => {
         ...pagedReadLines(tables, pageVar, indexVar, channel),
         ` goto ${instrumentMarkerLabel}`,
         `${instrumentMarkerLabel}_done`,
-        ' return',
+        ...subroutineReturn(instrumentMarkerLabel),
       ].join('\n');
 
       // Applies an ENVELOPE_CHANGE_SENTINEL marker (see eventsToPages'
@@ -3169,7 +3483,20 @@ export default (Blockly) => {
       const envelopeConfigVar = hasEnvelope && !flatEnvelopes ? resolveVar(`envelopeConfig${channel}`) : null;
       const envelopeStageVar = hasEnvelope ? resolveVar(`envelopeStage${channel}`) : null;
       const envelopeMarkerLabel = `_music${channel}_skipenv`;
-      const skipEnvelopeMarkers = hasEnvelope ? [` gosub ${envelopeMarkerLabel}`] : [];
+      // The markers after a byte just read, at each place that reads one: called only when the byte is a marker (most are not, and a call and its
+      // return cost about 12 cycles). With both kinds of marker one test (both are 252 or more, as are the page break and the loop, which the
+      // subroutines leave alone) calls _music<n>_markers, which calls the one the byte is; each subroutine tests the byte again, as it loops over
+      // markers that follow each other. (skipInstrumentMarkers is empty: this has both.)
+      const markersLabel = `_music${channel}_markers`;
+      const skipEnvelopeMarkers = lastAudcVar && hasEnvelope ? [` if temp1 >= ${ENVELOPE_CHANGE_SENTINEL} then gosub ${markersLabel}`] :
+        lastAudcVar ? [` if temp1 = ${INSTRUMENT_CHANGE_SENTINEL} then gosub ${instrumentMarkerLabel}`] :
+          hasEnvelope ? [` if temp1 = ${ENVELOPE_CHANGE_SENTINEL} then gosub ${envelopeMarkerLabel}`] : [];
+      const buildMarkersSubroutine = () => (!lastAudcVar || !hasEnvelope ? null : [
+        markersLabel,
+        ` if temp1 = ${INSTRUMENT_CHANGE_SENTINEL} then gosub ${instrumentMarkerLabel}`,
+        ` if temp1 = ${ENVELOPE_CHANGE_SENTINEL} then gosub ${envelopeMarkerLabel}`,
+        ...subroutineReturn(markersLabel),
+      ].join('\n'));
       const buildEnvelopeMarkerSubroutine = () => !hasEnvelope ? null : [
         envelopeMarkerLabel,
         ` if temp1 <> ${ENVELOPE_CHANGE_SENTINEL} then goto ${envelopeMarkerLabel}_done`,
@@ -3187,7 +3514,7 @@ export default (Blockly) => {
         ...pagedReadLines(tables, pageVar, indexVar, channel),
         ` goto ${envelopeMarkerLabel}`,
         `${envelopeMarkerLabel}_done`,
-        ' return',
+        ...subroutineReturn(envelopeMarkerLabel),
       ].join('\n');
 
       // AUDF hardware only reads the low 5 bits (0-31) - every derived value
@@ -3241,18 +3568,39 @@ export default (Blockly) => {
         ...(chip ? watchLines('') : []),
         ...(hasArpeggio ? arpeggioPitchLines : suppressibleWrite('audfnote', ` AUDF${channel} = ${pitchVar}`)),
       ];
+      // The assembly of the TIA's note decode (below): its labels (assembly labels, reached only from its assembly), the index moved on, a read
+      // of the byte at the index and the one after it into temp1 and temp2 (as pagedReadLines, through the page dispatch with more than one page).
+      const asmLabel = (name) => `_mus${channel}a_${name}`;
+      const asmAdvance = (count) => (indexVar === indexVarWrite ? Array(count).fill(`       inc ${indexVar}`) :
+        [`       lda ${indexVar}`, '       clc', `       adc #${count}`, `       sta ${indexVarWrite}`]);
+      const asmRead = () => (tables.length === 1 ?
+        [`       ldx ${indexVar}`, `       lda ${tables[0]},x`, '       sta temp1', '       inx', `       lda ${tables[0]},x`, '       sta temp2'] :
+        [`       lda ${indexVar}`, '       sta temp1', `       jsr .${pageDispatchLabel(channel)}`]);
+      // A note on the TIA: the volume and the pitch written together, behind one test of whether a sound effect holds the channel, in assembly
+      // (noteLines, with a test for each write, when the volume is held to a "Set max sound volume" limit or the channel plays arpeggios).
+      const tiaNoteLines = !instrumentVar || chip ? [] : Blockly.BBasic.soundMaxVolumeUsed || hasArpeggio ? noteLines : [
+        ' asm',
+        ...(hasSoundEffectDuration ? [`       lda ${durationVar}`, `       bne ${asmLabel('notesup')}`] : []),
+        ...(volumeOverrides ? ['       lda temp4'] : [`       ldx ${instrumentVar}`, `       lda ${musicInstrumentVolumeTableName()},x`]),
+        `       sta AUDV${channel}`,
+        '       lda temp5',
+        `       sta AUDF${channel}`,
+        ...(hasSoundEffectDuration ? [asmLabel('notesup')] : []),
+        'end',
+      ];
+      // A rest on the TIA: the volume 0 (the pitch is not heard then, so it is left as it is).
+      const tiaRestLines = chip ? [] : [
+        ' asm',
+        ...(hasSoundEffectDuration ? [`       lda ${durationVar}`, `       bne ${asmLabel('restsup')}`] : []),
+        '       lda #0',
+        `       sta AUDV${channel}`,
+        ...(hasSoundEffectDuration ? [asmLabel('restsup')] : []),
+        'end',
+      ];
       // Where the note being played starts, for the resume of a sound effect.
       const startPair = hasSoundEffectDuration ? resolveRW(musicStartVarName(channel)) : null;
-      // The volume of the instrument into temp4 (until the note says another).
+      // The volume of the instrument into temp4 (until the note says another), for the chip's decode (the TIA's has it in its assembly).
       const defaultVolumeLines = volumeOverrides ? tableLookupAsm(musicInstrumentVolumeTableName(), instrumentVar, 'temp4') : [];
-      // A note with a volume other than its instrument's can have a marker before it: temp1 is the marker, and the note is read again after it.
-      const volumeMarkerLines = volumeMarkers ? [
-        ` if temp1 < ${VOLUME_MARKER_BASE} then goto _music${channel}_novol`,
-        ' temp4 = temp1 & 15',
-        ` ${advanceIndex(1)}`,
-        ...pagedReadLines(tables, pageVar, indexVar, channel),
-        `_music${channel}_novol`,
-      ] : [];
 
       // None of B/A/UB/UA/DB/DA are kept in their  dev vars (see
       // arpBaseIntervalVar's  comment) - every one is derived fresh,
@@ -3262,80 +3610,61 @@ export default (Blockly) => {
       // tokens then halve it (one octave up); "D" tokens double and mask
       // back to 5 bits (one octave down, AUDF hardware only reads 5 bits).
       const arpApply = hasArpeggio ? (() => {
-        // Each call site gets its  suppressibleWrite tag (rather than one
-        // shared "arp" tag) - suppressibleWrite emits its  skip label
-        // per call, and this is called once per phase per range, so a
-        // shared tag would emit that same label many times over and fail to
-        // assemble (duplicate label).
-        const computeLines = (token, tag) => {
-          const lines = [` temp1 = ${arpBaseIntervalVar} & 31`];
-          if (token.endsWith('A')) {
-            lines.push(` temp2 = ${arpBaseIntervalVar} / 32`, ` temp1 = temp1 - temp2`);
-          }
-          if (token[0] === 'U') {
-            lines.push(` temp1 = temp1 / 2`);
-          } else if (token[0] === 'D') {
-            lines.push(` temp1 = temp1 * 2`, ` temp1 = temp1 & 31`);
-          }
-          return [...lines, ...suppressibleWrite(tag, ` AUDF${channel} = temp1`)];
-        };
-        // A per-range/phase dispatch, duplicated per range - a shared
-        // flat-lookup-table version of this was tried and reverted (see git
-        // history around ARPEGGIO_TOKEN_ORDER) because it broke ROM playback
-        // while leaving the browser preview untouched.
-        // Reads/writes temp1 for "the current phase" (rather than arpPhaseVar
-        // directly - see musicArpCounterPhaseVarName's  comment, this is
-        // now packed with counter into one byte) - the caller below always
-        // has temp1 holding the freshly-derived plain (unshifted) new phase
-        // value by the time any of this runs. The self-clamp needs a
-        // goto-guarded two-line block (bB's "if...then" only conditions the
-        // one statement right after "then" - a colon-chained "temp1 = 0 :
-        // combined = ..." would run its second half unconditionally) since it
-        // has to update both temp1 (for this dispatch pass'  phaseChecks
-        // below) and arpCounterPhaseVar's  high nibble (so the clamp
-        // actually persists into the NEXT flip's "combined / 16" read,
-        // matching the old single persistent var's  behavior exactly).
-        // A run of "is it this value" tests on one variable as assembly: the variable is loaded once, and each test is a compare and a branch
-        // over a jump (which reaches any label). The labels of bB statements are written with the dot bB gives them.
-        const dispatchAsm = (variable, pairs, otherwise) => [
+        // The phase's pitch, from the tables of the phases (see the arpeggio tables in generateMusicDataTables: they travel with the player, so
+        // they are in its bank wherever it goes): the range (temp2, past the last one taken as the last) gives where its phases start in
+        // _musicArpTokens and how many there are; the new phase (temp1) starts again at 0 past the last (the counter's phase nibble with it);
+        // the phase's token says whether the pitch is the base or the base minus the interval (bit 0), and one octave up (bit 1: halved) or
+        // down (bit 2: doubled, 5 bits). One copy of about 60 bytes, in place of a case for each phase of each range (about 750).
+        const arpLabel = (name) => `_music${channel}_arpt_${name}`;
+        const arpTableLines = [
           ' asm',
-          `       lda ${variable}`,
-          ...pairs.flatMap(([value, label]) => [
-            `       cmp #${value}`, `       bne ${label}_nx`, `       jmp .${label}`, `${label}_nx`,
-          ]),
-          `       jmp .${otherwise}`,
+          '       ldx temp2',
+          `       cpx #${ARPEGGIO_PHASE_SEQUENCES.length}`,
+          `       bcc ${arpLabel('range')}`,
+          `       ldx #${ARPEGGIO_PHASE_SEQUENCES.length - 1}`,
+          arpLabel('range'),
+          '       lda temp1',
+          `       cmp ${musicArpLengthTableName()},x`,
+          `       bcc ${arpLabel('phase')}`,
+          `       lda ${arpCounterPhaseVar}`,
+          '       and #15',
+          `       sta ${arpCounterPhaseVar}`,
+          '       lda #0',
+          arpLabel('phase'),
+          '       clc',
+          `       adc ${musicArpStartTableName()},x`,
+          '       tax',
+          `       lda ${musicArpTokenTableName()},x`,
+          '       sta temp2',
+          `       lda ${arpBaseIntervalVar}`,
+          '       and #31',
+          '       sta temp1',
+          '       lsr temp2',
+          `       bcc ${arpLabel('base')}`,
+          `       lda ${arpBaseIntervalVar}`,
+          '       lsr', '       lsr', '       lsr', '       lsr', '       lsr',
+          '       sta temp3',
+          '       lda temp1',
+          '       sec',
+          '       sbc temp3',
+          '       sta temp1',
+          arpLabel('base'),
+          '       lsr temp2',
+          `       bcc ${arpLabel('notup')}`,
+          '       lsr temp1',
+          arpLabel('notup'),
+          '       lsr temp2',
+          `       bcc ${arpLabel('notdown')}`,
+          '       lda temp1',
+          '       asl',
+          '       and #31',
+          '       sta temp1',
+          arpLabel('notdown'),
+          // (A sound effect on the channel skipped all of this above.)
+          '       lda temp1',
+          `       sta AUDF${channel}`,
           'end',
         ];
-        const rangeBlocks = ARPEGGIO_PHASE_SEQUENCES.flatMap((sequence, rangeIndex) => {
-          const phasePairs = [];
-          const phaseBlocks = [];
-          const rangeLabel = `_music${channel}_arp_range${rangeIndex}`;
-          const resetLabel = `${rangeLabel}_phasereset`;
-          const okLabel = `${rangeLabel}_phaseok`;
-          sequence.forEach((token, phaseIndex) => {
-            const label = `_music${channel}_arp_r${rangeIndex}p${phaseIndex}`;
-            phasePairs.push([phaseIndex, label]);
-            phaseBlocks.push(label, ...computeLines(token, `arpr${rangeIndex}p${phaseIndex}`), ` goto _music${channel}_arp_skip`);
-          });
-          return [
-            rangeLabel,
-            ` if temp1 > ${sequence.length - 1} then goto ${resetLabel}`,
-            ` goto ${okLabel}`,
-            resetLabel,
-            ` temp1 = 0`,
-            ` ${arpCounterPhaseVar} = ${arpCounterPhaseVar} & 15`,
-            okLabel,
-            ...dispatchAsm('temp1', phasePairs, `_music${channel}_arp_skip`),
-            ...phaseBlocks,
-          ];
-        });
-        // Range isn't kept in its  dev var either (see arpSpeedRangeVar's
-        // comment) - extracted into temp2 right here, only on the rare
-        // frame a flip actually happens, right before the dispatch that's
-        // the only thing that needs it.
-        const rangeDispatch = dispatchAsm('temp2',
-            ARPEGGIO_PHASE_SEQUENCES.slice(0, -1).map((_, rangeIndex) => [rangeIndex, `_music${channel}_arp_range${rangeIndex}`]),
-            `_music${channel}_arp_range${ARPEGGIO_PHASE_SEQUENCES.length - 1}`);
         return [
           // Suppressed (skipped entirely, counters included) for as long as
           // a sound effect sharing this channel owns its hardware output -
@@ -3392,8 +3721,7 @@ export default (Blockly) => {
           '       lsr',
           '       sta temp2',
           'end',
-          ...rangeDispatch,
-          ...rangeBlocks,
+          ...arpTableLines,
           `_music${channel}_arp_skip`,
         ];
       })() : [];
@@ -3405,7 +3733,7 @@ export default (Blockly) => {
       // through to the usual loop-sentinel check below.
       const pageBreakCheck = multiPage ? [
         ` if temp1 <> ${PAGE_BREAK_SENTINEL} then goto _music${channel}_notpagebreak`,
-        ` ${pageVarWrite} = ${pageVar} + 1`,
+        posVar ? ` ${posVar} = ${posVar} + 1` : ` ${pageVarWrite} = ${pageVar} + 1`,
         ` ${indexVarWrite} = 0`,
         ...pagedReadLines(tables, pageVar, indexVar, channel),
         ...skipInstrumentMarkers,
@@ -3472,7 +3800,7 @@ export default (Blockly) => {
           ` temp5 = ${startPair.read}`,
           `_musicresume${channel}_cmark`,
           ' temp1 = temp5',
-          ...pagedReadLines(tables, pageVar, 'temp1', channel),
+          ...resumeRead(),
           ` if temp1 < ${VOLUME_MARKER_BASE} then goto _musicresume${channel}_cnomark`,
           ...(hasNoWatch ? [` if temp1 = ${NOWATCH_MARKER} then goto _musicresume${channel}_cnext`] : []),
           ' temp4 = temp1 & 15',
@@ -3482,7 +3810,7 @@ export default (Blockly) => {
           `_musicresume${channel}_cnomark`,
         ] : [
           ` temp1 = ${startPair.read}`,
-          ...pagedReadLines(tables, pageVar, 'temp1', channel),
+          ...resumeRead(),
         ]),
         ' temp3 = temp1',
         ` if temp3 = 0 then goto _musicresume${channel}_rest`,
@@ -3506,13 +3834,13 @@ export default (Blockly) => {
       ];
       const tiaResumeLines = !startPair ? [] : [
         ` temp1 = ${startPair.read}`,
-        ...pagedReadLines(tables, pageVar, 'temp1', channel),
+        ...resumeRead(),
         ...(instrumentVar ? tableLookupAsm(musicInstrumentVolumeTableName(), instrumentVar, 'temp4') : []),
         ...(volumeMarkers ? [
           ` if temp1 < ${VOLUME_MARKER_BASE} then goto _musicresume${channel}_novol`,
           ' temp4 = temp1 & 15',
           ` temp1 = ${startPair.read} + 1`,
-          ...pagedReadLines(tables, pageVar, 'temp1', channel),
+          ...resumeRead(),
           `_musicresume${channel}_novol`,
         ] : []),
         ' temp3 = temp1',
@@ -3575,6 +3903,7 @@ export default (Blockly) => {
       // generates for that label, rather than avoiding the jump.
       const activeMask = `$${(1 << musicChannelActiveBit(channel)).toString(16).toUpperCase()}`;
       const bothMask = `$${((1 << musicPausedBit) | (1 << musicChannelActiveBit(channel))).toString(16).toUpperCase()}`;
+      if (sharedSlot !== -1) return {body: resumeCheck.join('\n'), subroutine: null};
       const channelBody = [
         ...resumeCheck,
         ' asm',
@@ -3665,75 +3994,54 @@ export default (Blockly) => {
             ...buildPageResetLines('repeat'),
             ` goto _music${channel}_seqrestart`,
             `_music${channel}_seqadvance`,
+          ] : repeatsPacked ? [
+            // (Packed: the repeats left are the top bits of posVar.)
+            ` temp1 = ${posVar} & ${layout.repMask}`,
+            ` if temp1 = 0 then goto _music${channel}_seqadvance`,
+            ` ${posVar} = ${posVar} - ${1 << layout.repShift}`,
+            ...buildPageResetLines('repeat'),
+            ` goto _music${channel}_seqrestart`,
+            `_music${channel}_seqadvance`,
           ] : []),
           ...chipFinishedSetLines,
-          ` ${seqPosVar} = ${seqPosVar} + 1`,
-          ` if ${seqPosVar} <> ${seqLenExpr} then goto _music${channel}_seqcontinue`,
+          ...(posVar ? [
+            // (Packed: the position is the bits above the page; the length it is checked against is shifted up as they are, into temp2.)
+            ` ${posVar} = ${posVar} + ${1 << layout.seqShift}`,
+            ...(multiSong ? [
+              music.seqLenPerChannel ? ` temp2 = ${musicSeqLenTableName(channel)}[${songIndexVar}]` : ` temp2 = ${seqLenExpr}`,
+              ...(layout.seqShift ? [' asm', ...Array(layout.seqShift).fill('       asl temp2'), 'end'] : []),
+            ] : []),
+            ` temp1 = ${posVar} & ${layout.seqMask}`,
+            ` if temp1 <> ${multiSong ? 'temp2' : Number(channelSeqLen) << layout.seqShift} then goto _music${channel}_seqcontinue`,
+          ] : [
+            ` ${seqPosVar} = ${seqPosVar} + 1`,
+            ...(multiSong && music.seqLenPerChannel ? [` temp2 = ${musicSeqLenTableName(channel)}[${songIndexVar}]`] : []),
+            ` if ${seqPosVar} <> ${channelSeqLen} then goto _music${channel}_seqcontinue`,
+          ]),
           ` if ${loopBit} then goto _music${channel}_seqwrap`,
           ...suppressibleWrite('audvseqend', ` AUDV${channel} = 0`),
           ` ${activeBit} = 0`,
           ...finishCheck,
           ` goto _music${channel}_skip`,
           `_music${channel}_seqwrap`,
-          ` ${seqPosVar} = 0`,
+          posVar ? ` ${posVar} = ${posVar} & ${keepOut(layout.seqMask)}` : ` ${seqPosVar} = 0`,
           `_music${channel}_seqcontinue`,
-          // A single song still just reads its  one Seq table directly
-          // (identical to before). Once there's more than one song, this
-          // dispatches through _musicSongIndex first, since only ONE of
-          // several songs'  Seq tables is the right one to consult for
-          // whichever song is actually playing right now - only runs at a
-          // pattern-transition boundary (not every frame), so the cost is
-          // bounded by however many songs actually reach this point. The
-          // page lookup itself is skipped entirely when pageVar is null (a
-          // single-page channel - see its  comment above), and the
-          // repeat-count lookup (see musicSeqRepeatTableName) rides along in
-          // its  separate dispatch whenever seqRepeatVar exists - a
-          // plain full overwrite (not masked), since the table already
-          // stores this group's  final repeats-remaining value pre-
-          // packed for BOTH nibbles (see resolveProjectMusic's
-          // sequenceRepeatPacked) - but this channel's  advance can run
-          // at a completely different FRAME than the other channel's
-          // advance (each channel's  LOOP_SENTINEL timing depends on
-          // that channel's  note durations summing to the pattern's
-          // length, which routinely differs between a melody and a harmony
-          // channel of the very same pattern). A full overwrite here would
-          // clobber whatever repeat count the OTHER channel was still
-          // counting down for a position IT hasn't reached yet - confirmed
-          // as a real, reproducible bug (a later sequence chip's  advance
-          // corrupting an earlier chip's still-in-progress repeat count,
-          // observed as extra, uncounted repeats that got worse the more
-          // sequence chips existed). Masked into temp1 first, then merged
-          // into only THIS channel's  nibble (same $0F/$F0 mask
-          // convention as soundfx.js's  envelopeConfig), leaving
-          // whatever the other channel's  nibble currently holds alone -
-          // exactly as safe as the decrement above already was.
-          ...(multiSong ? [
-            ...buildPageResetLines('advance'),
-            ...(seqRepeatVar ? (music.combinedSeqTables ? [
-              // Same combined-table read as buildPageResetLines'
-              // combinedSeqTables branch - recomputed here (rather than
-              // relying on temp1 still holding it from that call right
-              // above) so this stays correct even if something is ever
-              // spliced between the two.
+          // The new entry's page, and its repeats left: from the repeat table (by the song's slice of the combined table, the song's table,
+          // or the one table) into temp1, then into this channel's nibble of the shared counter, or (packed) its nibble shifted up into the
+          // repeat bits of posVar. Each channel's advance runs at a frame of that channel, so only this channel's bits are written.
+          ...buildPageResetLines('advance'),
+          ...(seqRepeatVar || repeatsPacked ? [
+            ...(repeatsPacked ? seqIndexLines : []),
+            ...(multiSong ? (music.combinedSeqTables ? [
               ` temp1 = ${musicSongSeqOffsetTableName()}[${songIndexVar}]`,
-              ` temp1 = temp1 + ${seqPosVar}`,
-              ` temp1 = ${musicCombinedSeqRepeatTableName()}[temp1]`,
-              seqRepeatHigh ?
-                ` ${seqRepeatVar} = (${seqRepeatVar} & $0F) | (temp1 & $F0)` :
-                ` ${seqRepeatVar} = (${seqRepeatVar} & $F0) | (temp1 & $0F)`,
+              ` temp1 = temp1 + ${seqIndexVar}`,
+              ` temp1 = ${repeatTable(musicCombinedSeqRepeatTableName())}[temp1]`,
             ] : [
               ...music.songs.map((song, i) => {
                 const isLast = i === music.songs.length - 1;
                 const nextLabel = `_music${channel}_seqrepsong${song.songIndex}_next`;
-                // Same totalSteps <= 1 shortcut as buildPageResetLines'
-                // page lookup above - such a song's  sequenceRepeatPacked
-                // is always exactly [0] (its one group can't itself have a
-                // repeat count baked in beyond the first play - see
-                // resolveProjectMusic), so the literal 0 this substitutes is
-                // provably identical to whatever its (skipped) data
-                // table would have held.
                 const lookup = song.totalSteps > 1 ?
-                  ` temp1 = ${musicSeqRepeatTableName(song.songIndex)}[${seqPosVar}]` :
+                  ` temp1 = ${repeatTable(musicSeqRepeatTableName(song.songIndex))}[${seqIndexVar}]` :
                   ` temp1 = 0`;
                 return isLast ? lookup : [
                   ` if ${songIndexVar} <> ${song.songIndex} then goto ${nextLabel}`,
@@ -3743,20 +4051,20 @@ export default (Blockly) => {
                 ].join('\n');
               }),
               `_music${channel}_seqreptable_done`,
-              seqRepeatHigh ?
-                ` ${seqRepeatVar} = (${seqRepeatVar} & $0F) | (temp1 & $F0)` :
-                ` ${seqRepeatVar} = (${seqRepeatVar} & $F0) | (temp1 & $0F)`,
-            ]) : []),
-          ] : [
-            ...buildPageResetLines('advance'),
-            ...(seqRepeatVar ? [
-              ` temp1 = ${musicSeqRepeatTableName()}[${seqPosVar}]`,
-              seqRepeatHigh ?
-                ` ${seqRepeatVar} = (${seqRepeatVar} & $0F) | (temp1 & $F0)` :
-                ` ${seqRepeatVar} = (${seqRepeatVar} & $F0) | (temp1 & $0F)`,
-            ] : []),
-          ]),
-          ...(seqRepeatVar ? [`_music${channel}_seqrestart`] : []),
+            ]) : [` temp1 = ${repeatTable(musicSeqRepeatTableName())}[${seqIndexVar}]`]),
+            ...(seqRepeatVar ? [seqRepeatHigh ?
+              ` ${seqRepeatVar} = (${seqRepeatVar} & $0F) | (temp1 & $F0)` :
+              ` ${seqRepeatVar} = (${seqRepeatVar} & $F0) | (temp1 & $0F)`] : [
+                ' asm',
+                '       lda temp1',
+                ...(seqRepeatHigh ? ['       lsr', '       lsr', '       lsr', '       lsr'] : ['       and #15']),
+                ...Array(layout.repShift).fill('       asl'),
+                '       sta temp1',
+                'end',
+                ` ${posVar} = (${posVar} & ${keepOut(layout.repMask)}) | temp1`,
+              ]),
+          ] : []),
+          ...(seqRepeatVar || repeatsPacked ? [`_music${channel}_seqrestart`] : []),
         ] : [
           ` if ${loopBit} then goto _music${channel}_loopreset`,
           ...suppressibleWrite('audvsingleend', ` AUDV${channel} = 0`),
@@ -3764,7 +4072,8 @@ export default (Blockly) => {
           ...finishCheck,
           ` goto _music${channel}_skip`,
           `_music${channel}_loopreset`,
-          ...(multiPage ? [` ${pageVarWrite} = 0`] : []),
+          // (A single song's list starts where its first entry is, see buildMusicPlayResetBody.)
+          ...(multiPage ? [` ${pageVarWrite} = ${multiSong ? 0 : singleSong.channelStartPage[channel] || 0}`] : []),
         ]),
         ` ${indexVarWrite} = 0`,
         ...pagedReadLines(tables, pageVar, indexVar, channel),
@@ -3814,61 +4123,630 @@ export default (Blockly) => {
           ...restLines,
         ] : [
           // A note of the TIA is 1 or 2 bytes, or 3 with a volume marker, read by the last peek (see SHORT_FORM_FLAG): temp1 is its first byte
-          // and temp2 the next.
-          ...(startPair ? [` ${startPair.write} = ${indexVar}`] : []),
-          ...defaultVolumeLines,
-          ...volumeMarkerLines,
-          ' temp3 = temp1',
-          ...(hasTuned ? [` if temp3 < ${SHORT_FORM_FLAG} then goto _music${channel}_tuned`] : []),
-          // A rest or a hit: the duration is in the low 5 bits of the first byte, or (those bits being 0) in the next byte.
-          ' temp1 = temp3 & 31',
-          ` if temp1 = 0 then goto _music${channel}_blong`,
-          ` ${timerVar} = temp1`,
-          ` ${advanceIndex(1)}`,
-          ` goto _music${channel}_bdone`,
-          `_music${channel}_blong`,
-          ` ${timerVar} = temp2`,
-          ` ${advanceIndex(2)}`,
-          `_music${channel}_bdone`,
-          ...(hasFixed ? [
-            ` temp1 = temp3 & ${REST_FLAG}`,
-            ` if temp1 <> 0 then goto _music${channel}_rest`,
-            ...watchLines('b'),
-            ...tableLookupAsm(musicInstrumentPitchTableName(), instrumentVar, 'temp5'),
-            ` goto _music${channel}_note`,
-          ] : [` goto _music${channel}_rest`]),
-          // A note with its pitch stored: the pitch, the duration in the next byte (with the volume in its high nibble when the note has the
-          // packed flag).
-          ...(hasTuned ? [
-            `_music${channel}_tuned`,
-            ` ${advanceIndex(2)}`,
-            ...(packedVolumes ? [
-              ` temp1 = temp3 & ${TUNED_PACKED_FLAG}`,
-              ` if temp1 = 0 then goto _music${channel}_notpacked`,
-              ...unpackVolumeAsm(true),
-              `_music${channel}_notpacked`,
-            ] : []),
-            ` ${timerVar} = temp2`,
-            ...watchLines('t'),
-            ' temp5 = temp3',
+          // and temp2 the next. Decoded in assembly (as bB statements each test stored its result and loaded it again): the volume (a marker's,
+          // or the instrument's), then a note with its pitch stored (the first byte under 128: the pitch, the duration in the next byte, with
+          // the volume in its high nibble when the note has the packed flag), or a rest or a hit (the duration in the low 5 bits of the first
+          // byte, or those bits being 0, in the next byte). The watch is the same flag of the first byte for both kinds of note, so it is
+          // tested once, at the note.
+          ' asm',
+          ...(startPair ? [`       lda ${indexVar}`, `       sta ${startPair.write}`] : []),
+          ...(volumeMarkers ? [
+            '       lda temp1', `       cmp #${VOLUME_MARKER_BASE}`, `       bcc ${asmLabel('novol')}`,
+            '       and #15', '       sta temp4',
+            ...asmAdvance(1),
+            ...asmRead(),
+            `       jmp ${asmLabel('volset')}`,
+            asmLabel('novol'),
           ] : []),
+          ...(volumeOverrides ? [`       ldx ${instrumentVar}`, `       lda ${musicInstrumentVolumeTableName()},x`, '       sta temp4'] : []),
+          ...(volumeMarkers ? [asmLabel('volset')] : []),
+          '       lda temp1',
+          '       sta temp3',
+          ...(hasTuned ? [
+            `       bmi ${asmLabel('short')}`,
+            ...asmAdvance(2),
+            ...(packedVolumes ? [
+              '       lda temp3', `       and #${TUNED_PACKED_FLAG}`, `       beq ${asmLabel('notpacked')}`,
+              '       lda temp2', '       lsr', '       lsr', '       lsr', '       lsr', '       sta temp4',
+              '       lda temp2', '       and #15', '       sta temp2',
+              asmLabel('notpacked'),
+            ] : []),
+            '       lda temp2', `       sta ${timerVar}`,
+            '       lda temp3', '       sta temp5',
+            `       jmp ._music${channel}_note`,
+            asmLabel('short'),
+          ] : []),
+          '       and #31', `       beq ${asmLabel('blong')}`, `       sta ${timerVar}`,
+          ...asmAdvance(1),
+          `       jmp ${asmLabel('bdone')}`,
+          asmLabel('blong'),
+          '       lda temp2', `       sta ${timerVar}`,
+          ...asmAdvance(2),
+          asmLabel('bdone'),
+          ...(hasFixed ? [
+            '       lda temp3', `       and #${REST_FLAG}`, `       beq ${asmLabel('fixed')}`, `       jmp ._music${channel}_rest`,
+            asmLabel('fixed'),
+            `       ldx ${instrumentVar}`, `       lda ${musicInstrumentPitchTableName()},x`, '       sta temp5',
+          ] : [`       jmp ._music${channel}_rest`]),
+          'end',
           ...(instrumentVar ? [
             `_music${channel}_note`,
-            ...noteLines,
+            ...watchLines('n'),
+            ...tiaNoteLines,
             ` goto _music${channel}_skip`,
           ] : []),
           `_music${channel}_rest`,
-          ...restLines,
+          ...tiaRestLines,
         ]),
         `_music${channel}_skip`,
       ].join('\n');
       return {
         body: channelBody,
-        subroutine: [buildPageDispatchSubroutine(channel, tables, pageVar), buildInstrumentMarkerSubroutine(),
+        subroutine: [buildPageDispatchSubroutine(channel, tables, dispatchPageVar, dispatchPageLines), buildMarkersSubroutine(), buildInstrumentMarkerSubroutine(),
           buildEnvelopeMarkerSubroutine()].filter(Boolean).join('\n\n') || null,
       };
     });
-    const perChannelChecksBody = perChannelChecks.map(({body}) => body).join('\n\n');
+    // The shared player (see musicSharedGroup): one copy of the code for every channel of the group, the channel's place in the group in X
+    // (on standard the TIA's channels 0 and 1, so X is also the register's: sta AUDV0,x). Its variables are the block of musicSharedFields
+    // (lda field,x). The song data is read through a pointer (in temp1 and temp2) taken from the tables of the pages' addresses; each
+    // channel's lists are rows of shared tables (where they start for each song, each entry's page and repeats, the lengths). It does what
+    // the code of each channel does (below), in assembly, as the batari Basic statements would change X.
+    const buildSharedPlayer = () => {
+      const group = music.shared.channels;
+      const n = group.length;
+      const L = music.shared.layout;
+      const field = Object.fromEntries(musicSharedFields(music).map((f) => [f.key, resolveVar(f.name(group[0]))]));
+      const anyOf = (map) => group.some((channel) => (map || {})[channel]);
+      const instruments = !!field.instrument;
+      const sfx = !!field.duration;
+      const arp = !!field.arpSpeedRange;
+      const env = !!field.envelopeStage;
+      const hasTuned = instruments && anyOf(music.channelHasTunedNotes);
+      const hasFixed = instruments && anyOf(music.channelHasFixedNotes);
+      const volumeMarkers = instruments && anyOf(music.channelHasVolumeMarkers);
+      const packedVolumes = instruments && anyOf(music.channelHasPackedVolumes);
+      const volumeOverrides = volumeMarkers || packedVolumes;
+      const markers = instruments || env;
+      const pages = L.pageBits > 0;
+      const bitMask = (bit) => 1 << bit;
+      const allActive = allChannels.reduce((mask, channel) => mask | bitMask(musicChannelActiveBit(channel)), 0);
+      const label = (name) => `_musg_${name}`;
+      const asm = (...lines) => lines.flat().map((line) => (/^_/.test(line) ? line : `       ${line}`));
+      const setFlag = (varName, bit) => [`lda ${resolveVar(varName)}`, `ora #${bitMask(bit)}`, `sta ${resolveVar(varName)}`];
+      const sfxSkip = (target) => (sfx ? [`lda ${field.duration},x`, `bne ${target}`] : []);
+      // Where the notes go: the TIA's registers (X the channel's), or the chip's: its waveform and volume bytes (fields of the block) and
+      // its NOTE registers, from the group's first voice.
+      const chip = !!music.shared.chip;
+      const reg = chip ? {audc: `${field.audc},x`, audv: `${field.audv},x`, audf: `${chipNoteRegister(group[0])},x`} :
+        {audc: 'AUDC0,x', audv: 'AUDV0,x', audf: 'AUDF0,x'};
+      // Y = this channel's row of the song's tables (the song's index times the channels of the group, plus X).
+      const songTimesGroup = n === 3 ? [`lda ${songIndexVar}`, 'asl', 'clc', `adc ${songIndexVar}`] : [`lda ${songIndexVar}`, ...Array(Math.log2(n)).fill('asl')];
+      const songSlotLines = multiSong ? [...songTimesGroup, 'stx temp2', 'clc', 'adc temp2', 'tay'] : ['txa', 'tay'];
+
+      const driver = [
+        ' asm',
+        // (Each frame a channel plays: the frames left counted down, and at 0 the next note; otherwise the arpeggio's step, when the
+        // channel has an instrument with one. A few bytes for each channel: cheaper each frame than a loop over them.)
+        ...asm(
+            `lda ${flagsVar}`,
+            `and #${bitMask(musicPausedBit)}`,
+            `bne ${label('done')}`,
+            ...group.flatMap((channel, slot) => {
+              const next = label(`next${slot}`);
+              const channelArp = arp && (music.channelHasArpeggio || {})[channel];
+              return [
+                `lda ${flagsVar}`,
+                `and #${bitMask(musicChannelActiveBit(channel))}`,
+                `beq ${next}`,
+                `ldx #${slot}`,
+                `dec ${field.timer},x`,
+                ...(channelArp ? [
+                  `bne ${label(`step${slot}`)}`,
+                  `jsr ${label('fetch')}`,
+                  `jmp ${next}`,
+                  label(`step${slot}`),
+                  `lda ${field.arpSpeedRange},x`,
+                  `beq ${next}`,
+                  `jsr ${label('arp')}`,
+                ] : [
+                  `bne ${next}`,
+                  `jsr ${label('fetch')}`,
+                ]),
+                next,
+              ];
+            }),
+            label('done'),
+        ),
+        'end',
+      ];
+
+      // The byte at the index (A) of this channel's page and the one after it into temp1 and temp2. The page's address (from the tables)
+      // is the pointer in temp5 and temp6, kept for the reads after it of the same note (_musg_readp: the markers, a volume marker; the
+      // decode sets temp5, the pitch, only after its last read).
+      const read = asm(
+          label('read'),
+          'pha',
+          ...(pages ? [`lda ${field.pos},x`, `and #${L.pageMask}`, 'clc', `adc ${label('pgbase')},x`] : [`lda ${label('pgbase')},x`]),
+          'tay',
+          `lda ${label('pglo')},y`,
+          'sta temp5',
+          `lda ${label('pghi')},y`,
+          'sta temp6',
+          'pla',
+          label('readp'),
+          'tay',
+          'lda (temp5),y',
+          'sta temp1',
+          'iny',
+          'lda (temp5),y',
+          'sta temp2',
+          'rts',
+          // The bytes at the channel's index, and the markers before a note applied (an instrument, an envelope).
+          label('peek'),
+          `lda ${field.index},x`,
+          `jsr ${label('read')}`,
+          ...(markers ? ['lda temp1', `cmp #${ENVELOPE_CHANGE_SENTINEL}`, `bcs ${label('markers')}`] : []),
+          'rts',
+      );
+      const flatEnvelopes = envelopeFlatOn();
+      const markerCode = !markers ? [] : asm(
+          label('markers'),
+          'lda temp1',
+          ...(instruments ? [
+            `cmp #${INSTRUMENT_CHANGE_SENTINEL}`,
+            `bne ${label('mkenv')}`,
+            'lda temp2',
+            `sta ${field.instrument},x`,
+            'tay',
+            ...(arp ? [`lda ${musicInstrumentArpSpeedTableName()},y`, `sta ${field.arpSpeedRange},x`] : []),
+            ...sfxSkip(label('mknext')),
+            `lda ${musicInstrumentTableName()},y`,
+            `sta ${reg.audc}`,
+            `jmp ${label('mknext')}`,
+            label('mkenv'),
+          ] : []),
+          ...(env ? [
+            `cmp #${ENVELOPE_CHANGE_SENTINEL}`,
+            `bne ${label('mkdone')}`,
+            'lda temp2',
+            `cmp #${NO_ENVELOPE_SENTINEL}`,
+            `bne ${label('mkenvon')}`,
+            ...(flatEnvelopes ? [] : [`sta ${field.envelopeConfig},x`]),
+            'lda #0',
+            `sta ${field.envelopeStage},x`,
+            `jmp ${label('mknext')}`,
+            label('mkenvon'),
+            'tay',
+            'lda _envelopeAdLen,y',
+            `sta ${field.envelopeStage},x`,
+            ...(flatEnvelopes ? [] : ['tya', `sta ${field.envelopeConfig},x`]),
+          ] : [`jmp ${label('mkdone')}`]),
+          label('mknext'),
+          `inc ${field.index},x`,
+          `inc ${field.index},x`,
+          `lda ${field.index},x`,
+          `jsr ${label('readp')}`,
+          `jmp ${label('markers')}`,
+          label('mkdone'),
+          'rts',
+      );
+
+      // The chip events of the group's channels (see chipFinishedSetLines below), at the end of an entry's plays.
+      const eventFlags = Blockly.BBasic.musicEventFlags || {general: null, pairs: new Map(), byChipId: new Map(), notePlayed: new Map()};
+      const occurrences = [
+        ...[...eventFlags.pairs.values()].map((pair) => ({channel: pair.primaryChannel, varName: pair.varName, bit: pair.bit,
+          songIndex: pair.songIndex, seqIndex: pair.seqIndex})),
+        ...[...eventFlags.byChipId.values()].flatMap((entry) => entry.occurrences.map((occurrence) => ({channel: occurrence.primaryChannel,
+          varName: entry.varName, bit: entry.bit, songIndex: occurrence.songIndex, seqIndex: occurrence.seqIndex}))),
+      ].filter((occurrence) => group.includes(occurrence.channel));
+      const eventLines = !multiSeq ? [] : [
+        ...(eventFlags.general ? setFlag(eventFlags.general.varName, eventFlags.general.bit) : []),
+        ...occurrences.flatMap((occurrence, i) => [
+          `cpx #${group.indexOf(occurrence.channel)}`,
+          `bne ${label(`ev${i}`)}`,
+          ...(multiSong ? [`lda ${songIndexVar}`, `cmp #${occurrence.songIndex}`, `bne ${label(`ev${i}`)}`] : []),
+          `lda ${field.pos},x`,
+          `and #${L.seqMask}`,
+          `cmp #${occurrence.seqIndex << L.seqShift}`,
+          `bne ${label(`ev${i}`)}`,
+          ...setFlag(occurrence.varName, occurrence.bit),
+          label(`ev${i}`),
+        ]),
+      ];
+      // The end of the channel's list (or of its single pattern) without the song looping: silent (unless a sound effect holds the channel),
+      // not active, and once no channel is, the song is over.
+      const justStoppedSongLines = multiSong && music.usesFilteredSongStopped ?
+        [`lda ${songIndexVar}`, `sta ${resolveVar(musicJustStoppedSongVarName())}`] : [];
+      const endLines = [
+        label('end'),
+        ...sfxSkip(label('endsup')),
+        'lda #0',
+        `sta ${reg.audv}`,
+        label('endsup'),
+        `lda ${label('active')},x`,
+        'eor #255',
+        `and ${flagsVar}`,
+        `sta ${flagsVar}`,
+        `and #${allActive}`,
+        `bne ${label('enddone')}`,
+        `lda ${flagsVar}`,
+        `and #${255 & ~bitMask(musicPlayingBit)}`,
+        `ora #${bitMask(musicJustStoppedBit)}`,
+        `sta ${flagsVar}`,
+        ...justStoppedSongLines,
+        label('enddone'),
+        'rts',
+      ];
+      const fetch = asm(
+          label('fetch'),
+          `jsr ${label('peek')}`,
+          ...(pages ? [
+            'lda temp1',
+            `cmp #${PAGE_BREAK_SENTINEL}`,
+            `bne ${label('notpb')}`,
+            `inc ${field.pos},x`,
+            'lda #0',
+            `sta ${field.index},x`,
+            `jsr ${label('peek')}`,
+            label('notpb'),
+          ] : []),
+          'lda temp1',
+          `cmp #${LOOP_SENTINEL}`,
+          `beq ${label('listend')}`,
+          `jmp ${label('decode')}`,
+          label('listend'),
+          ...(multiSeq ? [
+            ...(L.repBits ? [
+              `lda ${field.pos},x`,
+              `and #${L.repMask}`,
+              `beq ${label('advance')}`,
+              `lda ${field.pos},x`,
+              'sec',
+              `sbc #${1 << L.repShift}`,
+              `sta ${field.pos},x`,
+              ...(pages ? [`jsr ${label('setpage')}`] : []),
+              `jmp ${label('restart')}`,
+              label('advance'),
+            ] : []),
+            ...eventLines,
+            `lda ${field.pos},x`,
+            'clc',
+            `adc #${1 << L.seqShift}`,
+            `sta ${field.pos},x`,
+            ...songSlotLines,
+            `lda ${field.pos},x`,
+            `and #${L.seqMask}`,
+            `cmp ${label('seqlen')},y`,
+            `bne ${label('continue')}`,
+            `lda ${flagsVar}`,
+            `and #${bitMask(musicLoopBit)}`,
+            `bne ${label('wrap')}`,
+            `jmp ${label('end')}`,
+            label('wrap'),
+            `lda ${field.pos},x`,
+            `and #${255 & ~L.seqMask}`,
+            `sta ${field.pos},x`,
+            // (The next entry's page and repeats, from one lookup of the entry.)
+            label('continue'),
+            ...(pages || L.repBits ? [
+              `jsr ${label('entry')}`,
+              `lda ${field.pos},x`,
+              `and #${255 & ~(L.pageMask | L.repMask)}`,
+              ...(pages ? [`ora ${label('seqpg')},y`] : []),
+              ...(L.repBits ? [`ora ${label('seqrep')},y`] : []),
+              `sta ${field.pos},x`,
+            ] : []),
+          ] : [
+            `lda ${flagsVar}`,
+            `and #${bitMask(musicLoopBit)}`,
+            `bne ${label('loopreset')}`,
+            `jmp ${label('end')}`,
+            label('loopreset'),
+            ...(pages ? [`lda ${field.pos},x`, `and #${255 & ~L.pageMask}`, `ora ${label('start')},x`, `sta ${field.pos},x`] : []),
+          ]),
+          label('restart'),
+          'lda #0',
+          `sta ${field.index},x`,
+          `jsr ${label('peek')}`,
+          `jmp ${label('decode')}`,
+      );
+      // Y = this channel's entry of its list in the song's tables; the entry's page, and its repeats left (shifted up as in the byte).
+      const listCode = !(multiSeq && (pages || L.repBits)) ? [] : asm(
+          label('entry'),
+          ...songSlotLines,
+          `lda ${label('seqbase')},y`,
+          'sta temp2',
+          `lda ${field.pos},x`,
+          `and #${L.seqMask}`,
+          ...Array(L.seqShift).fill('lsr'),
+          'clc',
+          'adc temp2',
+          'tay',
+          'rts',
+          ...(pages ? [
+            label('setpage'),
+            `jsr ${label('entry')}`,
+            `lda ${field.pos},x`,
+            `and #${255 & ~L.pageMask}`,
+            `ora ${label('seqpg')},y`,
+            `sta ${field.pos},x`,
+            'rts',
+          ] : []),
+      );
+      // The watch of the notes of the instruments the project watches (a flag of the first byte of the note).
+      const watchChecks = [...notePlayedInstruments.entries()]
+          .filter(([id]) => group.some((channel) => (music.notePlayedChannelsById.get(id) || new Set()).has(Number(channel))))
+          .map(([id, index]) => ({target: notePlayedFlags.get(id), index}))
+          .filter(({target}) => target);
+      // (On the TIA the note's flag says it is watched; on the chip every note is, unless a marker before it said it is not: bit 7 of
+      // temp4, see chipDecode.)
+      const hasNoWatch = chip && instruments && anyOf(music.channelHasNoWatchMarkers);
+      const watchLines = !(instruments && music.hasWatch && watchChecks.length) ? [] : [
+        ...(chip ? (hasNoWatch ? ['lda temp4', `bmi ${label('nowatch')}`] : []) : ['lda temp3', `and #${WATCH_FLAG}`, `beq ${label('nowatch')}`]),
+        `ldy ${field.instrument},x`,
+        `lda ${musicInstrumentWatchTableName()},y`,
+        ...watchChecks.flatMap(({target, index}, i) => [
+          `cmp #${index * 16}`,
+          `bne ${label(`w${i}`)}`,
+          'pha',
+          ...setFlag(target.varName, target.bit),
+          'pla',
+          label(`w${i}`),
+        ]),
+        label('nowatch'),
+      ];
+      const volumeLoad = volumeOverrides ? ['lda temp4'] : [`ldy ${field.instrument},x`, `lda ${musicInstrumentVolumeTableName()},y`];
+      // A note: the volume and the pitch (the first pitch of an arpeggio: its base note and interval kept, the phase started again unless it
+      // is the note it already plays), unless a sound effect holds the channel.
+      const noteCode = !instruments ? [] : [
+        label('note'),
+        ...watchLines,
+        ...sfxSkip(label('notesup')),
+        ...volumeLoad,
+        `sta ${reg.audv}`,
+        ...(arp ? [
+          label('notesup'),
+          `lda ${field.arpBaseInterval},x`,
+          'sta temp2',
+          'lda temp5',
+          'and #31',
+          'sta temp1',
+          `ldy ${field.instrument},x`,
+          `lda ${musicInstrumentArpIntervalTableName()},y`,
+          'ora temp1',
+          `sta ${field.arpBaseInterval},x`,
+          'cmp temp2',
+          `beq ${label('samenote')}`,
+          ...sfxSkip(label('arpsup')),
+          `lda ${field.arpBaseInterval},x`,
+          'and #31',
+          `sta ${reg.audf}`,
+          label('arpsup'),
+          `lda ${field.arpSpeedRange},x`,
+          'and #15',
+          `sta ${field.arpCounterPhase},x`,
+          label('samenote'),
+          'rts',
+        ] : [
+          'lda temp5',
+          `sta ${reg.audf}`,
+          label('notesup'),
+          'rts',
+        ]),
+      ];
+      // A note of the chip (see the decode of each channel's code, the same): the markers before it (a volume, not watched), then a rest (the
+      // first byte 0, the duration next), a hit (the duration, the pitch the instrument's) or a note with its pitch (the pitch, the
+      // duration). temp4 is the volume, its bit 7 set when the note is not watched; temp3 the pitch.
+      const chipMarkers = volumeMarkers || hasNoWatch;
+      const chipDecode = asm(
+          label('decode'),
+          ...(volumeOverrides ? [`ldy ${field.instrument},x`, `lda ${musicInstrumentVolumeTableName()},y`, 'sta temp4'] :
+            hasNoWatch ? ['lda #0', 'sta temp4'] : []),
+          ...(chipMarkers ? [
+            label('cmark'),
+            'lda temp1', `cmp #${VOLUME_MARKER_BASE}`, `bcc ${label('cnomark')}`,
+            ...(hasNoWatch ? [
+              `cmp #${NOWATCH_MARKER}`, `bne ${label('cvol')}`,
+              'lda temp4', 'ora #128', 'sta temp4',
+              `jmp ${label('cnext')}`,
+              label('cvol'),
+            ] : []),
+            'and #15', 'sta temp3', 'lda temp4', 'and #128', 'ora temp3', 'sta temp4',
+            label('cnext'),
+            `inc ${field.index},x`,
+            `lda ${field.index},x`,
+            `jsr ${label('readp')}`,
+            `jmp ${label('cmark')}`,
+            label('cnomark'),
+          ] : []),
+          'lda temp1',
+          'sta temp3',
+          `bne ${label('cnotrest')}`,
+          `jmp ${label('crest')}`,
+          label('cnotrest'),
+          ...(hasFixed ? [
+            `ldy ${field.instrument},x`, `lda ${musicInstrumentPitchTableName()},y`,
+            'cmp #255', `beq ${label('ctuned')}`,
+            'tay', 'lda temp3', `sta ${field.timer},x`, 'sty temp3',
+            `inc ${field.index},x`,
+            `jmp ${label('cnote')}`,
+          ] : []),
+          label('ctuned'),
+          'lda temp2', `sta ${field.timer},x`,
+          `inc ${field.index},x`,
+          `inc ${field.index},x`,
+          ...(instruments ? [
+            label('cnote'),
+            ...(volumeOverrides ? ['lda temp4', 'and #15'] : [`ldy ${field.instrument},x`, `lda ${musicInstrumentVolumeTableName()},y`]),
+            `sta ${reg.audv}`,
+            ...watchLines,
+            'lda temp3',
+            `sta ${reg.audf}`,
+            'rts',
+          ] : []),
+          label('crest'),
+          'lda temp2', `sta ${field.timer},x`,
+          `inc ${field.index},x`,
+          `inc ${field.index},x`,
+          'lda #0',
+          `sta ${reg.audv}`,
+          'lda temp3',
+          `sta ${reg.audf}`,
+          'rts',
+      );
+      const decode = chip ? chipDecode : asm(
+          label('decode'),
+          ...(sfx ? [`lda ${field.index},x`, `sta ${field.start},x`] : []),
+          ...(volumeMarkers ? [
+            'lda temp1', `cmp #${VOLUME_MARKER_BASE}`, `bcc ${label('novol')}`,
+            'and #15', 'sta temp4',
+            `inc ${field.index},x`,
+            `lda ${field.index},x`,
+            `jsr ${label('readp')}`,
+            `jmp ${label('volset')}`,
+            label('novol'),
+          ] : []),
+          ...(volumeOverrides ? [`ldy ${field.instrument},x`, `lda ${musicInstrumentVolumeTableName()},y`, 'sta temp4'] : []),
+          ...(volumeMarkers ? [label('volset')] : []),
+          'lda temp1',
+          'sta temp3',
+          ...(hasTuned ? [
+            `bmi ${label('short')}`,
+            `inc ${field.index},x`,
+            `inc ${field.index},x`,
+            ...(packedVolumes ? [
+              'lda temp3', `and #${TUNED_PACKED_FLAG}`, `beq ${label('notpacked')}`,
+              'lda temp2', 'lsr', 'lsr', 'lsr', 'lsr', 'sta temp4',
+              'lda temp2', 'and #15', 'sta temp2',
+              label('notpacked'),
+            ] : []),
+            'lda temp2', `sta ${field.timer},x`,
+            'lda temp3', 'sta temp5',
+            `jmp ${label('note')}`,
+            label('short'),
+          ] : []),
+          'and #31', `beq ${label('blong')}`, `sta ${field.timer},x`,
+          `inc ${field.index},x`,
+          `jmp ${label('bdone')}`,
+          label('blong'),
+          'lda temp2', `sta ${field.timer},x`,
+          `inc ${field.index},x`,
+          `inc ${field.index},x`,
+          label('bdone'),
+          ...(hasFixed ? [
+            'lda temp3', `and #${REST_FLAG}`, `beq ${label('fixed')}`, `jmp ${label('rest')}`,
+            label('fixed'),
+            `ldy ${field.instrument},x`, `lda ${musicInstrumentPitchTableName()},y`, 'sta temp5',
+            `jmp ${label('note')}`,
+          ] : [`jmp ${label('rest')}`]),
+          ...noteCode,
+          label('rest'),
+          ...sfxSkip(label('restsup')),
+          'lda #0',
+          `sta ${reg.audv}`,
+          label('restsup'),
+          'rts',
+      );
+      // The arpeggio's step (each frame of a note): the next phase's pitch every speed frames (see arpTableLines below, the same).
+      const arpCode = !arp ? [] : asm(
+          // (A frame with frames of the note left and an arpeggio speed: see the driver. Its early ends go to the rts before it: the
+          // step is too long for a branch to its end once the PXE kernel's rewrite has made its lines longer, see pxe-legalize.js.)
+          label('arpret'),
+          'rts',
+          label('arp'),
+          'sta temp3',
+          ...sfxSkip(label('arpret')),
+          `dec ${field.arpCounterPhase},x`,
+          `lda ${field.arpCounterPhase},x`,
+          'and #15',
+          `bne ${label('arpret')}`,
+          'lda temp3', 'and #15', 'sta temp2',
+          `lda ${field.arpCounterPhase},x`, 'clc', 'adc #16', 'ora temp2', `sta ${field.arpCounterPhase},x`,
+          'lsr', 'lsr', 'lsr', 'lsr', 'sta temp1',
+          'lda temp3', 'lsr', 'lsr', 'lsr', 'lsr', 'tay',
+          `cpy #${ARPEGGIO_PHASE_SEQUENCES.length}`,
+          `bcc ${label('arprange')}`,
+          `ldy #${ARPEGGIO_PHASE_SEQUENCES.length - 1}`,
+          label('arprange'),
+          'lda temp1',
+          `cmp ${musicArpLengthTableName()},y`,
+          `bcc ${label('arpphase')}`,
+          `lda ${field.arpCounterPhase},x`, 'and #15', `sta ${field.arpCounterPhase},x`,
+          'lda #0',
+          label('arpphase'),
+          'clc',
+          `adc ${musicArpStartTableName()},y`,
+          'tay',
+          `lda ${musicArpTokenTableName()},y`,
+          'sta temp2',
+          `lda ${field.arpBaseInterval},x`, 'and #31', 'sta temp1',
+          'lsr temp2',
+          `bcc ${label('arpbase')}`,
+          `lda ${field.arpBaseInterval},x`, 'lsr', 'lsr', 'lsr', 'lsr', 'lsr', 'sta temp3',
+          'lda temp1', 'sec', 'sbc temp3', 'sta temp1',
+          label('arpbase'),
+          'lsr temp2',
+          `bcc ${label('arpnotup')}`,
+          'lsr temp1',
+          label('arpnotup'),
+          'lsr temp2',
+          `bcc ${label('arpnotdown')}`,
+          'lda temp1', 'asl', 'and #31', 'sta temp1',
+          label('arpnotdown'),
+          'lda temp1',
+          `sta ${reg.audf}`,
+          'rts',
+      );
+
+      // The tables: each channel's active bit, where its pages start in the tables of the pages' addresses and those addresses, and with a
+      // song of more than one entry the lists: where each channel's starts for each song, each entry's page and repeats left (shifted up as
+      // in the byte), each list's length (shifted up as the position is), or the page a channel's single pattern starts at.
+      // (8 values a line: batari Basic cuts a long line in two.)
+      const byteRow = (name, values) => [name, ...chunk(values, 8).map((row) => ` .byte ${row.join(', ')}`)];
+      const pageBase = [];
+      const pageAddresses = [];
+      group.forEach((channel) => {
+        pageBase.push(pageAddresses.length);
+        music.channelPages[channel].forEach((_, page) => pageAddresses.push(musicDataTableName(channel, page)));
+      });
+      const seqBase = [];
+      const seqPages = [];
+      const seqRepeats = [];
+      const seqLengths = [];
+      music.songs.forEach((song) => group.forEach((channel) => {
+        seqBase.push(seqPages.length);
+        const length = song.sequenceLengths[channel] ?? song.sequenceLength;
+        const nibble = Number(channel) % 2 ? 4 : 0;
+        const packedRepeats = (Number(channel) >= 2 && song.sequenceRepeatPackedB) || song.sequenceRepeatPacked;
+        for (let i = 0; i < length; i++) {
+          seqPages.push(song.sequenceStartPage[channel][i] ?? 0);
+          seqRepeats.push(((packedRepeats[i] >> nibble) & 15) << L.repShift);
+        }
+        seqLengths.push(length << L.seqShift);
+      }));
+      const tables = [
+        ' asm',
+        ...byteRow(label('active'), group.map((channel) => bitMask(musicChannelActiveBit(channel)))),
+        ...byteRow(label('pgbase'), pageBase),
+        ...byteRow(label('pglo'), pageAddresses.map((name) => `<${name}`)),
+        ...byteRow(label('pghi'), pageAddresses.map((name) => `>${name}`)),
+        ...(multiSeq ? [
+          ...(pages || L.repBits ? byteRow(label('seqbase'), seqBase) : []),
+          ...(pages ? byteRow(label('seqpg'), seqPages) : []),
+          ...(L.repBits ? byteRow(label('seqrep'), seqRepeats) : []),
+          ...byteRow(label('seqlen'), seqLengths),
+        ] : pages ? byteRow(label('start'), group.map((channel) => singleSong.channelStartPage[channel] || 0)) : []),
+        'end',
+      ];
+      return {
+        body: driver.join('\n'),
+        subroutine: [' asm', ...read, ...markerCode, ...fetch, ...asm(endLines),
+          ...listCode, ...decode, ...arpCode, 'end', ...tables].join('\n'),
+      };
+    };
+    const sharedPlayer = music.shared ? buildSharedPlayer() : null;
+
+    const perChannelChecksBody = [...perChannelChecks.map(({body}) => body), ...(sharedPlayer ? [sharedPlayer.body] : [])].filter(Boolean).join('\n\n');
     // Every channel's  page-dispatch subroutine (see
     // buildPageDispatchSubroutine's  comment for why this exists at all)
     // - null for a single-page channel, which never builds one. Placed
@@ -3877,7 +4755,8 @@ export default (Blockly) => {
     // its  every frame) but before the data tables themselves, so the
     // SAME "goto dataSkipLabel" already skipping over the data tables skips
     // over these too - no second skip/goto pair needed.
-    const pageDispatchSubroutines = perChannelChecks.map(({subroutine}) => subroutine).filter(Boolean).join('\n\n');
+    const pageDispatchSubroutines = [...perChannelChecks.map(({subroutine}) => subroutine), ...(sharedPlayer ? [sharedPlayer.subroutine] : [])]
+        .filter(Boolean).join('\n\n');
 
     // This whole per-channel dispatch (especially with Arpeggio, which
     // can each add a substantial amount of code per channel) is spliced
@@ -3907,7 +4786,10 @@ export default (Blockly) => {
     // jump skips over it, landing on a label placed right after - taken
     // every single frame this runs (not just when a table is actually
     // read), but that's a handful of cycles, not a real cost.
-    const dataTables = this.generateMusicDataTables();
+    // The tables go where nothing runs into them (after the goto below), so they are written as assembly bytes: a bB data statement puts a
+    // jmp around its table (3 bytes and 3 cycles each, every frame for the ones on the way). bB reads them by name the same way.
+    const dataTables = this.generateMusicDataTables().replace(/^ data (\S+)\n((?: {2}.*\n)*?)end$/gm,
+        (match, name, rows) => ` asm\n${name}\n${rows.replace(/^ {2}/gm, ' .byte ')}end`);
     const dataSkipLabel = '_music_update_data_skip';
     // Same banner style as the fixed section headers in bbasic.bb.hbs (e.g.
     // "Code generated by VCS Game Maker.") - added at the user's

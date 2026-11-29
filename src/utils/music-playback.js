@@ -12,7 +12,7 @@ import {
   AUDC_APPROXIMATIONS, buildBuzzBuffer, buildDiv31Buffer, buildGatedBuzzBuffer, buildSquareBuffer, getAudioContext,
   peekAudioContext, shiftClockFor,
 } from './sound-preview';
-import {DEFAULT_PATTERN_STEPS, DEFAULT_TEMPO, LENGTH_UNITS_PER_STEP} from '../blocks/music';
+import {DEFAULT_PATTERN_STEPS, DEFAULT_TEMPO, LANE_CHANNEL, LENGTH_UNITS_PER_STEP, songClips} from '../blocks/music';
 import {DEFAULT_DIM_PERCENT} from '../generators/bbasic/soundfx';
 import {DEFAULT_ARPEGGIO_DIVISION, DEFAULT_NOISE_PRIORITY} from '../blocks/soundfx';
 import {configurationValue} from '../hooks/configuration-value';
@@ -642,8 +642,10 @@ const stopTimerDelayMs = (context, startTime, totalSeconds) =>
 // instruments (see utils/music-notes.js) only ever have "hit" events,
 // played via their  AUDC's waveform approximation rather than a chosen
 // pitch.
+// lane: the playlist lane of the clip the pattern plays from (the channel of its rows set to "Any (lane)", see songClips).
 const schedulePattern = (context, pattern, soundEffects, startTime, tempo, isTrackMuted = () => false,
-    startUnits = 0) => {
+    startUnits = 0, lane = 0) => {
+  const channelOf = (track) => (track.channel === LANE_CHANNEL ? lane : track.channel);
   // Two steps per beat (each step is an eighth note), not one step per beat -
   // one-step-per-beat played everything at exactly half the expected speed
   // for a given BPM, confirmed as "roughly 2x slower than it should be".
@@ -677,7 +679,7 @@ const schedulePattern = (context, pattern, soundEffects, startTime, tempo, isTra
     const baseSound = soundEffects.find(({id}) => id == track.soundEffectId);
     if (!baseSound) return;
     // A track the DPC+ chip plays has the settings the chip has of the instrument (see utils/chip-settings.js).
-    const tiaTrack = channelUsesTia(track.channel);
+    const tiaTrack = channelUsesTia(channelOf(track));
     const soundEffect = !tiaTrack && dpcPlusPreviewActive() ? dpcSettings(baseSound) : baseSound;
     // Every track's notes are scheduled regardless of its CURRENT mute
     // state - muting only sets this gain node to 0 rather than skipping
@@ -724,7 +726,7 @@ const schedulePattern = (context, pattern, soundEffects, startTime, tempo, isTra
     ))) : 0;
     const arpeggioInterval = soundEffect.arpeggio ? Number(soundEffect.arpeggioInterval) || 0 : 0;
     const arpeggioRange = soundEffect.arpeggio ? Number(soundEffect.arpeggioRange) || 0 : 0;
-    const channel = Number(track.channel) || 0;
+    const channel = Number(channelOf(track)) || 0;
     if (!notesByChannel[channel]) notesByChannel[channel] = [];
 
     (track.notes || []).forEach((note) => {
@@ -993,6 +995,49 @@ export const playPattern = (song, pattern, soundEffects, {onDone, isTrackMuted, 
   scheduleOnce(context.currentTime + 0.05, Math.max(0, startUnits));
 };
 
+// A song with clips on the playlist (song.clips, see songClips): each clip from its start step (steps of the song's tempo), on its lane (the
+// channel of its rows set to "Any (lane)"), all the lanes at the same time; each repeat right after the one before at the pattern's
+// tempo. The song ends with its last clip, and a looping song plays again from the start (the next pass is scheduled just before the end,
+// so a change made meanwhile is heard). startIndex: the clip to start from (the song from that clip's start step).
+const playClips = (song, soundEffects, {onDone, isTrackMuted, startIndex = 0}) => {
+  const context = getAudioContext();
+  const LOOP_RESCHEDULE_LEAD_SECONDS = 0.5;
+  const stepSeconds = 30 / (Number(song.tempo) || DEFAULT_TEMPO);
+  const schedulePass = (passStart, fromStep) => {
+    const offset = fromStep * stepSeconds;
+    let songEnd = 0;
+    songClips(song).forEach((clip, index) => {
+      const pattern = song.patterns.find(({id}) => id == clip.patternId);
+      if (!pattern) return;
+      const tempo = effectiveTempo(song, pattern);
+      const patternSeconds = (pattern.stepCount || DEFAULT_PATTERN_STEPS) * (30 / tempo);
+      for (let rep = 0; rep < clip.count; rep++) {
+        const start = clip.start * stepSeconds + rep * patternSeconds;
+        songEnd = Math.max(songEnd, start + patternSeconds);
+        if (start < offset - 1e-6) continue;
+        const startTime = passStart + start - offset;
+        const seconds = schedulePattern(context, pattern, soundEffects, startTime, tempo, isTrackMuted, 0, clip.lane);
+        playbackTimeline = [
+          ...playbackTimeline.filter(({endTime: prevEndTime}) => prevEndTime > context.currentTime),
+          {patternId: pattern.id, sequenceIndex: index, startTime, endTime: startTime + seconds, unitSeconds: unitSecondsForTempo(tempo), startUnits: 0},
+        ];
+      }
+    });
+    const passEnd = passStart + songEnd - offset;
+    if (song.loop && songEnd > 0) {
+      stopTimer = window.setTimeout(() => schedulePass(passEnd, 0), Math.max(0, (passEnd - LOOP_RESCHEDULE_LEAD_SECONDS - context.currentTime) * 1000));
+      return;
+    }
+    stopTimer = window.setTimeout(() => {
+      stopTimer = null;
+      activeSources = [];
+      if (onDone) onDone();
+    }, stopTimerDelayMs(context, passEnd, 0));
+  };
+  const first = songClips(song)[startIndex];
+  schedulePass(context.currentTime + 0.05, first ? first.start : 0);
+};
+
 /**
  * Plays back a song's full pattern sequence, one pattern after another in
  * the order set on the Sequence (play order) list - each pattern uses its
@@ -1015,6 +1060,11 @@ export const playPattern = (song, pattern, soundEffects, {onDone, isTrackMuted, 
  */
 export const playSequence = (song, soundEffects, {onDone, isTrackMuted, startIndex = 0} = {}) => {
   stopPatternPlayback();
+  // (A song with clips plays them by time, see playClips.)
+  if (Array.isArray(song.clips) && song.clips.length) {
+    playClips(song, soundEffects, {onDone, isTrackMuted, startIndex});
+    return;
+  }
   const context = getAudioContext();
 
   // Mirrors playPattern's  self-rescheduling loop (see its comment for

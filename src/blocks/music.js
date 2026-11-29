@@ -180,6 +180,30 @@ export const normalizeSequenceGroups = (sequence) => {
   return groups;
 };
 
+// The Channel of an instrument row that plays on the channel of the playlist lane its pattern's clip is on (see MUSIC-SEQUENCER-PLAN.md),
+// in place of a channel number.
+export const LANE_CHANNEL = 'lane';
+
+// A song's clips: where each pattern plays on the playlist, {id, lane, patternId, start (in steps of the song's tempo), count}. A song made
+// before the playlist has none, only its sequence: its groups are clips on lane 0, one after the other ("sequential", which the ROM build
+// times by the patterns' frames, so the song plays exactly as before; start is where each would be at the song's tempo).
+export const songClips = (song) => {
+  if (Array.isArray(song && song.clips) && song.clips.length) {
+    return song.clips.map((clip, index) => ({id: clip.id != null ? clip.id : index + 1, lane: Number(clip.lane) || 0,
+      patternId: clip.patternId, start: Math.max(0, Number(clip.start) || 0), count: Math.max(1, Math.round(Number(clip.count) || 1))}))
+        .filter((clip) => clip.patternId != null);
+  }
+  let start = 0;
+  return normalizeSequenceGroups(song && song.sequence).map((group) => {
+    const pattern = ((song && song.patterns) || []).find(({id}) => `${id}` === `${group.patternId}`);
+    const steps = ((pattern && pattern.stepCount) || DEFAULT_PATTERN_STEPS) * group.count;
+    const songTempo = Number(song.tempo) || 120;
+    const clip = {id: group.id, lane: 0, patternId: group.patternId, start, count: group.count, sequential: true};
+    start += pattern && pattern.useOwnTempo ? steps * songTempo / (Number(pattern.tempo) || songTempo) : steps;
+    return clip;
+  });
+};
+
 export const processSongsStorageDefaults = (songsStorage) => {
   const songs = songsStorage.value;
   if (!songs || !songs.songs || !songs.songs.length) {

@@ -2209,6 +2209,19 @@ Blockly.BBasic.init = function(workspace) {
     this.devVarRegistry.push({canonical: canonicalName, rw: false});
     return routeDevVar(this.nameDB_.getName(canonicalName, type), description);
   };
+  // A block of bytes side by side, for code that reaches them by an index (lda name0,x): name0 to name<size-1>, or (canonicalBase a list) the
+  // variables of those names with their descriptions ([name, description] pairs), placed together as the last step of placing the variables
+  // (see the blocks before letterVarsUsed below), never in the display memory. Returns the name of the first byte.
+  this.devVarBlocks = [];
+  const reserveDevVarBlock = (canonicalBase, size, description) => {
+    const names = Array.isArray(canonicalBase) ?
+      canonicalBase.map(([canonical, text]) => reserveDevVar(canonical, undefined, text)) :
+      Array.from({length: size}, (_, i) => reserveDevVar(`${canonicalBase}${i}`, undefined, i === 0 ? description : `${description} (byte ${i})`));
+    if (this.displayRamExcluded) names.forEach((name) => this.displayRamExcluded.add(name));
+    this.devVarBlocks.push(names);
+    return names[0];
+  };
+  this.reserveDevVarBlock = reserveDevVarBlock;
 
   // The Title Screen's variables (see the reservations further down) only matter while the title
   // screen runs, which never overlaps the gameplay loop, so each one shares the slot of a variable
@@ -2676,7 +2689,8 @@ Blockly.BBasic.init = function(workspace) {
   // the rest of that file's music-generation logic, rather than duplicated
   // here. A no-op when this.projectMusic is null (nothing here is worth
   // reserving without real music to play).
-  reserveMusicDevVars(reserveDevVar, reserveDevVarRW, this.projectMusic, this.musicEventFlags);
+  reserveMusicDevVars(reserveDevVar, reserveDevVarRW, this.projectMusic, this.musicEventFlags,
+      {reserveDevVarBlock, rwPairs: routedRwPairs, config, soundMaxVolumeUsed: this.soundMaxVolumeUsed});
 
   // Same bucket again, for scorebkcolor's  dev var (see the
   // scoreBkColorNeedsOwnVar pre-scan above and generators/bbasic/score.js's
@@ -3260,8 +3274,8 @@ Blockly.BBasic.init = function(workspace) {
 
   // What the sound registers of the chip's channels become under DPC+ (see generators/bbasic/dpcplus-audio.js).
   if (this.dpcAudioPlan) {
-    const labels = {dpcAudc: 'waveform (AUDC)', dpcAudv: 'volume (AUDV)'};
-    dpcAudioVars(this.dpcAudioPlan.channels).forEach((name) =>
+    const labels = {dpcAudc: 'waveform (AUDC)', dpcAudv: 'volume (AUDV)', dpcAudKey: 'waveform and volume the sound routine last saw'};
+    dpcAudioVars(this.dpcAudioPlan.channels, !this.dpcAudKeysOff).forEach((name) =>
       reserveDevVar(name, undefined, name === 'dpcAudMid' ? 'the middle volume of the chip voices, held when the picture is over' :
         `channel ${name.slice(-1)} ${labels[name.slice(0, -1)]}`));
   }
@@ -4164,6 +4178,58 @@ Blockly.BBasic.init = function(workspace) {
       this.displayRamVars.set(name, this.displayRamSlotOf(this.displayRamVars.size));
       if (i < runOnceDefvarsStart) runOnceDefvarsStart--;
     }
+  }
+  // The blocks of bytes side by side (see reserveDevVarBlock), placed as the last step, after every move above. The order of the slots in RAM:
+  // on standard var0 to var47 ($A4 to $D3) and then the letters ($D4 to $ED); on DPC+ and PXE the letters, scorecolor and then var0 on. A block
+  // goes where its slots follow each other: the start of the var pool (DPC+, PXE, Superchip), or the first run of letters without a gap (the
+  // Text Minikernel keeps b), taking the names that were there along to the letters. Anything else is an error, not a silent mix-up.
+  const slotRank = (slot) => {
+    const letter = ALL_LETTERS.indexOf(slot);
+    const varMatch = /^var(\d+)$/.exec(slot || '');
+    if (config.kernel === 'dpcplus') return letter !== -1 ? letter : varMatch ? 27 + Number(varMatch[1]) : null;
+    return varMatch ? Number(varMatch[1]) : letter !== -1 ? 48 + letter : null;
+  };
+  const side = (slots) => slots.every((slot, i) => slotRank(slot) !== null && (i === 0 || slotRank(slot) === slotRank(slots[i - 1]) + 1));
+  const blocks = this.devVarBlocks.filter((names) => names.length);
+  if (blocks.length) {
+    // (The run-once bytes are the last letters, from runOnceDefvarsStart: found again after the names put before them.)
+    const runOnceFirst = defvars[runOnceDefvarsStart];
+    const blockNames = new Set(blocks.flat());
+    [defvars, this.dpcPlusVars, this.superchipVars, this.dpcPlusSpriteVars].forEach((list) => {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (blockNames.has(list[i])) list.splice(i, 1);
+      }
+    });
+    blockNames.forEach((name) => this.displayRamVars.delete(name));
+    // The var pool first, each block whole while there is room (the names the pool then has no room for go to the front of the letters),
+    // then the letters: each block at the first run of letters without a gap after the blocks before it. All of them placed before the
+    // names they move along: a block placed later never moves one placed before it.
+    const pool = config.kernel === 'dpcplus' ? this.dpcPlusVars : superchipOn(config) ? this.superchipVars : null;
+    const poolBudget = config.kernel === 'dpcplus' ? dpcPlusVarBudget : superchipVarBudget;
+    const poolSlot = (i) => (config.kernel === 'dpcplus' ? `var${i}` : `var${SUPERCHIP_VAR_START + i}`);
+    const inPool = [];
+    const toLetters = [];
+    blocks.forEach((names) => {
+      if (pool && inPool.length + names.length <= poolBudget && side(names.map((_, i) => poolSlot(inPool.length + i)))) inPool.push(...names);
+      else toLetters.push(names);
+    });
+    if (pool) {
+      pool.unshift(...inPool);
+      while (pool.length > poolBudget) defvars.unshift(pool.pop());
+    }
+    const front = [];
+    toLetters.forEach((names) => {
+      let start = front.length;
+      while (start + names.length <= availableLetters.length && !side(names.map((_, i) => availableLetters[start + i]))) start++;
+      if (start + names.length > availableLetters.length) {
+        throw new Error(`The ${names.length} bytes of ${names[0]} to ${names[names.length - 1]} could not be placed side by side.`);
+      }
+      // (The letters of a gap before the run are given names nothing uses.)
+      while (front.length < start) front.push(`_blockpad${front.length}`);
+      front.push(...names);
+    });
+    defvars.unshift(...front);
+    if (runOnceFirst !== undefined) runOnceDefvarsStart = defvars.indexOf(runOnceFirst);
   }
   this.letterVarsUsed = defvars.length;
   // DISPLAY-only total - deliberately NOT availableLetters.length (the real
@@ -5359,7 +5425,7 @@ Blockly.BBasic.finish = function(code) {
   let generatedDpcPlusAudio = '';
   let dpcAudioNames = null;
   if (this.dpcAudioPlan) {
-    dpcAudioNames = Object.fromEntries(dpcAudioVars(this.dpcAudioPlan.channels).map((name) =>
+    dpcAudioNames = Object.fromEntries(dpcAudioVars(this.dpcAudioPlan.channels, !this.dpcAudKeysOff).map((name) =>
       [name, this.nameDB_.getName(name, Blockly.Names.DEVELOPER_VARIABLE_TYPE)]));
     this.subroutines[DPC_AUDIO_SUBROUTINE_NAME] = this.dpcAudioPlan.routine(dpcAudioNames);
     this.dpcAudioFiles = {'DPC_frequencies.h': this.dpcAudioPlan.frequencyFile()};
@@ -10323,6 +10389,7 @@ Blockly.BBasic.workspaceToCodeAllPasses = function(workspace) {
   // (The names found unfit in an earlier build of the same project, when the caller kept them, so they are not found out again.)
   this.displayRamExcluded = new Set(this.displayRamExcludedSeed || []);
   this.flagOverlayOff = false;
+  this.dpcAudKeysOff = false;
   setEnvelopeFlatDisabled(false);
   this.chipKeySeed = null;
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -10390,6 +10457,11 @@ Blockly.BBasic.workspaceToCodeOnce = function(workspace) {
     this.gameplayOnlyHints = hints;
     code = this.generateOnce(workspace);
     if (this.pxeScratch) code = this.finishForPxe(code);
+  }
+  // (Before variables go to the display memory, the DPC+ sound routine gives up its bytes that only save it work: see dpcAudioVars.)
+  if (this.tooMany && this.dpcAudioPlan && !this.dpcAudKeysOff) {
+    this.dpcAudKeysOff = true;
+    return this.workspaceToCodeOnce(workspace);
   }
   return this.tooMany ? this.spillInternalVariables(workspace, code) : this.placeFireState(workspace, code);
 };

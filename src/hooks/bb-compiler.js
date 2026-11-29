@@ -410,6 +410,30 @@ export const shortenBranchesOverJumps = (asm, symbolmap) => {
     lines[i + 2] = '';
     count++;
   }
+  // The same in the assembly of the music player and its sound chip routine (generators/bbasic/music.js, dpcplus-audio.js), which write a test as
+  // "bxx <label>", "jmp <target>", "<label>" so it works whatever the distance: their labels start with _mus or _dpcaud. (Only theirs: other
+  // assembly, the kernels' above all, can have its cycles counted.)
+  const asmBranch = /^\s+(beq|bne|bcc|bcs|bmi|bpl|bvc|bvs)\s+((?:_mus|_dpcaud)\w*)\s*$/i;
+  const uses = (name) => (asm.match(new RegExp(`(^|[^\\w.])${name}(?!\\w)`, 'gm')) || []).length;
+  for (let i = 0; i + 2 < lines.length; i++) {
+    const b = asmBranch.exec(lines[i]);
+    if (!b) continue;
+    // (The compiler puts blank lines between the lines of an asm block.)
+    let j = i + 1;
+    while (j < lines.length && lines[j].trim() === '') j++;
+    const jump = /^\s+jmp\s+(\S+)\s*$/i.exec(lines[j] || '');
+    if (!jump) continue;
+    let k = j + 1;
+    while (k < lines.length && lines[k].trim() === '') k++;
+    if (k >= lines.length || lines[k].trim() !== b[2] || uses(b[2]) !== 2) continue;
+    const from = symbolmap[b[2]];
+    const to = addressOf(jump[1]);
+    if (typeof from !== 'number' || typeof to !== 'number') continue;
+    if (Math.abs(to - from) > BRANCH_RANGE_MARGIN) continue;
+    lines[i] = `       ${OPPOSITE_BRANCH[b[1].toUpperCase()].toLowerCase()} ${jump[1]}`;
+    lines[j] = '';
+    count++;
+  }
   return {asm: lines.join('\n'), count};
 };
 

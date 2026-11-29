@@ -169,67 +169,85 @@
                     </v-btn>
                     <span class="text-subtitle-1">Sequencer</span>
                   </div>
-                  <div v-if="!isSequenceCollapsed(song)" class="sequence-row">
-                    <div
-                      v-for="group in song.sequence"
-                      v-bind:key="group.id"
-                      class="sequence-chip-wrap"
-                      :class="{
-                        'sequence-chip-dragging': isSequenceStepDragging(song, group),
-                        'sequence-chip-drag-over-before': sequenceDragOverSide(song, group) === 'before',
-                        'sequence-chip-drag-over-after': sequenceDragOverSide(song, group) === 'after',
-                        'sequence-chip-wrap-playing': isSequenceGroupPlaying(song, group),
-                      }"
-                      draggable="true"
-                      title="Drag to reorder"
-                      v-on="sequenceChipListeners(song, group)"
-                    >
-                      <v-chip
-                        small
-                        close
-                        dark
-                        class="sequence-chip"
-                        :color="patternSequenceColor(group.patternId)"
-                        :style="sequenceGroupChipStyle(song, group)"
-                        title="Click to edit this pattern"
-                        @click="() => handleSequenceChipClick(song, group)"
-                        @click:close="() => handleRemoveSequenceGroup(song, group)"
-                      >
-                        <span
-                          class="sequence-chip-id-badge"
-                          title="This chip's position in the sequence (1 = first) - see the &quot;When sequence chip has finished playing&quot; block. Changes if you reorder, insert, or delete chips before it."
-                        >ID:{{ group.id }}</span>
-                        {{ patternName(song, group.patternId) }}<template v-if="sequenceGroupPreviewCount(song, group) > 1"> ×{{ sequenceGroupPreviewCount(song, group) }}</template>
-                      </v-chip>
+                  <div v-if="!isSequenceCollapsed(song)" class="playlist">
+                    <div class="playlist-scroll">
+                      <div class="playlist-row">
+                        <div class="playlist-lane-label"></div>
+                        <div class="playlist-ruler" :style="playlistTrackStyle(song)">
+                          <span
+                            v-for="mark in playlistRulerMarks(song)"
+                            v-bind:key="mark.step"
+                            class="playlist-ruler-mark"
+                            :class="{'playlist-ruler-bar': mark.step % 16 === 0}"
+                            :style="{left: mark.left}"
+                          >{{ mark.step % 16 === 0 ? mark.step + 1 : '' }}</span>
+                        </div>
+                      </div>
                       <div
-                        class="sequence-chip-resize-handle"
-                        draggable="false"
-                        title="Drag to repeat this pattern more times in a row"
-                        :style="sequenceGroupHandleStyle(group)"
-                        @mousedown="(event) => handleSequenceResizeStart(song, group, event)"
-                        @click.stop
-                        @dragstart.stop.prevent
-                      ></div>
+                        v-for="lane in playlistLanes()"
+                        v-bind:key="lane.value"
+                        class="playlist-row"
+                      >
+                        <div class="playlist-lane-label" :title="`Lane of ${lane.text}: the instrument rows set to Any (lane) play on this channel`">
+                          {{ lane.text }}
+                        </div>
+                        <div class="playlist-lane" :data-playlist-lane="lane.value" :style="playlistTrackStyle(song)">
+                          <div
+                            v-for="clip in clipsOnLane(song, lane.value)"
+                            v-bind:key="clip.index"
+                            class="playlist-clip"
+                            :class="{'playlist-clip-blocked': clipBlocked(song, clip), 'playlist-clip-playing': clipPlaying(song, clip)}"
+                            :style="clipStyle(song, clip)"
+                            title="Click to edit this pattern; drag to move it (along the lane or to another); drag its right edge to repeat it"
+                            @mousedown="(event) => handleClipPointerDown(song, clip, event)"
+                          >
+                            <span
+                              class="sequence-chip-id-badge"
+                              title="This clip's ID: its place among the song's clips (1 = first), for the &quot;When sequence chip ... has finished playing&quot; blocks."
+                            >ID:{{ clip.index + 1 }}</span>
+                            <span class="playlist-clip-name">{{ patternName(song, clip.patternId) }}<template v-if="clip.count > 1"> ×{{ clip.count }}</template></span>
+                            <span
+                              class="playlist-clip-remove"
+                              title="Remove this clip"
+                              @mousedown.stop
+                              @click.stop="() => handleRemoveClip(song, clip)"
+                            >×</span>
+                            <div
+                              class="playlist-clip-resize"
+                              title="Drag to repeat this pattern more or fewer times"
+                              @mousedown="(event) => handleClipPointerDown(song, clip, event, 'repeat')"
+                            ></div>
+                          </div>
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                  <div v-if="!isSequenceCollapsed(song)" class="sequence-add-row">
-                    <v-menu>
-                      <template v-slot:activator="{ on, attrs }">
-                        <v-btn text small class="add-track-button plain-btn" v-bind="attrs" v-on="on">
-                          <v-icon left small>mdi-plus</v-icon>
-                          Add pattern
-                        </v-btn>
-                      </template>
-                      <v-list dense>
-                        <v-list-item
-                          v-for="option in patternOptions(song)"
-                          v-bind:key="option.value"
-                          @click="() => handleAddSequenceStep(song, option.value)"
-                        >
-                          <v-list-item-title>{{ option.text }}</v-list-item-title>
-                        </v-list-item>
-                      </v-list>
-                    </v-menu>
+                    <div class="sequence-add-row">
+                      <v-menu>
+                        <template v-slot:activator="{ on, attrs }">
+                          <v-btn text small class="add-track-button plain-btn" v-bind="attrs" v-on="on">
+                            <v-icon left small>mdi-plus</v-icon>
+                            Add pattern
+                          </v-btn>
+                        </template>
+                        <v-list dense>
+                          <v-list-item
+                            v-for="option in patternOptions(song)"
+                            v-bind:key="option.value"
+                            @click="() => handleAddClip(song, option.value)"
+                          >
+                            <v-list-item-title>{{ option.text }}</v-list-item-title>
+                          </v-list-item>
+                        </v-list>
+                      </v-menu>
+                      <v-select
+                        dense
+                        hide-details
+                        class="playlist-add-lane"
+                        label="on lane"
+                        :items="playlistLanes()"
+                        v-model="playlistAddLane"
+                      />
+                    </div>
                   </div>
 
                   <template v-if="activePattern(song)">
@@ -876,7 +894,7 @@ import {ensureAtariVoxOn, useConfigurationStorage, useSongsStorage, useTextStrin
   SOLOED_MUSIC_TRACKS_KEY, isMusicTrackMuted, useDarkModeStorage} from '../hooks/project';
 import {
   clampPatternSteps, clampTempo, DEFAULT_PATTERN_STEPS, DEFAULT_SONGS, DEFAULT_TEMPO, DURATION_SUBDIVISION_OPTIONS,
-  LENGTH_UNITS_PER_STEP, MAX_PATTERN_STEPS, MAX_TEMPO, MIN_PATTERN_STEPS, MIN_TEMPO, normalizeSequenceGroups,
+  LANE_CHANNEL, LENGTH_UNITS_PER_STEP, MAX_PATTERN_STEPS, MAX_TEMPO, MIN_PATTERN_STEPS, MIN_TEMPO, normalizeSequenceGroups, songClips,
   processSongsStorageDefaults,
 } from '../blocks/music';
 import {processSoundEffectsStorageDefaults} from '../blocks/soundfx';
@@ -992,11 +1010,9 @@ const PIANO_ROLL_CELL_WIDTH_BASE = 28;
 // bug this fixes).
 const PIANO_ROLL_LABEL_WIDTH = 58;
 
-// Every new instrument row defaults to channel 0 - TIA only has 2 real
-// hardware sound channels, and a row plays fine on its  without the user
-// having to pick a channel first; they can still switch a row to channel 1
-// via its  Channel dropdown once they actually want two playing at once.
-const emptyTrack = (id, soundEffectId, channel = 0) => ({
+// Every new instrument row plays on the channel of the playlist lane its pattern's clip is on (Any (lane)), so where a pattern plays is
+// set by its clip; its Channel dropdown can still set a channel for the row.
+const emptyTrack = (id, soundEffectId, channel = LANE_CHANNEL) => ({
   id,
   soundEffectId,
   channel,
@@ -2144,7 +2160,11 @@ export default defineComponent({
 
     const handleDeletePattern = (song, pattern) => {
       song.patterns = song.patterns.filter(({id}) => id != pattern.id);
-      song.sequence = song.sequence.filter((id) => id != pattern.id);
+      // (The sequence's groups and the playlist's clips that play the pattern go with it.)
+      song.sequence = song.sequence.filter((group) => group.patternId != pattern.id);
+      if (Array.isArray(song.clips) && song.clips.length) {
+        song.clips = song.clips.filter((clip) => clip.patternId != pattern.id).map((clip, i) => ({...clip, id: i + 1}));
+      }
       if (activePatternId(song) === pattern.id) {
         setActivePattern(song, song.patterns[0] && song.patterns[0].id);
       }
@@ -2363,6 +2383,113 @@ export default defineComponent({
     // "1x long, 2x long, 3x long" whole-repeat-only requirement rather
     // than free-form pixel widths that wouldn't map onto a real repeat
     // count at all.
+    // The playlist (see MUSIC-SEQUENCER-PLAN.md): one lane per channel the kernel has (the choices of the Channel dropdown), the song's clips on
+    // them from their start step (steps of the song's tempo), as wide as they play (a pattern with a tempo of the pattern is wider or narrower). A
+    // song made before the playlist shows its sequence as clips on lane 0, one after the other; its first change here stores them as the
+    // song's clips (song.clips), which the ROM then plays (see resolveProjectMusic). A clip's ID is its place in the song's clips (1 = first),
+    // as the sequence chips' were, for the "When sequence chip ... has finished playing" blocks.
+    const PLAYLIST_STEP_PX = 10;
+    const MAX_CLIP_REPEATS = 16;
+    const playlistLanes = () => channelOptions().map(([text, value]) => ({text, value: Number(value)}));
+    const clipPatternSteps = (song, patternId) => {
+      const pattern = (song.patterns || []).find(({id}) => `${id}` === `${patternId}`);
+      const steps = (pattern && pattern.stepCount) || DEFAULT_PATTERN_STEPS;
+      return pattern && pattern.useOwnTempo ? steps * (Number(song.tempo) || DEFAULT_TEMPO) / (Number(pattern.tempo) || DEFAULT_TEMPO) : steps;
+    };
+    const playlistClips = (song) => songClips(song).map((clip, index) => ({...clip, index}));
+    // A clip as it is being dragged (moved or made to repeat more or fewer times), shown where it would go.
+    const playlistDrag = ref(null);
+    const shownClip = (song, clip) => {
+      const drag = playlistDrag.value;
+      return drag && drag.songId === song.id && drag.index === clip.index ? {...clip, start: drag.start, lane: drag.lane, count: drag.count} : clip;
+    };
+    const clipsOnLane = (song, lane) => playlistClips(song).map((clip) => shownClip(song, clip)).filter((clip) => clip.lane === lane);
+    const clipEnd = (song, clip) => clip.start + clipPatternSteps(song, clip.patternId) * clip.count;
+    const playlistSteps = (song) => Math.max(64, Math.ceil((Math.max(0, ...playlistClips(song).map((clip) => clipEnd(song, clip))) + 16) / 16) * 16);
+    const playlistTrackStyle = (song) => ({width: `${playlistSteps(song) * PLAYLIST_STEP_PX}px`});
+    const playlistRulerMarks = (song) => Array.from({length: playlistSteps(song) / 4}, (_, i) => ({step: i * 4, left: `${i * 4 * PLAYLIST_STEP_PX}px`}));
+    const clipOverlaps = (song, clips, clip) => clips.some((other) => other.index !== clip.index && other.lane === clip.lane &&
+      other.start < clipEnd(song, clip) && clip.start < clipEnd(song, other));
+    const clipBlocked = (song, clip) => clipOverlaps(song, playlistClips(song).map((other) => shownClip(song, other)), clip);
+    // The clip the song is playing (the one the playhead is in).
+    const clipPlaying = (song, clip) => playingSongId.value === song.id && !!playbackHead.value && playbackHead.value.sequenceIndex === clip.index;
+    const clipStyle = (song, clip) => ({
+      left: `${clip.start * PLAYLIST_STEP_PX}px`,
+      width: `${Math.max(1, clipPatternSteps(song, clip.patternId) * clip.count) * PLAYLIST_STEP_PX}px`,
+      background: patternSequenceColor(clip.patternId),
+    });
+    // The song's clips stored (and the change kept for Undo and Redo).
+    const storeClips = (song, clips) => {
+      const before = JSON.stringify(song.clips && song.clips.length ? song.clips : []);
+      const after = clips.map(({lane, patternId, start, count}, i) => ({id: i + 1, lane, patternId, start, count}));
+      const restore = (json) => {
+        Vue.set(song, 'clips', JSON.parse(json));
+        handleChildChange();
+        forceUpdate();
+      };
+      restore(JSON.stringify(after));
+      const afterJson = JSON.stringify(after);
+      recordReorder({undo: () => restore(before), redo: () => restore(afterJson), isCurrent: () => JSON.stringify(song.clips) === afterJson});
+    };
+    // A clip dragged by its body moves along its lane (by steps) or to the lane under the pointer; by its right edge it repeats more or
+    // fewer times. It cannot go where it would overlap a clip of that lane. A press without a move edits the clip's pattern.
+    const handleClipPointerDown = (song, clip, event, mode = 'move') => {
+      event.preventDefault();
+      event.stopPropagation();
+      const startX = event.clientX;
+      const startY = event.clientY;
+      playlistDrag.value = {songId: song.id, index: clip.index, start: clip.start, lane: clip.lane, count: clip.count, moved: false};
+      const laneUnder = (moveEvent) => {
+        const element = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
+        const laneElement = element && element.closest('[data-playlist-lane]');
+        return laneElement ? Number(laneElement.getAttribute('data-playlist-lane')) : null;
+      };
+      const handleMove = (moveEvent) => {
+        const dx = moveEvent.clientX - startX;
+        const moved = playlistDrag.value.moved || Math.abs(dx) > 3 || Math.abs(moveEvent.clientY - startY) > 3;
+        const steps = Math.round(dx / PLAYLIST_STEP_PX);
+        if (mode === 'move') {
+          const lane = laneUnder(moveEvent);
+          playlistDrag.value = {...playlistDrag.value, moved, start: Math.max(0, clip.start + steps), lane: lane === null ? playlistDrag.value.lane : lane};
+        } else {
+          const perCount = clipPatternSteps(song, clip.patternId);
+          const count = Math.max(1, Math.min(MAX_CLIP_REPEATS, clip.count + Math.round(dx / (perCount * PLAYLIST_STEP_PX))));
+          playlistDrag.value = {...playlistDrag.value, moved, count};
+        }
+      };
+      const handleUp = () => {
+        window.removeEventListener('mousemove', handleMove);
+        window.removeEventListener('mouseup', handleUp);
+        const drag = playlistDrag.value;
+        playlistDrag.value = null;
+        if (!drag || !drag.moved) {
+          // (A click edits the clip's pattern; while the song plays, it plays on from the clip, as a sequence chip did.)
+          if (mode !== 'move') return;
+          if (playingSongId.value === song.id) handlePlaySong(song, clip.index);
+          setActivePattern(song, clip.patternId);
+          return;
+        }
+        const clips = playlistClips(song);
+        const changed = {...clips[clip.index], start: drag.start, lane: drag.lane, count: drag.count};
+        if (clipOverlaps(song, clips, changed)) return;
+        storeClips(song, clips.map((other) => (other.index === clip.index ? changed : other)));
+      };
+      window.addEventListener('mousemove', handleMove);
+      window.addEventListener('mouseup', handleUp);
+    };
+    const handleRemoveClip = (song, clip) => {
+      storeClips(song, playlistClips(song).filter((other) => other.index !== clip.index));
+    };
+    // A pattern added from the menu goes at the end of the lane chosen beside it.
+    const playlistAddLane = ref(0);
+    const handleAddClip = (song, patternId) => {
+      if (patternId == null) return;
+      const lane = playlistLanes().some(({value}) => value === playlistAddLane.value) ? playlistAddLane.value : 0;
+      const clips = playlistClips(song);
+      const start = Math.max(0, ...clips.filter((clip) => clip.lane === lane).map((clip) => clipEnd(song, clip)));
+      storeClips(song, [...clips, {lane, patternId, start, count: 1, index: clips.length}]);
+    };
+
     const SEQUENCE_CHIP_UNIT_WIDTH = 64;
 
     // {songId, groupId, startCount, previewCount} of whichever chip is
@@ -3568,8 +3695,9 @@ export default defineComponent({
     // The channels a track can be on. A voice is spoken by the AtariVox, one phrase at a time, so it has one entry, "AtariVox"; the channel of the music that
     // keeps the time of its notes (they are silent for the console) is chosen for it (see handleInstrumentChange).
     const isVoiceTrack = (track) => isVoiceInstrument(trackSoundEffect(track));
+    // (Any (lane): the row plays on the channel of the playlist lane its pattern's clip is on, see the playlist above.)
     const channelItemsFor = (track) => (isVoiceTrack(track) ? [{text: 'AtariVox', value: Number(track.channel)}] :
-      channelOptions().map(([text, value]) => ({text, value: Number(value)})));
+      [{text: 'Any (lane)', value: LANE_CHANNEL}, ...channelOptions().map(([text, value]) => ({text, value: Number(value)}))]);
     // The channel for a voice: the one the voice already has in the song (all its notes are on one), else the one with the fewest notes of other instruments
     // in the pattern.
     const pickVoiceChannel = (song, pattern, track) => {
@@ -4375,6 +4503,8 @@ export default defineComponent({
       handleExportPattern, handleImportPattern,
       handleAddTrack, handleDeleteTrack, copiedTrackNotes, handleCopyTrack, handlePasteTrack,
       handleAddSequenceStep, handleRemoveSequenceGroup,
+      playlistLanes, clipsOnLane, clipStyle, clipBlocked, clipPlaying, playlistTrackStyle, playlistRulerMarks, handleClipPointerDown, handleRemoveClip,
+      playlistAddLane, handleAddClip,
       sequenceGroupPreviewCount, sequenceGroupChipStyle, sequenceGroupHandleStyle, handleSequenceResizeStart,
       sequenceChipListeners, isSequenceStepDragging, sequenceDragOverSide,
       handlePlayPattern, handlePlaySong, handleSequenceChipClick, handleStop,
@@ -5096,6 +5226,109 @@ export default defineComponent({
    it. */
 .sequence-add-row {
   margin-bottom: 0;
+}
+
+/* The playlist: a lane per channel with its label on the left, the song's clips on it from their start step (10px a step), a ruler with a
+   mark every 4 steps and a number every 16. It scrolls sideways once the song is wider than the card. */
+.playlist-scroll {
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+.playlist-row {
+  display: flex;
+  align-items: stretch;
+}
+.playlist-lane-label {
+  flex: 0 0 96px;
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  padding-right: 6px;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  background: var(--v-background-base, #fff);
+}
+.playlist-ruler {
+  position: relative;
+  height: 16px;
+  flex: 0 0 auto;
+}
+.playlist-ruler-mark {
+  position: absolute;
+  top: 0;
+  height: 6px;
+  border-left: 1px solid rgba(128, 128, 128, 0.5);
+  font-size: 0.65rem;
+  line-height: 1;
+  padding-left: 2px;
+  white-space: nowrap;
+}
+.playlist-ruler-bar {
+  height: 14px;
+  border-left-color: rgba(128, 128, 128, 0.9);
+}
+.playlist-lane {
+  position: relative;
+  height: 26px;
+  flex: 0 0 auto;
+  margin-bottom: 2px;
+  background-color: rgba(128, 128, 128, 0.08);
+  background-image: repeating-linear-gradient(to right, rgba(128, 128, 128, 0.25) 0, rgba(128, 128, 128, 0.25) 1px, transparent 1px,
+    transparent 160px);
+}
+.playlist-clip {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  border-radius: 4px;
+  padding: 0 14px 0 4px;
+  color: #fff;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  cursor: grab;
+  user-select: none;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.25);
+}
+.playlist-clip-playing {
+  box-shadow: inset 0 0 0 2px #fff, 0 0 0 2px rgba(0, 0, 0, 0.5);
+}
+.playlist-clip-blocked {
+  opacity: 0.45;
+  outline: 2px dashed #f44336;
+}
+.playlist-clip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.playlist-clip-remove {
+  position: absolute;
+  right: 8px;
+  top: 0;
+  padding: 0 2px;
+  cursor: pointer;
+  font-weight: bold;
+}
+.playlist-clip-resize {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+  background: rgba(255, 255, 255, 0.35);
+}
+.sequence-add-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.playlist-add-lane {
+  flex: 0 0 160px;
 }
 
 /* Overrides .add-track-button's  8px margin-top/12px margin-bottom

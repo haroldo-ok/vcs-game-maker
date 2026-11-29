@@ -77,6 +77,35 @@ marked, as the piano roll marks a busy channel.
   clip with its tempo ticked works on its lane. Clip starts and gaps are worked out in frames from the start of the song (song tempo steps
   times the song's frames per step), so rounding does not let the lanes drift apart.
 - What does not change: the note stream format, the instruments, the sound effect blocks taking a channel and giving it back.
+- One player for every channel (item 1 of the music code review, 2026-11-28, folded in here): today each channel has a copy of the player
+  in `generateMusicChecks` (about 300 to 400 bytes a channel after the review's changes), because each channel's variables (index, timer,
+  page, instrument, sequence position, repeat, arpeggio, envelope, sound effect hold, resume start; about 15) are placed one by one by the
+  allocator. With the playlist each channel walks a table of its lane anyway, so the player is written once, indexed by the channel (X):
+  - the channels' variables as arrays side by side (a block reserved for them, as the score or text variables are), so `lda index,x`;
+  - the TIA's registers by `sta AUDV0,x` (AUDC0/1, AUDF0/1, AUDV0/1 are side by side); the DPC+ chip's voices through their
+    variables (dpcAudc/dpcAudv side by side too) and the NOTE registers by a small table or a branch;
+  - each channel's tables (pages, lane table) through a pointer in zero page set from a table of addresses by the channel and the page
+    (`lda (ptr),y`), in place of a table name in the code;
+  - the per-frame test (nothing to do until the timer runs out) stays short for each channel; the fetch is the shared code.
+  Saves about 350 bytes on standard (2 channels) and about 1000 on DPC+ (4). To check: the cycles of a fetch with the indexing and the
+  pointer (a few more a byte read), Superchip (read and write names of the arrays), DPC+ variables in the display memory (the arrays
+  must stay in RAM), and PXE.
+
+#### The block of variables (asked 2026-11-29: "do the allocator change ... each channel should use as few variables as possible. bitpack them.")
+
+- The allocator (init in `src/generators/bbasic.js`) places each variable by itself: a letter (`a` to `z`, side by side at $D4 to $ED on
+  standard), a byte of the var pool (`var0` to `var47` on DPC+ and PXE; with Superchip `var12` to `var47` on standard, side by side too), a
+  freed sprite byte (DPC+, not side by side), or the display memory (DPC+). After it has placed them, several steps move some: the first
+  letter variables to the freed sprite bytes, variables that do not fit to the display memory (swapping pool entries), title variables onto
+  gameplay ones. With the Text Minikernel `b` is not given out, so the letters have a gap.
+- A block: `reserveDevVarBlock(name, size)` reserves `name0` to `name<size-1>`, kept out of the display memory. As the last step of the
+  placing, the block is taken out of wherever its names went and put at the start of the var pool (DPC+, PXE, Superchip) or in the
+  letters where there is no gap; what it pushes out of the pool goes to the letters, so the counts stay the same. A check after it: the
+  names' addresses are side by side, or the build stops with an error naming the block.
+- The channels' bytes, as few as the songs need: for each channel its index (a byte: a page has up to 255), its timer (a byte: up to 223
+  frames) and its instrument (a byte: up to 222 lines), and one or two bytes of fields packed by the bits they need in this project (the
+  page: up to 16; the list position: up to the longest list; the repeats left: up to 15), worked out from the songs when the ROM is made.
+  The player reads a packed field with the same mask and shift for every channel (`lda block+n,x`, `and #mask`, `lsr`s).
 
 ### Preview
 
@@ -91,8 +120,10 @@ to move their clips to, instead of their notes folding into channel 0.
 ## Phases
 
 1. Data: `song.clips`, the conversion of `song.sequence`, the "Any (lane)" row channel. Generator: a table per channel with rests, the song
-   end and loop by the longest lane. Tests: old songs build the same ROM as before; a song with clips on two lanes at once builds on standard
-   and DPC+ (4 lanes) and plays both channels together (emulator audio registers); the two When sequence chip has finished playing blocks.
+   end and loop by the longest lane, and the one player for every channel (see ROM). Tests: old songs build the same ROM as before; a song with clips on two lanes at once builds on standard
+   and DPC+ (4 lanes) and plays both channels together (emulator audio registers); the two When sequence chip has finished playing blocks;
+   tests/projects/music_std, music_dpc, music_pxe (tests/projects/mkmusic.cjs) sound the same as before (tests/emulator/audiotrace.cjs and
+   audiocmp.cjs), with the player's size and cycles (musicranges.cjs, RANGES) against the figures in PLAN.txt.
 2. Sequencer grid: lanes, ruler, clips, move between lanes, repeat, remove, add, playhead.
 3. Preview by clips, mute / solo, the kernel switch check.
 4. Wiki: the Music page and its images.

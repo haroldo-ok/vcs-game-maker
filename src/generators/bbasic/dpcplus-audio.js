@@ -24,6 +24,7 @@
 
 import {convertSoundToDpcPlus, isDpcPlusSound, DPC_WAVE_LENGTH, DPC_WAVE_MAX, dpcWaveOf, frequencyForMidi, frequencyForTia, shapeForAudc, waveFor,
   PIANO_KEY_COUNT, midiForPianoIndex} from '../../utils/dpc-sound';
+import {LANE_CHANNEL, songClips} from '../../blocks/music';
 
 export const DPC_AUDIO_SUBROUTINE_NAME = '_dpc_audio_update';
 // The most waveforms a project can use at once: waveform * 32 + sample has to fit one byte.
@@ -48,9 +49,12 @@ const CHIP_CLOCK = 20000;
 // A pitch this close (in cents) to a piano key or an earlier pitch is the same entry.
 const SAME_PITCH_CENTS = 3;
 
-// The variables the routine reads (what AUDC0/AUDF0/AUDV0 and AUDC1/AUDF1/AUDV1 become), and the one per voice
-// that remembers which waveform and volume the voice's RAM holds.
-export const dpcAudioVars = (channels) => channels.flatMap((channel) => [`dpcAudc${channel}`, `dpcAudv${channel}`])
+// The variables the routine reads (what AUDC0/AUDF0/AUDV0 and AUDC1/AUDF1/AUDV1 become), and with keys the one per voice that remembers
+// the waveform and volume the routine last saw (dpcAudKey: when no voice's has changed, the routine has nothing to do). The keys only save
+// work: a project whose variables do not fit without them is made without them (see workspaceToCodeOnce in generators/bbasic.js) before any
+// variable goes to the display memory.
+export const dpcAudioVars = (channels, keys = true) => channels.flatMap((channel) => [`dpcAudc${channel}`, `dpcAudv${channel}`,
+  ...(keys ? [`dpcAudKey${channel}`] : [])])
     // With more than one voice, the middle level the volume register holds when the picture is over (see midLevelLines) is worked
     // out by the routine once a frame and kept in a variable, which is smaller than working it out in the kernel's exit.
     .concat(channels.length > 1 ? ['dpcAudMid'] : []);
@@ -202,6 +206,20 @@ export const createDpcPlusAudioPlan = (config, channels = [0], keySeed = null) =
     channels.forEach((channel, position) => {
       lines.push(` lda ${names[`dpcAudv${channel}`]}`, ' and #15', ` sta temp${4 + position}`);
     });
+    // Nothing to do when no voice's waveform and volume have changed since the last frame (most frames): what the voices' RAM, the
+    // waveform registers and the middle level hold stays. Each voice's are kept as one byte with the top bit set (the RAM starts at 0,
+    // so the first frame always does the work), written when it changes; Y counts the changes.
+    // (Without the keys, which a project short of variables is made without, the work is done every frame.)
+    const keys = channels.every((channel) => names[`dpcAudKey${channel}`]);
+    if (keys) {
+      lines.push(' ldy #0');
+      channels.forEach((channel, position) => {
+        const key = names[`dpcAudKey${channel}`];
+        lines.push(` lda ${names[`dpcAudc${channel}`]}`, ' and #7', ' asl', ' asl', ' asl', ' asl', ` ora temp${4 + position}`, ' ora #$80',
+            ` cmp ${key}`, ` beq _dpcaudkept${channel}`, ` sta ${key}`, ' iny', `@_dpcaudkept${channel}`);
+      });
+      lines.push(' tya', ' bne _dpcaudchanged', ' jmp _dpcaudexit', '@_dpcaudchanged');
+    }
     if (channels.length > 1) {
       lines.push(' lda temp4', ' clc', ' adc temp5');
       if (channels.length > 2) lines.push(' adc temp6');
@@ -235,7 +253,17 @@ export const createDpcPlusAudioPlan = (config, channels = [0], keySeed = null) =
       if (channels.length > 2) lines.push(' adc temp6');
       lines.push(' lsr', ` sta ${names.dpcAudMid}`);
     }
-    channels.forEach((channel, position) => {
+    // With more than one voice and the keys (so this runs only on the frames something changed), each voice calls one copy of the work
+    // (_dpcaudvoice, after the routine's return) with its number in X and its waveform variable in Y, and stores the waveform register itself
+    // with what it gives back (an indexed store would read the chip's register first): about 65 bytes less with two voices, 130 with three.
+    // Without the keys it runs every frame, and each voice has its code inline (a call costs about 20 cycles).
+    const shared = keys && channels.length > 1;
+    if (shared) {
+      channels.forEach((channel, position) => {
+        lines.push(` ldy ${names[`dpcAudc${channel}`]}`, ` ldx #${position}`, ' jsr _dpcaudvoice', ` sta WAVEFORM${VOICE_OF_CHANNEL[channel]}`);
+      });
+    }
+    (shared ? [] : channels).forEach((channel, position) => {
       const voice = VOICE_OF_CHANNEL[channel];
       const audc = names[`dpcAudc${channel}`];
       const wave = VOICE_WAVE_SLOTS[voice];
@@ -310,8 +338,66 @@ export const createDpcPlusAudioPlan = (config, channels = [0], keySeed = null) =
           ` sta WAVEFORM${voice}`,
           '@' + label('next'));
     });
-    lines.push(' RETURN',
-        ...byteLines('_dpcwaves', waveBytes()),
+    lines.push('@_dpcaudexit', ' RETURN');
+    if (shared) {
+      // A voice's waveform and height in its 32 bytes of RAM (the same work as the one voice's code above): X is the voice's place in
+      // channels (its height is in temp4 + X), Y its waveform variable; A comes back with what its waveform register is to hold.
+      const slots = channels.map((channel) => VOICE_WAVE_SLOTS[VOICE_OF_CHANNEL[channel]]);
+      lines.push(
+          '@_dpcaudvoice',
+          ' lda temp4,x',
+          ' bne _dpcaudvon',
+          ' lda #SOUND_OFF',
+          ' rts',
+          '@_dpcaudvon',
+          ' sta temp2 ; waveform height',
+          ' tya',
+          ' and #7',
+          ' sta temp1 ; waveform',
+          // What the voice's bytes hold already: the high nibbles of the first two bytes (see the one voice's code above).
+          ' lda _dpcaudslotlo,x',
+          ' sta DF6LOW',
+          ' lda _dpcaudslothi,x',
+          ' sta DF6HI',
+          ' lda DF6DATA',
+          ' and #$F0',
+          ' sta temp3',
+          ' lda DF6DATA',
+          ' lsr', ' lsr', ' lsr', ' lsr',
+          ' ora temp3',
+          ' sta temp3',
+          ' lda temp1',
+          ' asl', ' asl', ' asl', ' asl',
+          ' ora temp2',
+          ' cmp temp3',
+          ' beq _dpcaudvsame',
+          // (A still has the waveform and the height: the last of the function's arguments.)
+          ' sta temp3',
+          ' lda #<C_function',
+          ' sta DF0LOW',
+          ' lda #(>C_function) & $0F',
+          ' sta DF0HI',
+          ' lda #104',
+          ' sta DF0WRITE',
+          ' lda #<_dpcwaves',
+          ' sta DF0WRITE',
+          ' lda #((>_dpcwaves) & $0f) | (((>_dpcwaves) / 2) & $70)',
+          ' sta DF0WRITE',
+          ' lda _dpcaudslotwave,x',
+          ' sta DF0WRITE',
+          ' lda temp3',
+          ' sta DF0WRITE',
+          ' lda #255',
+          ' sta CALLFUNCTION',
+          '@_dpcaudvsame',
+          ' lda _dpcaudwave,x',
+          ' rts',
+          '@_dpcaudslotlo', ` .byte ${slots.map((wave) => `<((${wave}&$7f)*32)`).join(',')}`,
+          '@_dpcaudslothi', ` .byte ${slots.map((wave) => `>((${wave}&$7f)*32)`).join(',')}`,
+          '@_dpcaudslotwave', ` .byte ${slots.map((wave) => `(${wave}&$7f)`).join(',')}`,
+          '@_dpcaudwave', ` .byte ${slots.join(',')}`);
+    }
+    lines.push(...byteLines('_dpcwaves', waveBytes()),
         '@end');
     return lines.join('\n');
   };
@@ -367,8 +453,14 @@ export const collectChipChannels = (workspace, songs) => {
       used.add(Number(block.getFieldValue('CHANNEL')) || 0);
     }
   });
+  // (A row set to "Any (lane)" plays on the lanes of its pattern's clips, see songClips.)
   (songs || []).forEach((song) => (song.patterns || []).forEach((pattern) => (pattern.tracks || []).forEach((track) => {
-    if ((track.notes || []).length) used.add(Number(track.channel) || 0);
+    if (!(track.notes || []).length) return;
+    if (track.channel !== LANE_CHANNEL) {
+      used.add(Number(track.channel) || 0);
+      return;
+    }
+    songClips(song).filter((clip) => `${clip.patternId}` === `${pattern.id}`).forEach((clip) => used.add(clip.lane));
   })));
   // A channel 1 sound is the TIA's, and any other channel number (a leftover of a project made under another kernel)
   // is played by the chip's first voice.
