@@ -1552,8 +1552,9 @@ export default defineComponent({
 .data-notes-section {
   padding-top: 0;
   padding-bottom: 8px;
-  /* 20px under the name, as in the other cards */
-  margin-top: -17px;
+  /* 32px under the name: the note box is outlined, and its label sits on its top edge, so it needs more room under the name than the
+     20px of the other cards' fields (asked 2026-11-29: it was too close) */
+  margin-top: -5px;
 }
 
 /* No margin above/below the field itself (Vuetify's  default input

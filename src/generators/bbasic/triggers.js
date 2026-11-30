@@ -197,6 +197,10 @@ export default (Blockly) => {
       `\n${Blockly.BBasic.statementToCode(block, 'DO')}@ _trigger_on_${id}_done\n`;
   };
 
+  // The reference point blocks become numbers and X and Y blocks when the project is built (utils/scene.js); these are only for a build that skips that.
+  Blockly.BBasic['scene_point_get'] = () => ['0', Blockly.BBasic.ORDER_ATOMIC];
+  Blockly.BBasic['scene_point_move'] = () => '';
+
   Blockly.BBasic['trigger_fired'] = function(block) {
     const refs = firedRefsFor(block);
     return [refs.length ? refs.join(' || ') : '0', Blockly.BBasic.ORDER_LOGICAL_OR];

@@ -118,7 +118,7 @@ import {prepareTriggers, triggerFamilies, reserveTriggerDevVars} from './bbasic/
 import {resolveProjectMusic, MUSIC_PLAY_RESET_NAME, MUSIC_PLAY_BY_ID_NAME,
   musicPlayByIdArgVarName, musicPlaySongResetName,
   registerMusicPlayResetSubroutine, resolveMusicEventFlags,
-  resolveNotePlayedInstruments, reserveMusicDevVars, setMusicDpcPlusPlan} from './bbasic/music';
+  resolveNotePlayedInstruments, reserveMusicDevVars, setMusicDpcPlusPlan, musicSharedGroup} from './bbasic/music';
 import {reserveTextScrollDevVars, generateTextScrollAdvance, generateTextOffsetTables, resolveTextScrollConstants,
   setTextScrollConstants} from './bbasic/text-scroll';
 import {generateTextStaticOffsetTables, generateTextRow2OffsetsTable, textLinesBaseVarName, textLinesMaxVarName,
@@ -2049,7 +2049,9 @@ Blockly.BBasic.init = function(workspace) {
   // musicEventFlagsOverflowVarName's  comment - only past the first 2
   // distinct watches, which reuse musicFlagsVarName's  spare bits
   // instead) before nameDB_ hands out letters below.
-  this.musicEventFlags = resolveMusicEventFlags(workspace, this.projectMusic, this.notePlayedInstruments);
+  // (The channels of the shared music player have no active bit: theirs are spare bits for the watches too, see musicFlagsSpareBits.)
+  const musicShared = this.projectMusic ? musicSharedGroup(this.projectMusic, useConfigurationStorage().value || {}, this.soundMaxVolumeUsed) : null;
+  this.musicEventFlags = resolveMusicEventFlags(workspace, this.projectMusic, this.notePlayedInstruments, musicShared ? musicShared.channels : []);
 
   // Once there's more than one song, each gets its  dedicated reset
   // subroutine name (see musicPlaySongResetName in bbasic/music.js) that
@@ -2995,7 +2997,11 @@ Blockly.BBasic.init = function(workspace) {
   this.offsetAreaUsed = !this.offsetArmUsed && !this.offsetPxeUsed && workspace.getAllBlocks(false).some((block) =>
     block.isEnabled() && block.type === 'background_offset' && block.getFieldValue('WHOLE') === 'FALSE' && !offsetByteRange(block));
   this.offsetArmShared = offsetArmSharedVars({boxTest: this.pfBoxPlayers.size > 0});
-  reserveOffsetAreaDevVars(scratchGroup(), this.offsetAreaUsed, this.offsetArmUsed, this.offsetArmShared);
+  // (The bytes of the area routine: see offsetAreaVarPlan. Sideways: an area block, not whole and not of whole bytes, that moves left, right or by rows.)
+  this.offsetAreaPlan = offsetAreaVarPlan({boxTest: this.pfBoxPlayers.size > 0, sideways: workspace.getAllBlocks(false).some((block) =>
+    block.isEnabled() && block.type === 'background_offset' && block.getFieldValue('WHOLE') === 'FALSE' && !offsetByteRange(block) &&
+    offsetDirectionSideways(block.getFieldValue('DIRECTION')))});
+  reserveOffsetAreaDevVars(scratchGroup(), this.offsetAreaUsed, this.offsetArmUsed, this.offsetArmShared, this.offsetAreaPlan);
   // Same bucket again, for "Seek to"'s  per-sprite target/speed state
   // (see reserveSeekDevVars'  comment in generators/bbasic/sprites.js) -
   // a no-op unless seekUsedFor's  early pre-scan (above) found it used.
@@ -10259,7 +10265,7 @@ Blockly.BBasic.generateAnimations = function() {
   return [...(partnerResets.length ? [partnerResets.join('\n')] : []), ...hardwareCode, ...extraCode, ...partnerCode].join('\n\n\n');
 };
 import background, {backgroundGetPixelDevVarsNeeded,
-  reserveShakeScreenDevVar, reserveOffsetAreaDevVars, offsetArmSharedVars, offsetByteRange, bgColorFlagBits, rainbowBackgroundBits, rainbowIdBits, BG_COLOR_FLAGS_FAMILY, BG_RAINBOW_ID_FAMILY, BG_COLOR_STEP_FAMILY, BG_SCROLL_EDGE_FAMILY, reserveBackgroundColorFlagsDevVar, bgColorFlagRef, generateShakeScreenChecks, dpcPlusScrollDivider} from './bbasic/background';
+  reserveShakeScreenDevVar, reserveOffsetAreaDevVars, offsetArmSharedVars, offsetAreaVarPlan, offsetDirectionSideways, offsetByteRange, bgColorFlagBits, rainbowBackgroundBits, rainbowIdBits, BG_COLOR_FLAGS_FAMILY, BG_RAINBOW_ID_FAMILY, BG_COLOR_STEP_FAMILY, BG_SCROLL_EDGE_FAMILY, reserveBackgroundColorFlagsDevVar, bgColorFlagRef, generateShakeScreenChecks, dpcPlusScrollDivider} from './bbasic/background';
 import bit from './bbasic/bit';
 import {reservePfDrawVars, pfDrawKindsUsed, pfDrawKindOf, pfDrawStartupLines, PF_DRAW_CONTROL_TYPES, generatePfDrawStep, PFD_TERRAIN_DONE_FAMILY, PFD_SPEED_FAMILY, PFD_SPEED_BITS} from './bbasic/pf-draw';
 import collision from './bbasic/collision';

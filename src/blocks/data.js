@@ -6,7 +6,7 @@ import {BIT_OPTIONS} from './bit';
 import {useDataTablesStorage} from '../hooks/project';
 import {cardOptions} from '../utils/card-refs';
 import {BIT_ICON, DATA_ICON} from './icon';
-import {decodeScene, sceneValueNotes, sceneHasTriggerExtra} from '../utils/scene';
+import {sceneOfTable, sceneValueNotes, sceneHasTriggerExtra} from '../utils/scene';
 
 const DATA_COLOR = 'rgb(121, 85, 72)';
 
@@ -40,8 +40,8 @@ export const processDataTablesStorageDefaults = (dataTablesStorage) => {
   // A scene made before its cells had notes gets them here, so the Data tab shows what every value is.
   dataTables.dataTables.forEach((table) => {
     if (table.scene && (!table.valueNotes || !table.valueNotes.some(Boolean))) {
-      const scene = decodeScene(table.values, table.triggerNames);
-      table.valueNotes = sceneValueNotes(scene.objects, scene.triggers, scene.offsets, sceneHasTriggerExtra(scene.triggers));
+      const scene = sceneOfTable(table);
+      table.valueNotes = sceneValueNotes(scene.objects, scene.triggers, scene.offsets, sceneHasTriggerExtra(scene.triggers), scene.points);
     }
   });
   return dataTables;

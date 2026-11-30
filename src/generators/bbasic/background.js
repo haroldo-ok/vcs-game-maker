@@ -171,21 +171,45 @@ export const OFFSET_AREA_VARS = {
 // The bytes the Playfield offset block of the coprocessor needs while its blocks run: the left and right column. The bytes the box test uses for
 // the position it tries are only used when the end of the frame runs, so they do the job when the project has them. Returns the names (null for the ones to reserve here).
 export const offsetArmSharedVars = ({boxTest}) => ({b1: boxTest ? 'pfboxx' : null, b2: boxTest ? 'pfboxy' : null});
-export const reserveOffsetAreaDevVars = (reserveDevVar, used, coprocessor = false, shared = {}) => {
+// Whether an area that moves this way carries a pixel from row to row and reads the bits of its edges on each row (left, right and the
+// alternate rows, wrapped or not); the ones that move up and down only use the masks.
+export const offsetDirectionSideways = (direction) => !['up', 'down', 'alternate_ud', 'alternate_du'].includes(direction);
+// The bytes the area routine of the standard kernel uses (see OFFSET_AREA_VARS: each holds a value only while the routine runs, worked out again at each
+// call): with a playfield box test, the left and right column in its position bytes and the first byte left in its answer byte (they only hold a
+// value while a test runs, see offsetArmSharedVars); the pixel carried to the next row only when an area moves sideways; the bits of the edges in
+// temp5 and temp6 when no area does (then only the setup reads them, before the routine's rows are put in temp3 to temp6). Names as given
+// (pfbox and temp names) or the canonical ones of OFFSET_AREA_VARS (reserved by reserveOffsetAreaDevVars); null for a byte not needed.
+export const offsetAreaVarPlan = ({boxTest, sideways}) => {
+  const spare = boxTest ? ['pfboxhit'] : [];
+  const plan = {
+    b1: boxTest ? 'pfboxx' : OFFSET_AREA_VARS.b1, b2: boxTest ? 'pfboxy' : OFFSET_AREA_VARS.b2,
+    m1: sideways ? OFFSET_AREA_VARS.m1 : 'temp5', m2: sideways ? OFFSET_AREA_VARS.m2 : 'temp6',
+    pixel: sideways ? OFFSET_AREA_VARS.pixel : null, mask: OFFSET_AREA_VARS.mask.slice(),
+  };
+  ['m1', 'm2', 'pixel'].forEach((key) => {
+    if (plan[key] === OFFSET_AREA_VARS[key] && spare.length) plan[key] = spare.shift();
+  });
+  plan.mask = plan.mask.map((name) => (spare.length ? spare.shift() : name));
+  return plan;
+};
+export const reserveOffsetAreaDevVars = (reserveDevVar, used, coprocessor = false, shared = {}, plan = null) => {
   if (coprocessor) {
     if (!shared.b1) reserveDevVar(OFFSET_AREA_VARS.b1, undefined, 'Playfield offset (coprocessor): the left column');
     if (!shared.b2) reserveDevVar(OFFSET_AREA_VARS.b2, undefined, 'Playfield offset (coprocessor): the right column');
     return;
   }
-  if (!used) return;
+  if (!used || !plan) return;
+  // (Only the bytes the plan keeps under their names: see offsetAreaVarPlan.)
+  const kept = (key, name) => plan[key] === name;
   const {b1, m1, b2, m2, pixel, mask} = OFFSET_AREA_VARS;
-  // (With a playfield box test in the project the left and right column are in the bytes of the box test, which only hold a position while a test runs: see offsetArmSharedVars.)
-  if (!shared.b1) reserveDevVar(b1, undefined, 'Playfield offset area: the left column, then its byte of the row');
-  reserveDevVar(m1, undefined, 'Playfield offset area: the bit of the left column in its byte');
-  if (!shared.b2) reserveDevVar(b2, undefined, 'Playfield offset area: the right column, then its byte of the row');
-  reserveDevVar(m2, undefined, 'Playfield offset area: the bit of the right column in its byte');
-  reserveDevVar(pixel, undefined, 'Playfield offset area: the pixel that goes in at the next row');
-  mask.forEach((name, i) => reserveDevVar(name, undefined, `Playfield offset area: the columns of the area in byte ${i} of a row`));
+  if (kept('b1', b1)) reserveDevVar(b1, undefined, 'Playfield offset area: the left column, then its byte of the row');
+  if (kept('m1', m1)) reserveDevVar(m1, undefined, 'Playfield offset area: the bit of the left column in its byte');
+  if (kept('b2', b2)) reserveDevVar(b2, undefined, 'Playfield offset area: the right column, then its byte of the row');
+  if (kept('m2', m2)) reserveDevVar(m2, undefined, 'Playfield offset area: the bit of the right column in its byte');
+  if (kept('pixel', pixel)) reserveDevVar(pixel, undefined, 'Playfield offset area: the pixel that goes in at the next row');
+  mask.forEach((name, i) => {
+    if (plan.mask[i] === name) reserveDevVar(name, undefined, `Playfield offset area: the columns of the area in byte ${i} of a row`);
+  });
 };
 export const reserveShakeScreenDevVar = (reserveDevVar, used) => {
   if (!used) return;
@@ -2354,12 +2378,11 @@ ${body}
       const suffix = Blockly.BBasic.bankJumpSuffix(Blockly.BBasic.getCurrentBank(), Blockly.BBasic.getSubroutineBank(name));
       return [...rowLines, `gosub ${name}${suffix}`].join('\n') + '\n';
     }
-    const resolve = (canonicalName) => Blockly.BBasic.nameDB_.getName(canonicalName, Blockly.Names.DEVELOPER_VARIABLE_TYPE);
-    const v = {
-      b1: resolve((Blockly.BBasic.offsetArmShared || {}).b1 || OFFSET_AREA_VARS.b1), m1: resolve(OFFSET_AREA_VARS.m1),
-      b2: resolve((Blockly.BBasic.offsetArmShared || {}).b2 || OFFSET_AREA_VARS.b2), m2: resolve(OFFSET_AREA_VARS.m2),
-      pixel: resolve(OFFSET_AREA_VARS.pixel), mask: OFFSET_AREA_VARS.mask.map(resolve),
-    };
+    // (The bytes of the plan, see offsetAreaVarPlan: the temp bytes as they are, the others by their variables.)
+    const resolve = (canonicalName) => (canonicalName === null ? null : /^temp\d$/.test(canonicalName) ? canonicalName :
+      Blockly.BBasic.nameDB_.getName(canonicalName, Blockly.Names.DEVELOPER_VARIABLE_TYPE));
+    const plan = Blockly.BBasic.offsetAreaPlan || offsetAreaVarPlan({boxTest: false, sideways: true});
+    const v = {b1: resolve(plan.b1), m1: resolve(plan.m1), b2: resolve(plan.b2), m2: resolve(plan.m2), pixel: resolve(plan.pixel), mask: plan.mask.map(resolve)};
     const name = `_background_offset_${direction}_area${dpcPlus ? 'd' : superchip ? 's' : ''}`;
     if (!Blockly.BBasic.subroutines[name]) {
       Blockly.BBasic.subroutines[name] = buildAreaOffsetBody({direction, dpcPlus, superchip, v});

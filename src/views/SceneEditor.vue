@@ -1,7 +1,7 @@
 <template>
   <div>
     <v-card class="editor-container" :ripple="false" :style="{'--sticky-toolbar-offset': `${folderToolbarHeight}px`}" @click="handleDeselect">
-      <v-card-title>Scene (alpha 0.3)</v-card-title>
+      <v-card-title>Scene (alpha 0.4)</v-card-title>
       <v-card-text class="tab-intro-section">
         <p class="v-messages theme--light v-messages__message scene-intro-paragraph">
           Set up a stage, a level or a menu here: choose a playfield, then drag the sprites that the project has onto it
@@ -151,7 +151,8 @@
                     <div class="scene-caption">
                       {{ scene.objects.length }} sprite{{ scene.objects.length === 1 ? '' : 's' }},
                       {{ scene.triggers.length }} trigger{{ scene.triggers.length === 1 ? '' : 's' }},
-                      {{ scene.offsets.length }} offset area{{ scene.offsets.length === 1 ? '' : 's' }}
+                      {{ scene.offsets.length }} offset area{{ scene.offsets.length === 1 ? '' : 's' }},
+                      {{ scene.points.length }} point{{ scene.points.length === 1 ? '' : 's' }}
                     </div>
                   </div>
 
@@ -168,27 +169,30 @@
                       <canvas v-if="showGrid" :id="`scene-grid-${scene.table.id}`" class="scene-grid-canvas" />
                     </div>
                     <div class="scene-properties">
-                      <v-menu offset-y>
-                        <template v-slot:activator="{on, attrs}">
-                          <v-btn text small class="scene-add-sprite-btn plain-btn" :disabled="!freeObjects(scene).length" v-bind="attrs" v-on="on">
-                            <v-icon left small>mdi-plus</v-icon>
-                            Add sprite
-                          </v-btn>
-                        </template>
-                        <v-list dense>
-                          <v-list-item v-for="object in freeObjects(scene)" v-bind:key="object" @click="handleAddObject(scene, object)">
-                            <v-list-item-title>{{ objectLabel(object) }}</v-list-item-title>
-                          </v-list-item>
-                        </v-list>
-                      </v-menu>
-                      <v-btn text small class="scene-add-sprite-btn plain-btn" title="Add a rectangle that acts when a sprite touches it" @click.stop="handleAddTrigger(scene)">
-                        <v-icon left small>mdi-plus</v-icon>
-                        Add trigger
-                      </v-btn>
-                      <v-btn text small class="scene-add-sprite-btn plain-btn" title="Add an area of the playfield whose pixels move" @click.stop="handleAddOffset(scene)">
-                        <v-icon left small>mdi-plus</v-icon>
-                        Add offset area
-                      </v-btn>
+                      <!-- Add sprite, Add trigger, Add offset area and Add point as icon buttons (their names in the tooltips), styled as the toolbar's (scene-tools). -->
+                      <div class="scene-tools scene-add-buttons">
+                        <v-menu offset-y>
+                          <template v-slot:activator="{on, attrs}">
+                            <v-btn icon small title="Add sprite" :disabled="!freeObjects(scene).length" v-bind="attrs" v-on="on">
+                              <v-icon>mdi-account-plus</v-icon>
+                            </v-btn>
+                          </template>
+                          <v-list dense>
+                            <v-list-item v-for="object in freeObjects(scene)" v-bind:key="object" @click="handleAddObject(scene, object)">
+                              <v-list-item-title>{{ objectLabel(object) }}</v-list-item-title>
+                            </v-list-item>
+                          </v-list>
+                        </v-menu>
+                        <v-btn icon small title="Add trigger: a rectangle that acts when a sprite touches it" @click.stop="handleAddTrigger(scene)">
+                          <v-icon>mdi-vector-square-plus</v-icon>
+                        </v-btn>
+                        <v-btn icon small title="Add offset area: an area of the playfield whose pixels move" @click.stop="handleAddOffset(scene)">
+                          <v-icon>mdi-arrow-left-right-bold</v-icon>
+                        </v-btn>
+                        <v-btn icon small title="Add point: a place with a name that blocks read, and can move a sprite to when the scene is set" @click.stop="handleAddPoint(scene)">
+                          <v-icon>mdi-map-marker-plus</v-icon>
+                        </v-btn>
+                      </div>
                       <div class="scene-chips">
                         <v-chip
                           v-for="sprite in scene.objects"
@@ -245,10 +249,9 @@
                             @change="(value) => handleTriggerField(scene, 'height', value)"
                           />
                         </div>
-                        <!-- Hidden for now (what a trigger does by itself: moving the sprite, setting up a scene; the blocks of the project
-                             act for it): remove the v-if="false" of these three to show them again. -->
+                        <!-- What a trigger does by itself: nothing (the blocks of the project act for it) or set up a scene, with sprites put at
+                             points of that scene. (Moving the sprite, the move kind, stays hidden: remove the v-if="false" of its fields to show it.) -->
                         <v-select
-                          v-if="false"
                           label="When a sprite touches it"
                           outlined
                           dense
@@ -270,24 +273,60 @@
                             @change="(value) => handleTriggerField(scene, 'targetY', value)"
                           />
                         </div>
-                        <v-select
-                          v-else-if="false"
-                          label="Scene"
-                          outlined
-                          dense
-                          hide-details
-                          class="scene-select-field"
-                          :items="triggerSceneItems"
-                          :value="selectedTrigger(scene).targetScene"
-                          @change="(value) => handleTriggerScene(scene, value)"
-                        />
+                        <template v-if="selectedTrigger(scene).kind === TRIGGER_LOAD">
+                          <v-select
+                            label="Scene to set up"
+                            outlined
+                            dense
+                            hide-details
+                            class="scene-select-field"
+                            :items="triggerSceneItems"
+                            :value="selectedTrigger(scene).targetScene"
+                            @change="(value) => handleTriggerScene(scene, value)"
+                          />
+                          <!-- The sprites it puts at points of that scene, instead of where the scene puts them. -->
+                          <div
+                            v-for="(entry, entryIndex) in selectedTrigger(scene).entries"
+                            v-bind:key="`entry-${entryIndex}`"
+                            class="scene-number-row scene-entry-row"
+                          >
+                            <v-select
+                              label="Put sprite"
+                              outlined
+                              dense
+                              hide-details
+                              class="scene-select-field"
+                              :items="entrySpriteItems()"
+                              :value="entry.sprite"
+                              @change="(value) => handleTriggerEntry(scene, entryIndex, 'sprite', value)"
+                            />
+                            <v-select
+                              label="At point"
+                              outlined
+                              dense
+                              hide-details
+                              class="scene-select-field"
+                              no-data-text="That scene has no points yet"
+                              :items="entryPointItems(selectedTrigger(scene).targetScene, entry.point)"
+                              :value="entry.point"
+                              @change="(value) => handleTriggerEntry(scene, entryIndex, 'point', value)"
+                            />
+                            <v-btn icon small title="Remove this sprite" class="titlescreen-play-btn" @click.stop="handleRemoveTriggerEntry(scene, entryIndex)">
+                              <v-icon small>mdi-minus</v-icon>
+                            </v-btn>
+                          </div>
+                          <v-btn text small class="plain-btn" title="Put a sprite at a point of that scene, instead of where the scene puts it" @click.stop="handleAddTriggerEntry(scene)">
+                            <v-icon left small>mdi-plus</v-icon>
+                            Put a sprite at a point
+                          </v-btn>
+                        </template>
                         <div class="scene-label scene-trigger-by" title="Which sprites set this trigger off" @click.stop="triggerByOpen = !triggerByOpen">
                           <v-icon small>{{ triggerByOpen ? 'mdi-chevron-down' : 'mdi-chevron-right' }}</v-icon>
                           Triggered by
                         </div>
                         <template v-if="triggerByOpen">
                           <!-- The players line up in columns; the missiles and the ball are together on a line. -->
-                          <div class="scene-check-row scene-trigger-checks">
+                          <div class="scene-check-row">
                             <v-checkbox
                               v-for="object in triggerObjects().filter(isPlayer)"
                               v-bind:key="object"
@@ -299,7 +338,7 @@
                               @change="(value) => handleTriggerMask(scene, object, value)"
                             />
                           </div>
-                          <div class="scene-check-row scene-trigger-checks">
+                          <div class="scene-check-row">
                             <v-checkbox
                               v-for="object in triggerObjects().filter((candidate) => !isPlayer(candidate))"
                               v-bind:key="object"
@@ -416,6 +455,54 @@
                         </v-btn>
                       </div>
 
+                      <div v-if="scene.points.length" class="scene-chips">
+                        <v-chip
+                          v-for="(point, index) in scene.points"
+                          v-bind:key="`point-${index}`"
+                          small
+                          :outlined="!isPointSelected(scene, index)"
+                          color="amber darken-2"
+                          :text-color="isPointSelected(scene, index) ? 'white' : null"
+                          :class="{'scene-chip-idle': !isPointSelected(scene, index)}"
+                          style="--scene-chip-colour: #ffa000"
+                          @click.stop="selectPoint(scene, index)"
+                        >{{ point.name }}</v-chip>
+                      </div>
+
+                      <div v-if="selectedPoint(scene)" class="scene-fields" @click.stop>
+                        <v-text-field
+                          label="Point name (the Scene point blocks pick it by name)" outlined dense hide-details class="scene-select-field"
+                          :value="selectedPoint(scene).name"
+                          @change="(value) => handlePointName(scene, value)"
+                        />
+                        <div class="scene-number-row">
+                          <v-text-field
+                            label="X" type="number" outlined dense hide-details class="scene-number-field"
+                            :value="selectedPoint(scene).x"
+                            @change="(value) => handlePointField(scene, 'x', value)"
+                          />
+                          <v-text-field
+                            label="Y" type="number" outlined dense hide-details class="scene-number-field"
+                            :value="selectedPoint(scene).y"
+                            @change="(value) => handlePointField(scene, 'y', value)"
+                          />
+                        </div>
+                        <v-select
+                          label="Move to it when the scene is set"
+                          outlined
+                          dense
+                          hide-details
+                          class="scene-select-field"
+                          :items="pointSpriteItems()"
+                          :value="selectedPoint(scene).sprite"
+                          @change="(value) => handlePointSprite(scene, value)"
+                        />
+                        <v-btn text small class="plain-btn" @click.stop="handleRemovePoint(scene)">
+                          <v-icon left small>mdi-minus</v-icon>
+                          Remove point
+                        </v-btn>
+                      </div>
+
                       <div v-if="selectedSprite(scene)" class="scene-fields" @click.stop>
                         <div class="scene-number-row">
                         <v-text-field
@@ -488,12 +575,77 @@
                           @change="(value) => handleFlag(scene, HIDDEN_FLAG, value)"
                         />
                         </div>
+                        <!-- Shown only when a variable passes a test, set up as the scene is: otherwise hidden and moved off the picture. -->
+                        <v-checkbox
+                          label="Shown only when a variable passes a test"
+                          title="Tested when the scene is set: when the variable fails, the sprite is hidden and moved off the picture"
+                          dense
+                          hide-details
+                          class="scene-check"
+                          :disabled="!variableNames().length && !selectedSprite(scene).condition"
+                          :input-value="!!selectedSprite(scene).condition"
+                          @change="(value) => handleConditionOn(scene, value)"
+                        />
+                        <!-- The variable on its line; under it the bit (or the whole variable), the test and the value side by side, each a third. -->
+                        <v-select
+                          v-if="selectedSprite(scene).condition"
+                          label="Variable"
+                          outlined
+                          dense
+                          hide-details
+                          class="scene-select-field"
+                          no-data-text="No variables on the Blocks tab"
+                          :items="variableItems(selectedSprite(scene).condition.variable)"
+                          :value="selectedSprite(scene).condition.variable"
+                          @change="(value) => handleCondition(scene, 'variable', value)"
+                        />
+                        <div v-if="selectedSprite(scene).condition" class="scene-number-row">
+                          <v-select
+                            label="Bit"
+                            outlined
+                            dense
+                            hide-details
+                            class="scene-select-field scene-condition-field"
+                            title="Test the whole variable, or one bit of it"
+                            :items="conditionBitItems"
+                            :value="selectedSprite(scene).condition.bit === null ? -1 : selectedSprite(scene).condition.bit"
+                            @change="(value) => handleCondition(scene, 'bit', value)"
+                          />
+                          <v-select
+                            v-if="selectedSprite(scene).condition.bit !== null"
+                            label="Is"
+                            outlined
+                            dense
+                            hide-details
+                            class="scene-select-field scene-condition-field"
+                            :items="conditionBitValueItems"
+                            :value="selectedSprite(scene).condition.value"
+                            @change="(value) => handleCondition(scene, 'value', value)"
+                          />
+                          <v-select
+                            v-if="selectedSprite(scene).condition.bit === null"
+                            label="Test"
+                            outlined
+                            dense
+                            hide-details
+                            class="scene-select-field scene-condition-field"
+                            :items="conditionOpItems"
+                            :value="selectedSprite(scene).condition.op"
+                            @change="(value) => handleCondition(scene, 'op', value)"
+                          />
+                          <v-text-field
+                            v-if="selectedSprite(scene).condition.bit === null"
+                            label="Value" type="number" min="0" max="255" outlined dense hide-details class="scene-number-field scene-condition-field"
+                            :value="selectedSprite(scene).condition.value"
+                            @change="(value) => handleCondition(scene, 'value', value)"
+                          />
+                        </div>
                         <v-btn text small class="plain-btn" @click.stop="handleRemoveObject(scene)">
                           <v-icon left small>mdi-minus</v-icon>
                           Remove sprite
                         </v-btn>
                       </div>
-                      <div v-else-if="scene.objects.length && !selectedTrigger(scene)" class="scene-empty">Click a sprite to change its settings, or drag/use arrow keys to place in Scene.</div>
+                      <div v-else-if="scene.objects.length && !selectedTrigger(scene) && !selectedPoint(scene)" class="scene-empty">Click a sprite to change its settings, or drag/use arrow keys to place in Scene.</div>
                     </div>
                   </div>
                 </v-card-text>
@@ -549,9 +701,10 @@ import {pfRowDivisorFor, backgroundRowLinesFor} from '../utils/playfield-coords'
 import {pfIsWide} from '../utils/pxe';
 import {
   SCENE_FLAG_ANIMATION, SCENE_FLAG_COLOR, SCENE_FLAG_FLIPPED, SCENE_FLAG_HEIGHT, SCENE_FLAG_HIDDEN, SCENE_FLAG_SIZE, SCENE_NO_ANIMATION,
-  MISSILE_WIDTHS, sceneHasTriggerExtra, triggerObjectsOf, SCENE_TRIGGER_LOAD, SCENE_TRIGGER_MOVE, SCENE_SCREEN_LINES, SCENE_SCREEN_WIDTH, availableSceneObjects, decodeScene,
+  MISSILE_WIDTHS, sceneHasTriggerExtra, triggerObjectsOf, SCENE_TRIGGER_LOAD, SCENE_TRIGGER_MOVE, SCENE_SCREEN_LINES, SCENE_SCREEN_WIDTH, availableSceneObjects,
   SCENE_OFFSET_MASKS, encodeScene, isScenePlayer, isSceneTable, newSceneObject, newSceneOffset, newSceneTrigger, sceneObjectLabel, sceneValueFormats,
-  sceneValueNotes, triggerNamesOf, triggerCallsOf, triggerCallTargetsOf,
+  sceneValueNotes, triggerNamesOf, triggerCallsOf, triggerCallTargetsOf, newScenePoint, pointNamesOf, sceneOfTable, SCENE_NO_SPRITE, triggerEntriesOf,
+  SCENE_TRIGGER_NONE, spriteConditionsOf, workspaceVariableNames,
 } from '../utils/scene';
 
 // White or black text, whichever has the higher contrast ratio (WCAG relative luminance) against the given CSS color: the same rule the
@@ -621,7 +774,7 @@ export default defineComponent({
     const showGridLabels = usePixelGridLabelsStorage();
     const cardColumns = useSceneCardColumnsStorage();
 
-    const scenes = computed(() => tables.value.filter(isSceneTable).map((table) => ({table, ...decodeScene(table.values, table.triggerNames, table.triggerCalls)})));
+    const scenes = computed(() => tables.value.filter(isSceneTable).map((table) => ({table, ...sceneOfTable(table)})));
     const instance = getCurrentInstance();
 
     // The cards are selected, collapsed and reordered the way the other tabs' are. The scenes are cards among the Data tab's
@@ -663,7 +816,10 @@ export default defineComponent({
     const historyVersion = ref(0);
     const snapshotOf = (table) => ({name: table.name, values: table.values.slice(), valueFormats: (table.valueFormats || []).slice(),
       valueNotes: (table.valueNotes || []).slice(), triggerNames: (table.triggerNames || []).slice(),
-      triggerCalls: (table.triggerCalls || []).map((call) => (call ? {...call, args: (call.args || []).slice()} : null))});
+      triggerCalls: (table.triggerCalls || []).map((call) => (call ? {...call, args: (call.args || []).slice()} : null)),
+      pointNames: (table.pointNames || []).slice(),
+      triggerEntries: (table.triggerEntries || []).map((entries) => (entries || []).map((entry) => ({...entry}))),
+      spriteConditions: (table.spriteConditions || []).map((condition) => (condition ? {...condition} : null))});
     const stackOf = (stacks, id) => {
       if (!stacks[id]) stacks[id] = [];
       return stacks[id];
@@ -721,6 +877,16 @@ export default defineComponent({
         });
         return;
       }
+      if (scene && selected.value.point !== undefined && selectedPoint(scene)) {
+        event.preventDefault();
+        const moveBy = event.shiftKey ? 4 : 1;
+        withScene(scene, (next) => {
+          const moved = next.points[selected.value.point];
+          moved.x = clampTo(moved.x + step[0] * moveBy, 0, 255);
+          moved.y = clampTo(moved.y + step[1] * moveBy, 0, 255);
+        });
+        return;
+      }
       if (scene && selected.value.trigger !== undefined && selectedTrigger(scene)) {
         event.preventDefault();
         const moveBy = event.shiftKey ? 4 : 1;
@@ -751,6 +917,9 @@ export default defineComponent({
       if (selected.value.offset !== undefined && selectedOffset(scene)) {
         event.preventDefault();
         handleRemoveOffset(scene);
+      } else if (selected.value.point !== undefined && selectedPoint(scene)) {
+        event.preventDefault();
+        handleRemovePoint(scene);
       } else if (selected.value.trigger !== undefined && selectedTrigger(scene)) {
         event.preventDefault();
         handleRemoveTrigger(scene);
@@ -860,15 +1029,20 @@ export default defineComponent({
         if (!table) return;
         table.values = encodeScene(scene);
         table.valueFormats = sceneValueFormats(scene.objects.length, (scene.triggers || []).length, (scene.offsets || []).length,
-            sceneHasTriggerExtra(scene.triggers) ? (scene.triggers || []).length : 0);
-        table.valueNotes = sceneValueNotes(scene.objects, scene.triggers || [], scene.offsets || [], sceneHasTriggerExtra(scene.triggers));
+            sceneHasTriggerExtra(scene.triggers) ? (scene.triggers || []).length : 0, (scene.points || []).length, scene.triggers || []);
+        table.valueNotes = sceneValueNotes(scene.objects, scene.triggers || [], scene.offsets || [], sceneHasTriggerExtra(scene.triggers), scene.points || []);
         table.triggerNames = triggerNamesOf(scene.triggers || []);
         table.triggerCalls = triggerCallsOf(scene.triggers || []);
+        table.pointNames = pointNamesOf(scene.points || []);
+        table.triggerEntries = triggerEntriesOf(scene.triggers || []);
+        table.spriteConditions = spriteConditionsOf(scene.objects);
       });
     };
     const withScene = (scene, change) => {
       const next = {background: scene.background, objects: scene.objects.map((sprite) => ({...sprite})),
-        triggers: (scene.triggers || []).map((trigger) => ({...trigger})), offsets: (scene.offsets || []).map((offset) => ({...offset}))};
+        triggers: (scene.triggers || []).map((trigger) => ({...trigger, entries: (trigger.entries || []).map((entry) => ({...entry}))})),
+        offsets: (scene.offsets || []).map((offset) => ({...offset})),
+        points: (scene.points || []).map((point) => ({...point}))};
       change(next);
       writeScene(scene.table.id, next);
     };
@@ -898,7 +1072,7 @@ export default defineComponent({
     const selectTrigger = (scene, index) => {
       selected.value = {scene: scene.table.id, trigger: index};
     };
-    const triggerKindItems = [{text: 'Move the sprite to X and Y', value: SCENE_TRIGGER_MOVE}, {text: 'Set up a scene', value: SCENE_TRIGGER_LOAD}];
+    const triggerKindItems = [{text: 'Nothing by itself (the On trigger blocks act)', value: SCENE_TRIGGER_NONE}, {text: 'Set up a scene', value: SCENE_TRIGGER_LOAD}];
     const triggerSceneItems = computed(() => scenes.value.map(({table}) => ({text: table.name || `Scene ${table.id}`, value: table.id})));
     const triggerObjects = () => triggerObjectsOf(config());
     // Whether the sprites that set the selected trigger off are listed (a line of them, short, when they are not).
@@ -910,6 +1084,49 @@ export default defineComponent({
     const selectOffset = (scene, index) => {
       selected.value = {scene: scene.table.id, offset: index};
     };
+    // The reference points: a place with a name, in the numbers a sprite's X and Y blocks take. Selected as {scene, point: place in the list}.
+    const selectedPoint = (scene) => (selected.value && selected.value.scene === scene.table.id && selected.value.point !== undefined ?
+      (scene.points || [])[selected.value.point] || null : null);
+    const isPointSelected = (scene, index) => !!selected.value && selected.value.scene === scene.table.id && selected.value.point === index;
+    const selectPoint = (scene, index) => {
+      selected.value = {scene: scene.table.id, point: index};
+    };
+    const pointNameFor = (scene) => {
+      let number = (scene.points || []).length + 1;
+      while ((scene.points || []).some((point) => point.name === `Point ${number}`)) number++;
+      return `Point ${number}`;
+    };
+    const handleAddPoint = (scene) => {
+      const index = (scene.points || []).length;
+      withScene(scene, (next) => {
+        next.points.push(newScenePoint(pointNameFor(scene)));
+      });
+      selectPoint(scene, index);
+    };
+    const handleRemovePoint = (scene) => {
+      const index = selected.value && selected.value.point;
+      if (index === undefined || !selectedPoint(scene)) return;
+      withScene(scene, (next) => {
+        next.points.splice(index, 1);
+      });
+      selected.value = null;
+    };
+    const changePoint = (scene, change) => {
+      const index = selected.value && selected.value.point;
+      if (index === undefined || !selectedPoint(scene)) return;
+      withScene(scene, (next) => change(next.points[index]));
+    };
+    const handlePointName = (scene, name) => changePoint(scene, (point) => {
+      point.name = String(name || '').trim() || point.name;
+    });
+    const handlePointField = (scene, field, value) => changePoint(scene, (point) => {
+      point[field] = clampTo(value, 0, 255);
+    });
+    const handlePointSprite = (scene, value) => changePoint(scene, (point) => {
+      point.sprite = value;
+    });
+    const pointSpriteItems = () => [{text: 'No sprite', value: SCENE_NO_SPRITE},
+      ...availableSceneObjects(config()).map((object) => ({text: sceneObjectLabel(object), value: object}))];
     const offsetDirectionItems = BACKGROUND_OFFSET_OPTIONS.map(([text, value]) => ({text, value}));
     const offsetFrameItems = SCENE_OFFSET_MASKS.map((mask) => ({text: mask === 0 ? 'every frame' : `${mask + 1} frames`, value: mask}));
     // The cells of the playfield the scene has: its columns, its rows, and how tall a row is in lines.
@@ -1006,11 +1223,36 @@ export default defineComponent({
     const handleTriggerName = (scene, name) => changeTrigger(scene, (trigger) => {
       trigger.name = String(name || '').trim() || trigger.name;
     });
+    // (A trigger set to set up a scene starts with the first other scene.)
     const handleTriggerKind = (scene, kind) => changeTrigger(scene, (trigger) => {
       trigger.kind = kind;
+      if (kind === SCENE_TRIGGER_LOAD && !scenes.value.some(({table}) => table.id === trigger.targetScene)) {
+        const other = scenes.value.find(({table}) => table.id !== scene.table.id) || scene;
+        trigger.targetScene = other.table.id;
+      }
     });
     const handleTriggerScene = (scene, id) => changeTrigger(scene, (trigger) => {
       trigger.targetScene = id;
+    });
+    // The sprites a trigger that sets up a scene puts at points of that scene: a sprite and the name of a point each.
+    const entrySpriteItems = () => availableSceneObjects(config()).map((object) => ({text: sceneObjectLabel(object), value: object}));
+    // (The names of the points of the scene; a name it no longer has stays listed, so the choice shows: the build leaves it out.)
+    const entryPointItems = (id, current) => {
+      const target = scenes.value.find(({table}) => table.id === id);
+      const names = target ? target.points.map((point) => point.name) : [];
+      return [...names, ...(current && !names.includes(current) ? [current] : [])].map((name) => ({text: names.includes(name) ? name : `${name} (not in that scene)`, value: name}));
+    };
+    const handleAddTriggerEntry = (scene) => changeTrigger(scene, (trigger) => {
+      const target = scenes.value.find(({table}) => table.id === trigger.targetScene);
+      const used = trigger.entries.map((entry) => entry.sprite);
+      const sprite = availableSceneObjects(config()).find((object) => !used.includes(object));
+      trigger.entries = [...trigger.entries, {sprite: sprite === undefined ? 0 : sprite, point: target && target.points[0] ? target.points[0].name : ''}];
+    });
+    const handleTriggerEntry = (scene, index, field, value) => changeTrigger(scene, (trigger) => {
+      trigger.entries = trigger.entries.map((entry, i) => (i === index ? {...entry, [field]: value} : entry));
+    });
+    const handleRemoveTriggerEntry = (scene, index) => changeTrigger(scene, (trigger) => {
+      trigger.entries = trigger.entries.filter((_, i) => i !== index);
     });
     const handleTriggerMask = (scene, object, on) => changeTrigger(scene, (trigger) => {
       trigger.mask = on ? trigger.mask | (1 << object) : trigger.mask & ~(1 << object);
@@ -1073,6 +1315,9 @@ export default defineComponent({
           valueNotes: sceneValueNotes([], [], []),
           triggerNames: [],
           triggerCalls: [],
+          pointNames: [],
+          triggerEntries: [],
+          spriteConditions: [],
           columns: 8,
           scene: true,
         });
@@ -1197,6 +1442,31 @@ export default defineComponent({
     const handleFlag = (scene, flag, on) => changeSelected(scene, (sprite) => {
       sprite.flags = on ? sprite.flags | flag : sprite.flags & ~flag;
     });
+    // The test of a variable a sprite shows by: the variables of the Blocks tab, the tests of the Compare block.
+    const variableNames = () => workspaceVariableNames(workspaceStorage.value || '');
+    // (A name the Blocks tab no longer has stays listed, so the choice shows: the build leaves the test out.)
+    const variableItems = (current) => {
+      const names = variableNames();
+      return [...names, ...(current && !names.includes(current) ? [current] : [])]
+          .map((name) => ({text: names.includes(name) ? name : `${name} (not on the Blocks tab)`, value: name}));
+    };
+    const conditionOpItems = [{text: '=', value: 'EQ'}, {text: '≠', value: 'NEQ'}, {text: '<', value: 'LT'}, {text: '≤', value: 'LTE'},
+      {text: '>', value: 'GT'}, {text: '≥', value: 'GTE'}];
+    const handleConditionOn = (scene, on) => changeSelected(scene, (sprite) => {
+      sprite.condition = on ? {variable: variableNames()[0] || '', op: 'EQ', value: 0, bit: null} : null;
+    });
+    // (The whole variable or one of its bits: -1 in the dropdown is the whole one; a bit is tested for 1 or 0.)
+    const conditionBitItems = [{text: 'Whole', value: -1}, ...[...Array(8).keys()].map((bit) => ({text: `Bit ${bit}`, value: bit}))];
+    const conditionBitValueItems = [{text: '1', value: 1}, {text: '0', value: 0}];
+    const handleCondition = (scene, field, value) => changeSelected(scene, (sprite) => {
+      if (!sprite.condition) return;
+      if (field === 'bit') {
+        const bit = value < 0 ? null : value;
+        sprite.condition = {...sprite.condition, bit, value: bit === null ? sprite.condition.value : (sprite.condition.value ? 1 : 0)};
+        return;
+      }
+      sprite.condition = {...sprite.condition, [field]: field === 'value' ? clampTo(value, 0, 255) : value};
+    });
 
     // ---- Drawing -------------------------------------------------------------------------------------------------------------------
     // Sprite positions are drawn the way the playfield conversions of the project place them (see utils/playfield-coords.js): the left
@@ -1250,6 +1520,17 @@ export default defineComponent({
       return [{left, top, width: MISSILE_WIDTHS[size], height}];
     };
 
+    // Where a reference point is on the picture: where the sprite it moves (Player 0 when none) would have its left edge and its Y (a player's bottom
+    // edge, a missile's or the ball's as spriteRects places it), at the point's X and Y.
+    const pointSpot = (scene, point) => {
+      const object = point.sprite === SCENE_NO_SPRITE ? 0 : point.sprite;
+      const placed = scene.objects.find((sprite) => sprite.object === object);
+      const sprite = {...(placed || newSceneObject(object)), object, x: point.x, y: point.y};
+      if (!placed && !isScenePlayer(object)) sprite.flags |= SCENE_FLAG_HEIGHT;
+      const rects = spriteRects(sprite);
+      const line = isScenePlayer(object) ? (dpcPlus() ? rects[0].top + rects[0].height : 2 * point.y) : rects[0].top;
+      return {px: spriteLeft(sprite), line, rects};
+    };
     const drawScene = (scene) => {
       const canvas = document.getElementById(`scene-canvas-${scene.table.id}`);
       if (!canvas) return;
@@ -1364,6 +1645,25 @@ export default defineComponent({
           context.lineWidth = 1;
           rects.forEach((rect) => context.strokeRect(rect.left - 0.5, rect.top - 0.5, rect.width + 1, rect.height + 1));
         }
+      });
+      // The reference points, over the sprites: a cross with its name, and the outline of the sprite it moves there.
+      (scene.points || []).forEach((point, index) => {
+        const chosen = isPointSelected(scene, index);
+        const {px, line, rects} = pointSpot(scene, point);
+        const colour = chosen ? '#00e676' : '#ffa000';
+        if (point.sprite !== SCENE_NO_SPRITE) {
+          context.strokeStyle = colour;
+          context.lineWidth = 1;
+          context.setLineDash([2, 2]);
+          rects.forEach((rect) => context.strokeRect(rect.left - 0.5, rect.top - 0.5, rect.width + 1, rect.height + 1));
+          context.setLineDash([]);
+        }
+        context.fillStyle = colour;
+        context.fillRect(Math.round(px) - 3, Math.round(line), 7, 1);
+        context.fillRect(Math.round(px), Math.round(line) - 3, 1, 7);
+        context.font = '7px sans-serif';
+        context.textBaseline = 'bottom';
+        context.fillText(point.name, Math.round(px) + 3, Math.round(line) - 1);
       });
     };
     // The grid of the playfield's cells over the picture, with the "X,Y" of each cell as the Playfield tab's grid has. It is a canvas at the
@@ -1492,9 +1792,22 @@ export default defineComponent({
       }
       return null;
     };
+    // The reference point near the pointer (within 4 pixels or lines of its cross), the one drawn last first.
+    const pointAt = (scene, canvas, event) => {
+      const {px, line} = pointerAt(canvas, event);
+      for (let index = (scene.points || []).length - 1; index >= 0; index--) {
+        const spot = pointSpot(scene, scene.points[index]);
+        if (Math.abs(px - spot.px) <= 4 && Math.abs(line - spot.line) <= 4) return index;
+      }
+      return -1;
+    };
     // The pointer is an arrow, and a hand over a sprite or a trigger (a closed one while it is dragged).
     const handlePointerHover = (scene, event) => {
       if (drag) return;
+      if (pointAt(scene, event.currentTarget, event) !== -1) {
+        event.currentTarget.style.cursor = 'grab';
+        return;
+      }
       const onSprite = !!spriteAt(scene, event.currentTarget, event);
       const trigger = onSprite ? null : triggerAt(scene, event.currentTarget, event);
       const offset = onSprite || trigger ? null : offsetAt(scene, event.currentTarget, event);
@@ -1504,6 +1817,18 @@ export default defineComponent({
     const handlePointerDown = (scene, event) => {
       const canvas = event.currentTarget;
       const {px, line} = pointerAt(canvas, event);
+      // (A point is on top of the sprites: it is found first.)
+      const pointIndex = pointAt(scene, canvas, event);
+      if (pointIndex !== -1) {
+        selectPoint(scene, pointIndex);
+        canvas.setPointerCapture(event.pointerId);
+        canvas.style.cursor = 'grabbing';
+        const point = scene.points[pointIndex];
+        const object = point.sprite === SCENE_NO_SPRITE ? 0 : point.sprite;
+        drag = {scene, canvas, point: pointIndex, startPx: px, startLine: line, startX: point.x, startY: point.y,
+          linesPerY: linesPerY({object}), moved: false};
+        return;
+      }
       const hit = spriteAt(scene, canvas, event);
       if (!hit) {
         const trigger = triggerAt(scene, canvas, event);
@@ -1591,6 +1916,19 @@ export default defineComponent({
     };
     const handlePointerMove = (event) => {
       if (!drag) return;
+      if (drag.point !== undefined) {
+        const {px, line} = pointerAt(drag.canvas, event);
+        const point = drag.scene.points[drag.point];
+        if (!point) return;
+        const x = clampTo(drag.startX + px - drag.startPx, 0, 255);
+        const y = clampTo(drag.startY + (line - drag.startLine) / drag.linesPerY, 0, 255);
+        if (point.x === x && point.y === y) return;
+        point.x = x;
+        point.y = y;
+        drag.moved = true;
+        drawScene(drag.scene);
+        return;
+      }
       if (drag.offset !== undefined) {
         handleOffsetDrag(event);
         return;
@@ -1617,12 +1955,13 @@ export default defineComponent({
       drag = null;
       finished.canvas.style.cursor = 'grab';
       if (!finished.moved) return;
-      const found = finished.offset !== undefined ? finished.scene.offsets[finished.offset] :
+      const found = finished.point !== undefined ? finished.scene.points[finished.point] :
+        finished.offset !== undefined ? finished.scene.offsets[finished.offset] :
         finished.trigger !== undefined ? finished.scene.triggers[finished.trigger] :
           finished.scene.objects.find((candidate) => candidate.object === finished.object);
       if (found) {
         writeScene(finished.scene.table.id, {background: finished.scene.background, objects: finished.scene.objects, triggers: finished.scene.triggers,
-          offsets: finished.scene.offsets});
+          offsets: finished.scene.offsets, points: finished.scene.points});
       }
     };
 
@@ -1663,9 +2002,12 @@ export default defineComponent({
       handleUndo, handleRedo, reorderCanUndo, reorderCanRedo, UNDO_TITLE, REDO_TITLE, isToolbarScrolled, handleDuplicateScene,
       handleDeselect, testingId, buildInProgress, handleTestScene,
       objectLabel, spriteColor, isPlayer, hasFlag, hasColor, freeObjects, widthItems, selectedSprite, isSelected, select,
+      selectedPoint, isPointSelected, selectPoint, handleAddPoint, handleRemovePoint, handlePointName, handlePointField, handlePointSprite, pointSpriteItems,
       selectedOffset, isOffsetSelected, selectOffset, offsetDirectionItems, offsetFrameItems, handleAddOffset, handleRemoveOffset, handleOffsetField,
       handleOffsetDirection, handleOffsetWhole, handleOffsetMask, handleOffsetDelta,
       triggerCallItems, triggerCallValue, triggerCallParams, handleTriggerCallOn, handleTriggerCallTarget, handleTriggerCallArg,
+      variableNames, variableItems, conditionOpItems, conditionBitItems, conditionBitValueItems, handleConditionOn, handleCondition,
+      entrySpriteItems, entryPointItems, handleAddTriggerEntry, handleTriggerEntry, handleRemoveTriggerEntry,
       triggerByOpen, selectedTrigger, isTriggerSelected, selectTrigger, triggerKindItems, triggerSceneItems, triggerObjects, handleAddTrigger, handleRemoveTrigger,
       handleTriggerField, handleTriggerName, handleTriggerKind, handleTriggerScene, handleTriggerMask, TRIGGER_MOVE: SCENE_TRIGGER_MOVE,
       TRIGGER_LOAD: SCENE_TRIGGER_LOAD,
@@ -1873,8 +2215,8 @@ export default defineComponent({
 
 /* (8 pixels apart and from the left edge as they are: with the plain button look each has a background, so the -8 pixel margin that lined
    up a text-only button's words with the edge made them overlap.) */
-.scene-add-sprite-btn {
-  margin: 0 8px 8px 0;
+.scene-add-buttons {
+  margin-bottom: 8px;
 }
 
 .scene-chips {
@@ -1934,9 +2276,32 @@ export default defineComponent({
   flex: 0 0 110px;
 }
 
+/* Every row of checkboxes on the same three columns, so the boxes line up from row to row: the full width of the fields (which hold
+   each other line to its contents), so the columns are as wide in every row. */
 .scene-check-row {
-  display: flex;
-  gap: 24px;
+  align-self: stretch;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0 12px;
+  align-items: center;
+}
+
+/* A sprite's variable test: the bit, the test and the value share their line equally (a field would otherwise take the whole line, as the
+   dropdowns do, and squeeze the others out). */
+.scene-condition-field {
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto;
+}
+
+/* A sprite a trigger puts at a point: its sprite and point side by side, the remove button after them. */
+.scene-entry-row {
+  align-items: center;
+}
+
+.scene-check-row >>> .v-input--selection-controls {
+  margin: 0;
+  padding: 0;
 }
 
 /* A Function's arguments, three to a line. */
@@ -1957,17 +2322,6 @@ export default defineComponent({
   display: flex;
   align-items: center;
   gap: 10px;
-}
-
-.scene-trigger-checks {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0 12px;
-}
-
-.scene-trigger-checks >>> .v-input--selection-controls {
-  margin: 0;
-  padding: 0;
 }
 
 .scene-trigger-by {

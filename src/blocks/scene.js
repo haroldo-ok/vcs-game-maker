@@ -5,7 +5,7 @@ import * as Blockly from 'blockly/core';
 import {useDataTablesStorage, useConfigurationStorage} from '../hooks/project';
 import {playerCount} from '../utils/pxe';
 import {processDataTablesStorageDefaults} from './data';
-import {decodeScene, isSceneTable} from '../utils/scene';
+import {availableSceneObjects, decodeScene, isSceneTable, sceneObjectLabel, sceneOfTable} from '../utils/scene';
 import {SCENE_ICON} from './icon';
 
 const SCENE_COLOR = 'rgb(0, 137, 123)';
@@ -156,6 +156,58 @@ Blockly.Blocks['trigger_on_by_number'] = {
     this.setNextStatement(true, null);
     this.setColour(SCENE_COLOR);
     this.setTooltip('Like "On trigger", picking the trigger by its number (its place in the scene card\'s list, from 1) and the scene ID (the ID on the card; 0 is the showing scene). Both can be variables or calculations.');
+  },
+};
+
+// The names the reference points of the scenes have (a name that several scenes use is listed once).
+export const buildScenePointOptions = () => {
+  try {
+    const data = processDataTablesStorageDefaults(useDataTablesStorage());
+    const names = [];
+    data.dataTables.filter(isSceneTable).forEach((table) => sceneOfTable(table).points.forEach((point) => {
+      if (!names.includes(point.name)) names.push(point.name);
+    }));
+    return names.length ? names.map((name) => [name, name]) : [['(no points yet)', '']];
+  } catch (e) {
+    console.error('Failed to list scene point options', e);
+    return [['(no points yet)', '']];
+  }
+};
+// The sprites the project has (the ones a scene can hold), by their scene object numbers.
+const scenePointSpriteOptions = () => {
+  try {
+    return availableSceneObjects(((useConfigurationStorage() || {}).value || {})).map((object) => [sceneObjectLabel(object), `${object}`]);
+  } catch (e) {
+    console.error('Failed to list scene point sprites', e);
+    return [['Player 0', '0']];
+  }
+};
+
+// The reference points of the scenes (see utils/scene.js): a place on the picture with a name, read in the scene that is showing. The generator
+// never sees these two either: they become numbers and the sprites' X and Y blocks when the project is built.
+Blockly.Blocks['scene_point_get'] = {
+  init: function() {
+    this.appendDummyInput()
+        .appendField(`${SCENE_ICON} Scene point`)
+        .appendField(new Blockly.FieldDropdown(buildScenePointOptions), 'NAME')
+        .appendField(new Blockly.FieldDropdown([['X', 'x'], ['Y', 'y']]), 'AXIS');
+    this.setOutput(true, 'Number');
+    this.setColour(SCENE_COLOR);
+    this.setTooltip('The X or Y of a reference point (a place set on the Scene tab) of the showing scene, in the numbers the X and Y blocks take. Points are picked by name, so scenes can reuse names: each scene can have the point in a different place. 0 when no scene has the point.');
+  },
+};
+
+Blockly.Blocks['scene_point_move'] = {
+  init: function() {
+    this.appendDummyInput()
+        .appendField(`${SCENE_ICON} Move`)
+        .appendField(new Blockly.FieldDropdown(scenePointSpriteOptions), 'SPRITE')
+        .appendField('to scene point')
+        .appendField(new Blockly.FieldDropdown(buildScenePointOptions), 'NAME');
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setColour(SCENE_COLOR);
+    this.setTooltip('Puts a sprite at a reference point (a place set on the Scene tab) of the showing scene: its X and Y are set to the point\'s. Points are picked by name, so each scene can have the point in a different place.');
   },
 };
 
