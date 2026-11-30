@@ -27,7 +27,7 @@
           :items="scoreLayoutOptions"
           :disabled="scoreLayoutUnavailable"
           label="Score layout"
-          :title="scoreLayoutUnavailable ? 'Two scores are only on the standard kernel.' : 'One score, or two scores side by side (batari\'s score minikernels). The score is still one number: add to the left score with Score change by 1000, 100 or 10 and to the right with 1, or use the Score left and Score right blocks. Not with the Text Minikernel.'"
+          :title="scoreLayoutUnavailable ? 'Two scores are on the standard and DPC+ kernels, not PXE.' : 'One score, or two scores side by side (batari\'s score minikernels). The score is still one number: add to the left score with Score change by 1000, 100 or 10 and to the right with 1, or use the Score left and Score right blocks. Not with the Text Minikernel.'"
           hide-details
           class="score-padding-field"
         />
@@ -501,7 +501,7 @@ export default defineComponent({
     const twoScoreLayoutOn = computed(() => scoreLayoutOf(configurationStorage.value || {}) !== 'normal');
     const scoreLayoutUnavailable = computed(() => {
       const configuration = configurationStorage.value || {};
-      return configuration.kernel === 'dpcplus' || isPxeConfig(configuration);
+      return isPxeConfig(configuration);
     });
     const scoreLayout = computed({
       get() {

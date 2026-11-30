@@ -274,6 +274,11 @@ export default (Blockly) => {
     },
   };
   // The two score layouts in the ROM (the Score tab's first, then the ones Set score layout blocks name); none where the score is one score.
+  // The layouts drawn by batari's minikernels: the standard kernel's (DPC+ draws them in its kernel, see dpcPlusScoreLayoutCode in score-layout.js).
+  Blockly.BBasic.stdScoreLayoutKeys = function() {
+    const config = (useConfigurationStorage() && useConfigurationStorage().value) || {};
+    return config.kernel === 'dpcplus' ? [] : this.scoreLayoutKeys();
+  };
   Blockly.BBasic.scoreLayoutKeys = function() {
     const config = (useConfigurationStorage() && useConfigurationStorage().value) || {};
     if (this.isTextMinikernelActive && this.isTextMinikernelActive()) return [];
@@ -395,7 +400,7 @@ export default (Blockly) => {
   Blockly.BBasic['score_layout_set'] = function(block) {
     const keys = Blockly.BBasic.scoreLayoutKeys();
     if (!keys.length) {
-      appendCompileLog('The Set score layout block needs another layout than the one on the Score tab to switch to, and the standard kernel with the score showing; it does nothing now.', 'info');
+      appendCompileLog('The Set score layout block needs another layout than the one on the Score tab to switch to, the standard or DPC+ kernel and the score showing; it does nothing now.', 'info');
       return '';
     }
     const at = keys.indexOf(block.getFieldValue('LAYOUT'));
@@ -661,7 +666,7 @@ export default (Blockly) => {
     const configurationStorage = useConfigurationStorage();
     const config = (configurationStorage && configurationStorage.value) || {};
     // A two score layout has its minikernel (see scoreLayoutBkColorLines): this one would define the label twice.
-    if (this.scoreLayoutKeys().length) return '';
+    if (this.stdScoreLayoutKeys().length) return '';
     // With the score hidden there is no score row to color (the kernel still calls the routine, which would only cost a line).
     if (!(config.showScore ?? true)) return '';
     // The DPC+ kernel draws its score without a minikernel (its colors come from "scorecolors:"), and the

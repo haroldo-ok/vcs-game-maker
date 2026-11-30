@@ -1812,7 +1812,7 @@ let lastBuildFailedForFit = false;
 // The two score layouts' minikernels (batari's files, see generators/bbasic/score-layout.js) go in the kernel's bank like the text minikernel: the Score tab's layout
 // and the ones Set score layout blocks name. With several, each file's labels get the layout's name (generateTextMinikernel adds the dispatcher).
 const addScoreLayoutFiles = async (siblingFiles, generator) => {
-  const keys = generator.scoreLayoutKeys();
+  const keys = generator.stdScoreLayoutKeys();
   for (const key of keys) {
     const file = scoreLayoutFileOf(key);
     let text = key === 'normal' ?
@@ -2474,7 +2474,11 @@ const buildRomInner = async () => {
                 'in another bank - nothing left to move out of bank 1 to fix this. Reduce bank 1\'s ' +
                 'own fixed content (fewer/simpler always-resident events, a shorter startup routine, ' +
                 'DPC+\'s own always-included score table, etc.) rather than adding more content ' +
-                'elsewhere.');
+                'elsewhere.' +
+                // (On DPC+ the two score layouts are routines of the kernel, in its bank: see dpcscorelayout in DPCplus_kernel.asm.)
+                (config.kernel === 'dpcplus' && BlocklyBB.scoreLayoutKeys().length > 1 ?
+                  ` On DPC+ each score layout in the ROM (${BlocklyBB.scoreLayoutKeys().length} here: the Score tab's and the ones Set score ` +
+                  'layout blocks name) is drawn by the kernel, in this bank: fewer layouts in the ROM, or one, may make it fit.' : ''));
             showError(errorStorage, 'Error while compiling bBasic code', code, bank1Error);
             return false;
           }

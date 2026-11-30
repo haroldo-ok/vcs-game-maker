@@ -1505,7 +1505,7 @@ ${body}
     this.textBankBody = '';
     // Two score layout (see score-layout.js): the score minikernel goes where the text one would.
     if (!this.isTextMinikernelActive()) {
-      const keys = this.scoreLayoutKeys();
+      const keys = this.stdScoreLayoutKeys();
       if (!keys.length) return '';
       const inlines = keys.map((key) => ` inline ${scoreLayoutFileOf(key)}`);
       if (keys.length === 1) return this.wrapInKernelBank(inlines[0]);

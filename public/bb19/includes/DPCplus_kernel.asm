@@ -920,12 +920,15 @@ pfsetupp
      ; is then drawn one cycle late, which scrambles the digits. Where the code before it (the size of the coprocessor program, the options) puts
      ; the loop across a page boundary, the loop is moved to the start of the next page: the padding is here, before the routine, where nothing runs.
      ifnconst noscore
+     ; (Not when the one score's code is left out for a two score layout: dpcscorenonormal, see dpcscorelayout below.)
+     ifnconst dpcscorenonormal
 SCOREKERNELSTART = *
 SCOREKERNELLOOP = SCOREKERNELSTART + (scoreloop - scorekernel)
 SCOREKERNELEND = SCOREKERNELSTART + (scoreloopbpl - scorekernel) + 2
          if (SCOREKERNELLOOP / 256) != (SCOREKERNELEND / 256)
              ds (((SCOREKERNELLOOP / 256) + 1) * 256) - SCOREKERNELLOOP, 0
          endif
+     endif
      endif
 scorekernel
      ; vcs-game-maker: the picture is left partway into its last line, and the score setup below would cut that line short and draw the rest of it
@@ -1037,6 +1040,56 @@ SCOREPLACE5 = scoredata+48
      stx DF2LOW
      ldx #(>(SCOREPLACE2)) & $0F
      stx DF2HI
+
+     ; vcs-game-maker: the two score layouts (dpcscorelayout, the Score tab's "Score layout" and the Set score layout blocks, see
+     ; generators/bbasic/score-layout.js): batari's score minikernels of the standard kernel (score33.asm, score42.asm, score51.asm in
+     ; score-minikernel) drawn with the fetchers, each write to the TIA at the cycle of his (dpcscore33 and the others below). The layout showing is
+     ; the one whose bit (dpcscoremask33 ...) is set in dpcscoreflags, else the first (dpcscorefirst33 ...; none: this one score). Fetcher 5 is set
+     ; up here, before the line the routine waits for (its first line has no room left).
+     ifconst dpcscorelayout
+     ldx #<(SCOREPLACE5)
+     stx DF5LOW
+     ldx #(>(SCOREPLACE5)) & $0F
+     stx DF5HI
+     ifconst dpcscoremask33
+     lda dpcscoreflags
+     and #dpcscoremask33
+     beq dpcscoreno33
+     jmp dpcscore33
+dpcscoreno33
+     endif
+     ifconst dpcscoremask42
+     lda dpcscoreflags
+     and #dpcscoremask42
+     beq dpcscoreno42
+     jmp dpcscore42
+dpcscoreno42
+     endif
+     ifconst dpcscoremask51
+     lda dpcscoreflags
+     and #dpcscoremask51
+     beq dpcscoreno51
+     jmp dpcscore51
+dpcscoreno51
+     endif
+     ifconst dpcscoremasknormal
+     lda dpcscoreflags
+     and #dpcscoremasknormal
+     bne dpcscoreisnormal
+     endif
+     ifconst dpcscorefirst33
+     jmp dpcscore33
+     endif
+     ifconst dpcscorefirst42
+     jmp dpcscore42
+     endif
+     ifconst dpcscorefirst51
+     jmp dpcscore51
+     endif
+dpcscoreisnormal
+     endif
+     ; (Without the one score layout, its code below is left out: dpcscorenonormal.)
+     ifnconst dpcscorenonormal
 
      ; vcs-game-maker: with score bars the left bar's value has to be in PF1 before the first line of the score is drawn: the loop puts it there at the end of each line,
      ; for the line that follows, and the first line has no line before it. A write in the first line itself (the one the loop makes, after the first pixels of the bar)
@@ -1161,6 +1214,8 @@ scoreloopbpl
      STx VDELP1;do we need these
      STx NUSIZ0
      STx NUSIZ1
+     endif ; dpcscorenonormal
+scorekernelpad
 
      ; vcs-game-maker: the Score tab's "Add score padding" (scorepaddinglines, 0 to 2): blank lines after the score, in the score row's
      ; background color. The WSYNC lines are taken from the overscan timer at exit, so the frame keeps its length.
@@ -1174,5 +1229,279 @@ scoreloopbpl
      endif
      rts
 
-     
+     ; vcs-game-maker: the two score layouts of DPC+ (see dpcscorelayout above). Each draws what batari's minikernel of the same name draws on the
+     ; standard kernel: the same RESP, HMP, NUSIZ and VDEL writes and the same GRP writes, at the same cycles, the digits read from the fetchers
+     ; (the six places of the score left to right are fetchers 1, 0, 3, 2, 5 and 4). The comments count the cycles of a line from 0 at the
+     ; WSYNC; the TIA sees each write one cycle after the count (the "@" cycle, a write's color clock / 3, as tests/emulator/linewrites.cjs
+     ; shows it, the same as for batari's routines). The same lines as the one score: the line of the RESP strobes, 8 lines of digits, the
+     ; clearing.
+     ; Fast fetch is on: an immediate LDA below 40 reads a fetcher, so the numbers are loaded with LDX.
+     ifconst dpcscorelayout
+; (A wait of 12 cycles in three bytes: JSR dpcsrts.)
+dpcsrts
+     rts
+     ifconst dpcscoreuse33
+DPCS33START = *
+DPCS33LOOP = DPCS33START + (dpcs33loop - dpcscore33)
+DPCS33END = DPCS33START + (dpcs33bpl - dpcscore33) + 2
+     if (DPCS33LOOP / 256) != (DPCS33END / 256)
+     ds (((DPCS33LOOP / 256) + 1) * 256) - DPCS33LOOP, 0
+     endif
+; 3+3 (score33.asm): the players placed late on the line, their copies wrapped round to the left edge.
+dpcscore33
+     ldx #$a0
+     stx HMP0
+     sta WSYNC
+     ldx #0                  ; 2  (2)
+     stx GRP0                ; 3  (5)
+     stx GRP1                ; 3  (8)
+     ldx #<(SCOREPLACE3)     ; 2  (10)
+     stx DF3LOW              ; 4  (14)
+     ldx #(>(SCOREPLACE3)) & $0F ; 2 (16)
+     stx DF3HI               ; 4  (20)
+     ldx #<(SCOREPLACE4)     ; 2  (22)
+     stx DF4LOW              ; 4  (26)
+     ldx #(>(SCOREPLACE4)) & $0F ; 2 (28)
+     stx DF4HI               ; 4  (32)
+     ldy #7                  ; 2  (34)
+     sty temp1               ; 3  (37)
+     sty VDELP0              ; 3  (40)  @40
+     ldx #$03                ; 2  (43)
+     stx NUSIZ0              ; 3  (46)  @45
+     stx NUSIZ1              ; 3  (49)  @48
+     stx VDELP1              ; 3  (52)  @51
+     ldx #$b0                ; 2  (54)
+     stx HMP1                ; 3  (57)  @56
+     lda #<DF2DATA           ; 2  (59)  4th digit
+     sleep 3                 ; 3  (62)
+     sta GRP0                ; 3  (65)  @64
+     sta RESP0               ; 3  (68)  @67
+     sta RESP1               ; 3  (71)  @70
+     sta HMOVE               ; 3  (74)  @73
+     ldx #7                  ; 2  (76/0)
+dpcs33wait
+     dex                     ; 2
+     bne dpcs33wait          ; 3 / 2 (35)
+     nop                     ; 2  (37)
+     nop                     ; 2  (39)
+     jmp dpcs33begin         ; 3  (42)
+dpcs33loop
+     sleep 5                 ; 5  (36)
+     lda #<DF2DATA           ; 2  (38)  4th digit
+     sta GRP0                ; 3  (41)  @40
+dpcs33begin
+     lda #<DF5DATA           ; 2  (43)  5th digit
+     sleep 3                 ; 3  (46)
+     sta GRP1                ; 3  (49)  @48
+     lda #<DF4DATA           ; 2  (51)  6th digit
+     sleep 3                 ; 3  (54)
+     sta GRP0                ; 3  (57)  @56
+     lda #<DF1DATA           ; 2  (59)  1st digit
+     php                     ; 3
+     plp                     ; 4
+     sleep 3                 ; 3  (69)
+     sta GRP1                ; 3  (72)  @71
+     lda #<DF0DATA           ; 2  (74)  2nd digit
+     ldx DF3DATA             ; 4  (2)   3rd digit
+     dec temp1               ; 5  (7)
+     jsr dpcsrts             ; 12 (19)
+     sta GRP0                ; 3  (22)  @21
+     stx GRP1                ; 3  (25)  @24
+     sta GRP0                ; 3  (28)  @27
+dpcs33bpl
+     bpl dpcs33loop          ; 3  (31)
+     ; (The clearing sooner than batari's, which made the line end too late for the WSYNC after the return (a frame a line longer): any time
+     ; after the left score's last pixels (clock 116) and before the right score's (clock 201) draws the same picture. The padding lines
+     ; and the return here, not through scorekernelpad, for the same reason.)
+     ldx #0                  ; 2  (32)
+     sleep 6                 ; 6  (38)
+     stx GRP0                ; 3  (41)  @41
+     stx GRP1                ; 3  (44)  @44
+     stx PF1                 ; 3  (47)
+     stx VDELP0              ; 3  (50)
+     stx VDELP1              ; 3  (53)
+     stx NUSIZ0              ; 3  (56)
+     stx NUSIZ1              ; 3  (59)
+     ifconst scorepaddinglines
+         if scorepaddinglines >= 1
+             sta WSYNC
+         endif
+         if scorepaddinglines >= 2
+             sta WSYNC
+         endif
+     endif
+     rts
+     endif
+     ifconst dpcscoreuse42
+DPCS42START = *
+DPCS42LOOP = DPCS42START + (dpcs42loop - dpcscore42)
+DPCS42END = DPCS42START + (dpcs42bpl - dpcscore42) + 2
+     if (DPCS42LOOP / 256) != (DPCS42END / 256)
+     ds (((DPCS42LOOP / 256) + 1) * 256) - DPCS42LOOP, 0
+     endif
+; 4+2 (score42.asm): the copies of both players two apart, narrowed to one apart in the middle of each line.
+dpcscore42
+     ldx #$e0
+     stx HMP0
+     ; (Fetcher 4 here: the line below has no cycle to spare before the RESP strobes.)
+     ldx #<(SCOREPLACE4)
+     stx DF4LOW
+     ldx #(>(SCOREPLACE4)) & $0F
+     stx DF4HI
+     sta WSYNC
+     ldx #0                  ; 2  (2)
+     stx GRP0                ; 3  (5)
+     stx GRP1                ; 3  (8)
+     ldx #<(SCOREPLACE3)     ; 2  (10)
+     stx DF3LOW              ; 4  (14)
+     ldx #(>(SCOREPLACE3)) & $0F ; 2 (16)
+     stx DF3HI               ; 4  (20)
+     php                     ; 3
+     plp                     ; 4
+     nop                     ; 2
+     nop                     ; 2  (31)
+     sta RESP0               ; 3  (34)  @34
+     sta RESP1               ; 3  (37)  @37
+     ldy #7                  ; 2  (39)
+     sty.w temp1             ; 4  (43)
+     sty VDELP0              ; 3  (46)  @46
+     ldx #$01                ; 2  (49)
+     stx NUSIZ0              ; 3  (52)  @51
+     stx NUSIZ1              ; 3  (55)  @54
+     stx VDELP1              ; 3  (58)  @57
+     ldx #$f0                ; 2  (60)
+     stx HMP1                ; 3  (63)  @62
+     lda #<DF1DATA           ; 2  (65)  1st digit
+     sleep 3                 ; 3  (68)
+     sta GRP0                ; 3  (71)  @70
+     sta HMOVE               ; 3  (74)  @73
+     jmp dpcs42begin         ; 3  (1)
+dpcs42loop
+     lda #<DF1DATA           ; 2  (66)  1st digit
+     sta GRP0                ; 3  (69)  @68
+     ldx #1                  ; 2  (71)
+     stx NUSIZ1              ; 3  (74)  @73
+     stx NUSIZ0              ; 3  (1)   @0
+dpcs42begin
+     sleep 3                 ; 3  (4)
+     lda #<DF0DATA           ; 2  (6)   2nd digit
+     sta GRP1                ; 3  (9)   @8
+     lda #<DF3DATA           ; 2  (11)  3rd digit
+     sleep 3                 ; 3  (14)
+     sta GRP0                ; 3  (17)  @16
+     ldy DF4DATA             ; 4  (21)  6th digit
+     lda #<DF2DATA           ; 2  (23)  4th digit
+     php                     ; 3
+     plp                     ; 4
+     nop                     ; 2
+     nop                     ; 2  (34)
+     sta GRP1                ; 3  (37)  @36
+     lda #<DF5DATA           ; 2  (39)  5th digit
+     sta GRP0                ; 3  (42)  @41
+     ldx #4                  ; 2  (44)
+     stx NUSIZ1              ; 3  (47)  @46
+     stx NUSIZ0              ; 3  (50)  @49
+     sty GRP1                ; 3  (53)  @52
+     stx GRP0                ; 3  (56)  @55
+     dec temp1               ; 5  (61)
+dpcs42bpl
+     bpl dpcs42loop          ; 3  (64)
+     ldx #0                  ; 2  (65)
+     sleep 8                 ; 8  (73)
+     stx PF1                 ; 3  (76/0)
+     stx GRP0                ; 3  (3)
+     stx GRP1                ; 3  (6)
+     stx VDELP0              ; 3  (9)
+     stx VDELP1              ; 3  (12)
+     stx NUSIZ0              ; 3  (15)
+     stx NUSIZ1              ; 3  (18)
+     jmp scorekernelpad
+     endif
+     ifconst dpcscoreuse51
+DPCS51START = *
+DPCS51LOOP = DPCS51START + (dpcs51loop - dpcscore51)
+DPCS51END = DPCS51START + (dpcs51bpl - dpcscore51) + 2
+     if (DPCS51LOOP / 256) != (DPCS51END / 256)
+     ds (((DPCS51LOOP / 256) + 1) * 256) - DPCS51LOOP, 0
+     endif
+; 5+1 (score51.asm): the second player one copy, the first three close copies.
+dpcscore51
+     ldx #$e0
+     stx HMP0
+     ; (Fetcher 4 here: the line below has no cycle to spare before the RESP strobes.)
+     ldx #<(SCOREPLACE4)
+     stx DF4LOW
+     ldx #(>(SCOREPLACE4)) & $0F
+     stx DF4HI
+     sta WSYNC
+     ldx #0                  ; 2  (2)
+     stx GRP0                ; 3  (5)
+     stx GRP1                ; 3  (8)
+     ldx #<(SCOREPLACE3)     ; 2  (10)
+     stx DF3LOW              ; 4  (14)
+     ldx #(>(SCOREPLACE3)) & $0F ; 2 (16)
+     stx DF3HI               ; 4  (20)
+     php                     ; 3
+     plp                     ; 4
+     nop                     ; 2
+     nop                     ; 2  (31)
+     sta RESP0               ; 3  (34)  @34
+     sta RESP1               ; 3  (37)  @37
+     ldy #7                  ; 2  (39)
+     sty.w temp1             ; 4  (43)
+     sty VDELP0              ; 3  (46)  @46
+     ldx #$03                ; 2  (49)
+     stx NUSIZ0              ; 3  (52)  @51
+     stx VDELP1              ; 3  (55)  @54
+     ldx #$f1                ; 2  (57)
+     stx HMP1                ; 3  (60)  @59
+     stx NUSIZ1              ; 3  (63)  @62
+     lda #<DF1DATA           ; 2  (65)  1st digit
+     sleep 3                 ; 3  (68)
+     sta GRP0                ; 3  (71)  @70
+     sta HMOVE               ; 3  (74)  @73
+     jmp dpcs51begin         ; 3  (1)
+dpcs51loop
+     lda #<DF1DATA           ; 2  (66)  1st digit
+     sta GRP0                ; 3  (69)  @68
+     ldx #1                  ; 2  (71)
+     stx NUSIZ1              ; 3  (74)  @73
+     sleep 3                 ; 3  (1)
+dpcs51begin
+     sleep 3                 ; 3  (4)
+     lda #<DF0DATA           ; 2  (6)   2nd digit
+     sta GRP1                ; 3  (9)   @8
+     lda #<DF3DATA           ; 2  (11)  3rd digit
+     sleep 3                 ; 3  (14)
+     sta GRP0                ; 3  (17)  @16
+     ldy DF4DATA             ; 4  (21)  6th digit
+     lda #<DF2DATA           ; 2  (23)  4th digit
+     php                     ; 3
+     plp                     ; 4
+     nop                     ; 2
+     nop                     ; 2  (34)
+     sta GRP1                ; 3  (37)  @36
+     lda #<DF5DATA           ; 2  (39)  5th digit
+     sta GRP0                ; 3  (42)  @41
+     sty GRP1                ; 3  (45)  @44
+     sta GRP0                ; 3  (48)  @47
+     ldx #4                  ; 2  (50)
+     stx NUSIZ1              ; 3  (53)  @52
+     dec temp1               ; 5  (58)
+     sleep 3                 ; 3  (61)
+dpcs51bpl
+     bpl dpcs51loop          ; 3  (64)
+     ldx #0                  ; 2  (65)
+     sleep 8                 ; 8  (73)
+     stx PF1                 ; 3  (76/0)
+     stx GRP0                ; 3  (3)
+     stx GRP1                ; 3  (6)
+     stx VDELP0              ; 3  (9)
+     stx VDELP1              ; 3  (12)
+     stx NUSIZ0              ; 3  (15)
+     stx NUSIZ1              ; 3  (18)
+     jmp scorekernelpad
+     endif
+     endif ; dpcscorelayout
+
      endif ; noscore

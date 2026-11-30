@@ -1,7 +1,8 @@
 // The score layouts with two scores (the Score tab's "Score layout"), batari's score minikernels from his 2008 AtariAge post "A few new score
 // kernels" (https://forums.atariage.com/topic/124520-a-few-new-score-kernels/): the score stays one six digit value, with its digits drawn as two
-// scores, 3+3 (score33.asm), 4+2 (score42.asm) or 5+1 (score51.asm). Standard kernel only (the DPC+ and PXE kernels draw the score another way).
-// The standard kernel calls a routine named minikernel when the constant noscore is set; the files define it (see public/bb19/score-minikernel).
+// scores, 3+3 (score33.asm), 4+2 (score42.asm) or 5+1 (score51.asm). The standard kernel calls a routine named minikernel when the constant noscore is
+// set; the files define it (see public/bb19/score-minikernel). The DPC+ kernel draws the same layouts with its fetchers (dpcscorelayout in
+// DPCplus_kernel.asm, the constants from dpcPlusScoreLayoutCode). Not on PXE (its ROM draws the score).
 import {isPxe} from '../../utils/pxe';
 
 export const SCORE_LAYOUTS = {
@@ -46,8 +47,24 @@ export const scoreLayoutKeysOf = (config, used = []) => {
   return [first, ...others];
 };
 
-// Where a layout's layouts can be used at all: the standard kernel with the score showing.
-export const scoreLayoutUsable = (config) => !(config.kernel === 'dpcplus' || isPxe(config) || (config.showScore ?? true) === false);
+// Where the two score layouts can be used at all: the standard and DPC+ kernels with the score showing.
+export const scoreLayoutUsable = (config) => !(isPxe(config) || (config.showScore ?? true) === false);
+
+// The constants that make the DPC+ kernel draw the layouts in keys (scoreLayoutKeysOf): the routine of each layout (dpcscoreuse33 ...), the first one, shown
+// from the start (dpcscorefirst33 ..., none when it is the one score), the one score code left out when no layout is the one score (dpcscorenonormal),
+// and with several layouts the flag byte and the bit of each layout after the first (dpcscoreflags, dpcscoremask33 ...; the one score: dpcscoremasknormal).
+// flagsName: the flag byte; bits: the real bit number of each layout after the first.
+export const dpcPlusScoreLayoutCode = (keys, flagsName, bits) => {
+  if (!keys.length) return '';
+  const id = (key) => (key === 'normal' ? 'normal' : key.replace('+', ''));
+  return [
+    'const dpcscorelayout = 1',
+    ...keys.filter((key) => key !== 'normal').map((key) => `const dpcscoreuse${id(key)} = 1`),
+    ...(keys[0] === 'normal' ? [] : [`const dpcscorefirst${id(keys[0])} = 1`]),
+    ...(keys.includes('normal') ? [] : ['const dpcscorenonormal = 1']),
+    ...(keys.length > 1 ? [`dim dpcscoreflags = ${flagsName}`, ...keys.slice(1).map((key, i) => `const dpcscoremask${id(key)} = ${1 << bits[i]}`)] : []),
+  ].join('\n ');
+};
 
 // The name of a layout's asm file in the ROM (the one score layout has no file of batari's: it is made from the kernel, see below).
 export const scoreLayoutFileOf = (layout) => (layout === 'normal' ? 'scorenormal.asm' : SCORE_LAYOUTS[layout].file);

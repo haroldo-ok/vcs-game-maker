@@ -108,7 +108,7 @@ import spriteLock, {reserveLockDevVars, generateLockChecks} from './bbasic/sprit
 import {reservePfBoxDevVars, pfBoxSharingOf, generatePfHitChecks, boxModeLines} from './bbasic/pf-box-sub';
 import {reserveBoxDevVars, generateBoxChecks, pairKey, isPlayerName, boxHitFamilies} from './bbasic/sprite-box-width';
 import {planFlagPool, flagPoolVar, flagPoolBit, flagPoolPhaseMasks, flagPoolPhaseConflict, setFlagPhaseSource} from './bbasic/flag-pool';
-import {SCORE_LAYOUTS, SCORE_LAYOUT_FLAGS_FAMILY} from './bbasic/score-layout';
+import {SCORE_LAYOUTS, SCORE_LAYOUT_FLAGS_FAMILY, dpcPlusScoreLayoutCode} from './bbasic/score-layout';
 import {rainbowRangeIsConstant, rainbowRangeOf, rainbowTableItems, sameRainbowRange, RAINBOW_PLAYFIELD_ROWS} from './bbasic/rainbow-range';
 import {placeKernelTables} from '../utils/bank-tables';
 import {collisionWhenFamilies, reserveCollisionWhenDevVars} from './bbasic/collision-when';
@@ -7469,7 +7469,10 @@ Blockly.BBasic.generateConfiguration = function() {
   // (The bars keep one color unless the Score tab's "Score bars use the line colors" is ticked, and a Score bars set color block gives them one in any case.)
   const scoreBarFlatCode = (this.scoreBarColorFlat || !config.dpcPlusScoreBarColors) && config.kernel === 'dpcplus' ? 'const scorebarflat = 1' : '';
   // A two score layout (see generators/bbasic/score-layout.js): its minikernel draws the score, so the kernel's digits are left out (the text minikernel wins).
-  const scoreLayoutCode = !this.isTextMinikernelActive() && this.scoreLayoutKeys().length ? 'const noscore = 1' : '';
+  // (On DPC+ the kernel draws the layouts itself, from the constants of dpcPlusScoreLayoutCode.)
+  const scoreLayoutCode = this.isTextMinikernelActive() ? '' : this.stdScoreLayoutKeys().length ? 'const noscore = 1' :
+    dpcPlusScoreLayoutCode(this.scoreLayoutKeys(), this.nameDB_.getName(flagPoolVar(SCORE_LAYOUT_FLAGS_FAMILY), Blockly.Names.DEVELOPER_VARIABLE_TYPE),
+        this.scoreLayoutKeys().slice(1).map((_, i) => flagPoolBit(SCORE_LAYOUT_FLAGS_FAMILY, i)));
   const scoreConfigurationCode = scoreBarFlatCode + (scoreBarFlatCode && !(showScore ?? true) ? '\n ' : '') + ((showScore ?? true) ? '' : dpcPlusHiddenTextScore ? 'const dpchidescore = 1' :
     `const ${this.isTextMinikernelActive() ? 'noscoretxt' : 'noscore'} = 1`) +
     (scoreLayoutCode ? (scoreBarFlatCode ? '\n ' : '') + scoreLayoutCode : '');
@@ -7493,7 +7496,8 @@ Blockly.BBasic.generateConfiguration = function() {
   // the actual configured value visible in the generated source.
   const scorePaddingConfigurationCode = `const scorepaddinglines = ${config.scorePaddingLines || 0}` +
     // The Score tab's 5 digits option: the standard and DPC+ kernels leave the leftmost digit of the score blank.
-    (scoreDigitsOf(config) === 5 ? '\n const score5digits = 1' : '');
+    // (Not with a two score layout, which has all six places: see dpcscorelayout in DPCplus_kernel.asm.)
+    (scoreDigitsOf(config) === 5 && !this.scoreLayoutKeys().length ? '\n const score5digits = 1' : '');
   // The bundled compiler ignores this and gets its digits swapped in directly
   // instead, but it keeps the generated source correct for real batari Basic.
   // Custom digits live in the compiler's include, so there is no directive that
@@ -10542,7 +10546,7 @@ Blockly.BBasic.workspaceToCodeOnce = function(workspace) {
   const unused = code.includes(SYSTEM_DEFAULT_MARKER) ? findUnusedSystemVars(code) : new Set();
   // The Text Minikernel's score row (and a two score layout's, see scoreLayoutBkColorLines in score.js) follows the background color through the very byte
   // this variable lives in.
-  if ((this.isTextMinikernelActive() || this.scoreLayoutKeys().length) && this.scoreBkColorIsBackground((useConfigurationStorage().value || {}).scoreBkColor)) {
+  if ((this.isTextMinikernelActive() || this.stdScoreLayoutKeys().length) && this.scoreBkColorIsBackground((useConfigurationStorage().value || {}).scoreBkColor)) {
     unused.delete('backgroundrealcolor');
   }
   if (unused.size || (hints && hints.names.size)) {
