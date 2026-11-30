@@ -207,8 +207,8 @@ export const listTextStrings = () => {
 };
 
 // The messages the code being built can show (ids as strings), or null for every message: set by the generator's init (see
-// usedTextStringIds in generators/bbasic.js). Null when a block picks a message by a number (the number is a message's place in the
-// list, and any message can be the one).
+// generators/bbasic.js). A block that picks a message by a number (its place in the list of every message, from 1) adds the messages of
+// the places it can pick; null when one can pick any.
 let builtTextStringIds = null;
 export const setBuiltTextStringIds = (ids) => {
   builtTextStringIds = ids ? new Set([...ids].map(String)) : null;
@@ -220,3 +220,17 @@ export const listTextStringsForBuild = () => {
   const entries = listTextStrings();
   return builtTextStringIds ? entries.filter((entry) => builtTextStringIds.has(String(entry.id))) : entries;
 };
+// Whether the build leaves messages out (then a message's place in the list of every message is not its position among the built ones).
+export const isTextListFiltered = () => !!builtTextStringIds;
+// The number of places a block that picks a message by a number can name: 0 (the blank row) and one for each message.
+export const textPlaceCount = () => listTextStrings().length + 1;
+// The position among the built messages (from 1; 0 the blank row) of the message at a place of the list of every message (0 when it is not built).
+export const builtPositionOfPlace = (place) => {
+  const entry = place > 0 ? listTextStrings()[place - 1] : null;
+  if (!entry) return 0;
+  const index = listTextStringsForBuild().findIndex((candidate) => String(candidate.id) === String(entry.id));
+  return index === -1 ? 0 : index + 1;
+};
+// A list in the order of the built messages (its first item the blank row's) as one for every place, the blank row's item for a place whose
+// message is not built: what a table read by a number holds.
+export const byTextPlace = (list) => Array.from({length: textPlaceCount()}, (_, place) => list[builtPositionOfPlace(place)] ?? list[0]);

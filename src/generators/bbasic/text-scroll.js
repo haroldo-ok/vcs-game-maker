@@ -7,9 +7,10 @@
 // concern with its  dev vars, its  data tables, and its  per-frame
 // runtime check, that the "Show text" block generators just call into.
 
-import {TEXT_MESSAGE_LENGTH, CHAR_TO_GLYPH, listTextStringsForBuild, resolveTextMaxDisplayWidth} from '../../blocks/text-strings';
+import {TEXT_MESSAGE_LENGTH, CHAR_TO_GLYPH, listTextStringsForBuild, resolveTextMaxDisplayWidth, byTextPlace} from '../../blocks/text-strings';
 import {bankSuffixedTableName} from '../../blocks/data';
-import {getStaticMessageLayout, staticMessageRegionEnd} from './text-minikernel-layout';
+import {getStaticMessageLayout, staticMessageRegionEnd, placeTextSpan, isTextPaged, textOffsetLow, textOffsetPage, dataValueLines,
+  textPageLines, textPageSameLines} from './text-minikernel-layout';
 
 // One shared copy of this runtime state project-wide, reconfigured by
 // whichever "Show text" block most recently triggered a message - the Text
@@ -190,7 +191,7 @@ const isScrollable = (text) => String(text || '').length > resolveTextMaxDisplay
 // kernel's  fixed TEXT_MESSAGE_LENGTH-byte read is always safely
 // in-bounds even at scroll offset 0, via trailing blank glyphs (see
 // encodeScrollableMessage).
-const scrollableReservedLength = (text) =>
+export const scrollableReservedLength = (text) =>
   Math.max(TEXT_MESSAGE_LENGTH, String(text || '').toUpperCase().length);
 
 // The highest valid scroll offset for a message - at this offset the
@@ -243,6 +244,7 @@ export const getNamedScrollLayout = () => {
       return;
     }
     const glyphs = encodeScrollableMessage(text);
+    appendOffset = placeTextSpan(appendOffset, glyphs.length);
     layout.push({offset: appendOffset, maxOffset: scrollMaxOffset(text), glyphs, text, justify});
     appendOffset += glyphs.length;
   });
@@ -262,27 +264,22 @@ export const getNamedScrollLayout = () => {
 // row to fall back to), just built via encodeScrollableMessage the same as
 // any other entry (harmless: it comes out identical to a left-justified
 // static row when the text already fits).
-const namedScrollRegionEnd = () => {
+// (The end of the last row that has `glyphs` there, or of the static region when none has: where the free-typed messages start, see
+// allocateFreeText.)
+export const namedScrollRegionEnd = () => {
   const layout = getNamedScrollLayout();
-  // staticMessageRegionEnd() (not layout.length*TEXT_MESSAGE_LENGTH - the
-  // static region isn't a uniform stride any more once an entry wraps, see
-  // getStaticMessageLayout's  comment) plus only the append-region space
-  // entries with a real `glyphs` row actually used - computed this way
-  // (rather than reading the last layout entry's  offset) so it stays
-  // correct regardless of whether the LAST Text tab entry happens to be one
-  // of the ones that needed an append row at all.
-  const appendTotal = layout.reduce((sum, entry) => sum + (entry.glyphs ? entry.glyphs.length : 0), 0);
-  return staticMessageRegionEnd() + appendTotal;
+  return layout.reduce((end, entry) => (entry.glyphs ? Math.max(end, entry.offset + entry.glyphs.length) : end), staticMessageRegionEnd());
 };
 
+// The free-typed messages, plain and scrolling, get their room from one cursor after the named ones, in the order they are first met
+// (allocateFreeText, see text-minikernel.js): each where the table has it.
 export const registerFreeTypedScrollMessage = (Blockly, text) => {
   Blockly.BBasic.freeTypedScrollMessages = Blockly.BBasic.freeTypedScrollMessages || [];
   const messages = Blockly.BBasic.freeTypedScrollMessages;
   let entry = messages.find((m) => m.text === text);
   if (!entry) {
-    const prevTotal = messages.reduce((sum, m) => sum + m.glyphs.length, 0);
     const glyphs = encodeScrollableMessage(text);
-    entry = {text, offset: namedScrollRegionEnd() + prevTotal, maxOffset: scrollMaxOffset(text), glyphs};
+    entry = {text, offset: Blockly.BBasic.allocateFreeText(glyphs.length), maxOffset: scrollMaxOffset(text), glyphs};
     messages.push(entry);
   }
   return entry;
@@ -325,8 +322,11 @@ export const registerFreeTypedScrollMessage = (Blockly, text) => {
 // text-minikernel.js's  emitScrollSetup), and DASM requires every label
 // in the whole program to be unique, so reusing one fixed skip-label name
 // across more than one call site would collide.
+// pageExpr: with the text in pages (see isTextPaged in text-minikernel-layout.js) the page of the message (a number or a table read), set with
+// TextIndex (which is then the offset in that page) and compared with it (the high byte of the kernel's pointer, see textPageLines); null otherwise.
 export const buildTextScrollSetupLines = (
-    resolveVar, offsetExpr, maxOffsetExpr, speedCode, pauseCode, uniqueId, scrollActive, startAtEnd) => {
+    resolveVar, offsetExpr, maxOffsetExpr, speedCode, pauseCode, uniqueId, scrollActive, startAtEnd, pageExpr = null) => {
+  const pageLines = pageExpr === null ? [] : textPageLines(pageExpr);
   // resolveVar (Blockly.BBasic.nameDB_.getName under the hood - see
   // emitScrollSetup's  comment in text-minikernel.js) is what actually
   // ASSIGNS a real letter/RAM slot to a dev var name the FIRST time it's
@@ -372,8 +372,9 @@ export const buildTextScrollSetupLines = (
     // reserves them - writing to them here would reference unreserved
     // (undim'd) variables. TextIndex alone (a real bB system variable,
     // always available) is the only thing that still needs setting.
-    if (!scrollActive) return [`TextIndex = ${offsetExpr}`];
+    if (!scrollActive) return [...pageLines, `TextIndex = ${offsetExpr}`];
     return [
+      ...pageLines,
       `TextIndex = ${offsetExpr}`,
       `${base()} = ${offsetExpr}`,
       `${farEnd()} = ${offsetExpr}`,
@@ -393,8 +394,11 @@ export const buildTextScrollSetupLines = (
     // of, the ordinary base guard, so the common per-frame "same message,
     // never cleared" case still skips straight past the reset as before.
     `if (${state()} & ${TEXT_SCROLL_STATE_MASK}) = 2 then goto ${resetLabel}`,
-    `if ${base()} = ${offsetExpr} then goto ${skipLabel}`,
+    // (In pages a message is the same when its page is too.)
+    ...(pageExpr === null ? [`if ${base()} = ${offsetExpr} then goto ${skipLabel}`] :
+      [`if ${base()} <> ${offsetExpr} then goto ${resetLabel}`, ...textPageSameLines(pageExpr), `if temp1 = 0 then goto ${skipLabel}`]),
     `@${resetLabel}`,
+    ...pageLines,
     // startAtEnd puts TextIndex at the message's  far end (base +
     // maxOffset, computed directly here rather than via farEnd() below -
     // farEnd isn't written until after skipLabel, and offsetExpr IS what
@@ -619,14 +623,16 @@ export const generateTextOffsetTables = (Blockly, bank) => {
   if (!Blockly.BBasic.isTextMinikernelActive()) return '';
   const usage = Blockly.BBasic.dataTableBankUsage[TEXT_OFFSET_TABLE_ID];
   if (!(usage ? usage.has(bank) : bank === Blockly.BBasic.primaryBank())) return '';
-  const layout = getNamedScrollLayout();
-  const offsets = layout.map((entry) => `${entry.offset}`).join(', ');
-  const maxOffsets = layout.map((entry) => `${entry.maxOffset}`).join(', ');
+  // (A row for each place of the list of every message when a block reads them by a number (see byTextPlace); the copy nothing reads as before.)
+  const layout = usage ? byTextPlace(getNamedScrollLayout()) : getNamedScrollLayout();
+  const offsets = dataValueLines(layout.map((entry) => `${textOffsetLow(entry.offset)}`));
+  const pages = isTextPaged() ? `\n\n data ${bankSuffixedTableName('text_offsets_pages', bank)}\n  ${dataValueLines(layout.map((entry) => textOffsetPage(entry.offset)))}\nend` : '';
+  const maxOffsets = dataValueLines(layout.map((entry) => `${entry.maxOffset}`));
   // Bank-suffixed (see bankSuffixedTableName's  comment in blocks/data.js)
   // - a project reading these from more than one bank needs a distinctly
   // named copy per bank, not a second copy sharing the same name (a real
   // reported duplicate-label assembly failure).
   const offsetsName = bankSuffixedTableName('text_offsets', bank);
   const scrollMaxName = bankSuffixedTableName('text_scroll_max', bank);
-  return ` data ${offsetsName}\n  ${offsets}\nend\n\n data ${scrollMaxName}\n  ${maxOffsets}\nend`;
+  return ` data ${offsetsName}\n  ${offsets}\nend\n\n data ${scrollMaxName}\n  ${maxOffsets}\nend${pages}`;
 };

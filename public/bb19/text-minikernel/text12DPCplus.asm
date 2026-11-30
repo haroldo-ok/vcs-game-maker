@@ -143,9 +143,10 @@ textkernel
 	stx GRP0
 	stx PF1
 
-	ldy #0                  ; 2
-    
+    ; vcs-game-maker: the fill of row 1 must end on the line before the row (see showtextrowfastx), so nothing here that row 1 does not need:
+    ; Y is only read by the extendedtxt pointer math.
     ifconst extendedtxt
+	ldy #0                  ; 2
     sty TextDataPtr+1              ; 3
     sty temp7               ; 3
     lax TextIndex           ; 3
@@ -168,27 +169,27 @@ textkernel
     adc temp7               ; 3 - Use existing carry from last operation
     endif
     
-    ; vcs-game-maker: row 1 is always read straight from the message table (showtextrowfast), which starts the text sooner, so the pointer
+    ; vcs-game-maker: row 1 is always read straight from the message table (showtextrowfastx), which starts the text sooner, so the pointer
     ; is only set up for a second row.
         ifconst textkernel2ndrow
+    ; vcs-game-maker: with the text in pages (textpaged) the high byte is the page of the message shown, set where the message is chosen
+    ; (the generator's emitScrollSetup and the startup), not here.
+    ifnconst textpaged
     ifconst extendedtxt
         adc #>text_strings  ; carry already clear
     else
         lda #>text_strings
     endif
     sta TextDataPtr+1
-    lda #<text_strings
-    sta TextDataPtr
+    endif
+    ; vcs-game-maker: the low byte is not set here: row 2 sets it again before it reads through it (see gotrow2base), row 1 does not.
         endif
 
-	lda TextColor
-	sta COLUP0
-	sta COLUP1 
-	lda #textbkcolor
-	sta COLUBK
-	
-    lda TextIndex
-    jsr showtextrowfast
+    ; vcs-game-maker: the sprites' colors are not set here (the row's first line sets them to the background's before it shows anything)
+    ; and X is loaded with the offset directly; the background color is set in showtextrowfastx. With a second row the fill used to end 6 cycles into the row's first line, so the text was
+    ; a line lower than without one; it now ends on the line before, with room for the page of the text (textpaged, see showtextrowfastx).
+    ldx TextIndex
+    jsr showtextrowfastx
 
     ; "textkernel2ndrow" is the app's switch for the wrapped second line (not the bB "extendedtxt" const).
     ; Row 2 is drawn every frame whenever this is compiled in, so the frame always has the same number of
@@ -217,9 +218,18 @@ gotrow2base
     jmp textrowsdone
 
 ; vcs-game-maker: the same fill as showtextrow, read from the message table directly (absolute indexed by X, 4 cycles a byte
-; instead of the 10 of the pointer and Y, and no pointer to set up), then on to the drawing. A is the row's base offset.
-showtextrowfast
-    tax
+; instead of the 10 of the pointer and Y, and no pointer to set up), then on to the drawing. X is the row's base offset.
+showtextrowfastx
+    ; vcs-game-maker: the text's background color, here and not before the jsr so that it is set after the line above has been drawn (the
+    ; line under the picture keeps the picture's color to its end).
+	lda #textbkcolor
+	sta COLUBK
+    ; vcs-game-maker: with the text in pages (textpaged: more than the 256 bytes of messages one byte reaches) the row is read by the fill at
+    ; the end of the message's page (TEXTFILLPAGE below): TextDataPtr is the page's address (its high byte set where the message is chosen) with
+    ; textfillat as its low byte at this point, so the jump takes 5 cycles for every page.
+    ifconst textpaged
+    jmp (TextDataPtr)
+    else
     lda text_strings+11,x
     sta textoffset11
     lda text_strings+10,x
@@ -245,6 +255,43 @@ showtextrowfast
     lda text_strings+0,x
     sta textoffset0
     jmp showtextrowdraw
+    endif
+    ifconst textpaged
+    ; vcs-game-maker: with the text in pages (textpaged) each page of text_strings ends with the fill of row 1 from that page, this macro, at
+    ; textfillat (the generator writes the table, see generateTextMinikernel in generators/bbasic/text-minikernel.js); the fill is 63 bytes
+    ; and ends the page.
+    MAC TEXTFILLPAGE
+    lda text_strings+256*[{1}]+11,x
+    sta textoffset11
+    lda text_strings+256*[{1}]+10,x
+    sta textoffset10
+    lda text_strings+256*[{1}]+9,x
+    sta textoffset9
+    lda text_strings+256*[{1}]+8,x
+    sta textoffset8
+    lda text_strings+256*[{1}]+7,x
+    sta textoffset7
+    lda text_strings+256*[{1}]+6,x
+    sta textoffset6
+    lda text_strings+256*[{1}]+5,x
+    sta textoffset5
+    lda text_strings+256*[{1}]+4,x
+    sta textoffset4
+    lda text_strings+256*[{1}]+3,x
+    sta textoffset3
+    lda text_strings+256*[{1}]+2,x
+    sta textoffset2
+    lda text_strings+256*[{1}]+1,x
+    sta textoffset1
+    lda text_strings+256*[{1}]+0,x
+    sta textoffset0
+    jmp showtextrowdraw
+    if <. != 0
+    echo "The fill of row 1 of text page", {1}, "does not end its page"
+    err
+    endif
+    ENDM
+    endif
 
 ; Reads 12 message bytes from (TextDataPtr) starting at the offset in A, then draws that row.
 showtextrow
@@ -610,6 +657,12 @@ endl2
     rts
 
 textrowsdone
+    ; vcs-game-maker: with the text in pages (textpaged) the low byte of the pointer is the place of row 1's fill (see showtextrowfastx) for
+    ; the next frame; the drawing and row 2 change it.
+    ifconst textpaged
+    lda #textfillat
+    sta TextDataPtr
+    endif
     lda #0
     sta GRP0
     sta GRP1

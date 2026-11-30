@@ -981,12 +981,14 @@ const titleTextKernelBank = () => {
 // reads it, the kernel is called the way the call under the page does it (see buildTitleTextCall), and the page's color is put back
 // on the line after the text.
 const buildTextCardLines = (Blockly, textId, number) => {
-  const {offset, wrap} = Blockly.BBasic.titleTextCardInfo(textId);
+  const {offset, wrap, page} = Blockly.BBasic.titleTextCardInfo(textId);
   const kernelBank = titleTextKernelBank();
   const ret = `title_textcard_${number}_ret`;
   return [
     ` lda #${offset}`,
     ' sta TextIndex',
+    // (With the text in pages, the page of the entry: the high byte of the kernel's pointer to the table, see textPageLines.)
+    ...(page === null || page === undefined ? [] : [` lda #>[text_strings+${page}*256]`, ' sta TextDataPtr+1']),
     ...(Blockly.BBasic.isTextRow2Used() ? [` lda #${wrap ? 1 : 0}`, ' sta TextRow2Active'] : []),
     ...(kernelBank ? [
       ` lda #>(${ret}-1)`, ' pha', ` lda #<(${ret}-1)`, ' pha',

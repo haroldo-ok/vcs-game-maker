@@ -5,6 +5,13 @@ TextDataPtr = SpriteGfxIndex
 TextDataPtr = pfscore1
   endif
  endif
+ ; vcs-game-maker: the byte the score fade (scorefade) counts in: with the text in pages (textpaged) the high byte of TextDataPtr holds the
+ ; page of the message shown from frame to frame, so the low byte, which is set again before the text every frame then (see starttextkernel).
+ ifconst textpaged
+TextFadeByte = TextDataPtr
+ else
+TextFadeByte = TextDataPtr+1
+ endif
 TextColor = statusbarlength
 noscore = 1
  ifconst fontstyle
@@ -95,7 +102,7 @@ minikernel
     sta COLUP0              ; 3     (6)
     sta COLUP1              ; 3     (9)
     ifconst scorefade
-        STA TextDataPtr+1          ; 3     (12)
+        STA TextFadeByte          ; 3     (12)
         sleep 3             ; 3     (15)
     else
         ifconst pfscore
@@ -171,7 +178,7 @@ textscoreloop
          else
              ifconst scorefade
                  sleep 2            ; 2     (71)
-                 dec TextDataPtr+1         ; 5     (76/0)
+                 dec TextFadeByte         ; 5     (76/0)
              else
                  sleep 7            ; 7     (76/0)
              endif
@@ -186,7 +193,7 @@ begintextscore
          txs                        ; 2     (23*)
          lax (scorepointers+$4),y   ; 5     (28)
          ifconst scorefade
-             lda TextDataPtr+1             ; 3     (31)
+             lda TextFadeByte             ; 3     (31)
          else
              sleep 3                ; 3     (31)
          endif
@@ -359,25 +366,45 @@ score_loop_height = * - textscoreloop
     ; vcs-game-maker: with the score hidden only the second row of text reads through the pointer; row 1 reads the
     ; messages directly (see showtextrowfast in text12b.asm).
     ifnconst textfastrow1
+    ; vcs-game-maker: with the text in pages (textpaged) the high byte is the page of the message shown, set where the message is chosen
+    ; (the generator's emitScrollSetup and the startup), not here.
+    ifnconst textpaged
     ifconst extendedtxt
         adc #>text_strings  ; carry already clear
     else
         lda #>text_strings
     endif
     sta TextDataPtr+1
+    endif
+    ; vcs-game-maker: with the text in pages (textpaged) the low byte is set below (textfillat, for the jump to the fill of row 1).
+    ifnconst textpaged
     lda #<text_strings
     sta TextDataPtr
+    endif
     else
         ifconst textkernel2ndrow
+    ; vcs-game-maker: with the text in pages (textpaged) the high byte is the page of the message shown, set where the message is chosen
+    ; (the generator's emitScrollSetup and the startup), not here.
+    ifnconst textpaged
     ifconst extendedtxt
         adc #>text_strings  ; carry already clear
     else
         lda #>text_strings
     endif
     sta TextDataPtr+1
+    endif
+    ; vcs-game-maker: with the text in pages (textpaged) the low byte is set below (textfillat, for the jump to the fill of row 1).
+    ifnconst textpaged
     lda #<text_strings
     sta TextDataPtr
+    endif
         endif
+    endif
+    ; vcs-game-maker: with the text in pages (textpaged) the low byte of the pointer is the place of the fill of row 1 in each page (see
+    ; showtextrowfastx in text12b.asm); the second row and the score fade change it, so it is set every frame.
+    ifconst textpaged
+    lda #textfillat
+    sta TextDataPtr
     endif
 
 starttextkernel
@@ -456,9 +483,16 @@ titletextkernel
     sta HMOVE               ; 3     (73)
     lda #textbkcolor
     sta COLUBK
+    ; vcs-game-maker: in pages (textpaged) the title text card has set the page byte (see buildTextCardLines in titlescreen.js).
+    ifnconst textpaged
     lda #>text_strings
     sta TextDataPtr+1
+    endif
+    ifconst textpaged
+    lda #textfillat
+    else
     lda #<text_strings
+    endif
     sta TextDataPtr
     jmp starttextkernel
     endif

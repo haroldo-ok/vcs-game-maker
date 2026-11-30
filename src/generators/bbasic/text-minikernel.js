@@ -10,15 +10,16 @@ import {resolveBlinkMask} from '../../utils/text-font';
 import {flagPoolVar, flagPoolBit} from './flag-pool';
 import {SCORE_LAYOUT_FLAGS_FAMILY, scoreLayoutDispatcherAsm, scoreLayoutFileOf} from './score-layout';
 import {TEXT_MESSAGE_LENGTH, CHAR_TO_GLYPH, listTextStringsForBuild,
-  resolveTextMaxDisplayWidth} from '../../blocks/text-strings';
+  resolveTextMaxDisplayWidth, isTextListFiltered, builtPositionOfPlace, byTextPlace} from '../../blocks/text-strings';
 import {functionCallDiscardVarName} from '../../blocks/function';
 import {bankSuffixedTableName} from '../../blocks/data';
-import {getNamedScrollLayout, registerFreeTypedScrollMessage, buildTextScrollSetupLines,
+import {getNamedScrollLayout, registerFreeTypedScrollMessage, buildTextScrollSetupLines, namedScrollRegionEnd, scrollableReservedLength,
   trackTextByIdScrollUsage, textScrollFarEndVarName,
   textScrollBaseVarName, textScrollStateVarName,
   textScrollPauseOperand, textScrollTimerVarName, isTextScrollTimerPacked, packedTimerValue,
   TEXT_SCROLL_DIR_MASK} from './text-scroll';
-import {getStaticMessageLayout, staticMessageRegionEnd, splitMessageLines} from './text-minikernel-layout';
+import {getStaticMessageLayout, splitMessageLines, placeTextSpan, isTextPaged, textOffsetLow, textOffsetPage, staticMessageRegionEnd, dataValueLines,
+  TEXT_MAX_PAGES, TEXT_FILL_AT} from './text-minikernel-layout';
 
 // Canonical dev var names for "Scroll text lines up/down" (see their
 // generators below) - a message with more than 2 lines (see
@@ -217,17 +218,20 @@ export const trackTextStaticOffsetUsage = (Blockly, bank) => {
 // generateTextOffsetTables when isTextMultiRowUsed() is false (the common
 // case), so a project with only single-row messages pays nothing for this
 // at all.
+// (A row for each place of the list of every message, see byTextPlace: the number a block reads them by. Also read, with messages left out of the
+// build, when every message is one row: the place times the row length is not where a message is then.)
 export const generateTextStaticOffsetTables = (Blockly, bank) => {
-  if (!Blockly.BBasic.isTextMultiRowUsed()) return '';
   const usage = Blockly.BBasic.dataTableBankUsage[TEXT_STATIC_OFFSET_TABLE_ID];
+  if (!Blockly.BBasic.isTextMultiRowUsed() && !((isTextListFiltered() || isTextPaged()) && usage)) return '';
   if (!(usage ? usage.has(bank) : bank === Blockly.BBasic.primaryBank())) return '';
-  const layout = getStaticMessageLayout();
-  const offsets = layout.map((entry) => `${entry.offset}`).join(', ');
-  const hasRow2Bytes = layout.map((entry) => (entry.wrapToLine2 && entry.lineCount >= 2 ? 1 : 0)).join(', ');
+  const layout = usage ? byTextPlace(getStaticMessageLayout()) : getStaticMessageLayout();
+  const offsets = dataValueLines(layout.map((entry) => `${textOffsetLow(entry.offset)}`));
+  const hasRow2Bytes = dataValueLines(layout.map((entry) => (entry.wrapToLine2 && entry.lineCount >= 2 ? 1 : 0)));
   // Same "-2 with auto row 2, -1 without" distinction as
   // text_minikernel_show_named's  maxOffset - see its comment.
-  const linesMax = layout.map((entry) =>
-    `${entry.offset + Math.max(0, entry.lineCount - (entry.wrapToLine2 ? 2 : 1)) * TEXT_MESSAGE_LENGTH}`).join(', ');
+  const linesMax = dataValueLines(layout.map((entry) =>
+    `${textOffsetLow(entry.offset) + Math.max(0, entry.lineCount - (entry.wrapToLine2 ? 2 : 1)) * TEXT_MESSAGE_LENGTH}`));
+  const pages = isTextPaged() ? `\n\n data ${bankSuffixedTableName('text_static_pages', bank)}\n  ${dataValueLines(layout.map((entry) => textOffsetPage(entry.offset)))}\nend` : '';
   // Bank-suffixed (see bankSuffixedTableName's  comment in blocks/data.js)
   // - a project reading these from more than one bank (e.g. a "Show text ID"
   // scroll block used both from ordinary code and from inside a relocated
@@ -237,7 +241,7 @@ export const generateTextStaticOffsetTables = (Blockly, bank) => {
   const hasRow2Name = bankSuffixedTableName('text_has_row2', bank);
   const linesMaxName = bankSuffixedTableName('text_lines_max', bank);
   return ` data ${staticOffsetsName}\n  ${offsets}\nend\n\n data ${hasRow2Name}\n  ${hasRow2Bytes}\nend\n\n` +
-    ` data ${linesMaxName}\n  ${linesMax}\nend`;
+    ` data ${linesMaxName}\n  ${linesMax}\nend${pages}`;
 };
 
 const TEXT_ROW2_OFFSET_TABLE_ID = '__text_row2_offsets';
@@ -269,9 +273,10 @@ const ensureTextRow2Pairs = (Blockly) => {
   Blockly.BBasic.freeTypedMessages = Blockly.BBasic.freeTypedMessages || [];
   const messages = Blockly.BBasic.freeTypedMessages;
   const offsets = entries.map(({text}) => {
-    const offset = staticMessageRegionEnd() + messages.length * TEXT_MESSAGE_LENGTH;
+    const offset = Blockly.BBasic.allocateFreeText(2 * TEXT_MESSAGE_LENGTH);
     const firstLine = text ? (splitMessageLines(text, maxWidth)[0] || '') : '';
     messages.push('', firstLine);
+    Blockly.BBasic.freeTypedOffsets.push(offset, offset + TEXT_MESSAGE_LENGTH);
     return offset;
   });
   Blockly.BBasic.textRow2PairOffsets = offsets;
@@ -287,14 +292,52 @@ export const generateTextRow2OffsetsTable = (Blockly, bank) => {
   if (!Blockly.BBasic.textShowByIdRow2Used) return '';
   const usage = Blockly.BBasic.dataTableBankUsage[TEXT_ROW2_OFFSET_TABLE_ID];
   if (!(usage ? usage.has(bank) : bank === Blockly.BBasic.primaryBank())) return '';
-  const offsets = ensureTextRow2Pairs(Blockly);
+  const offsets = byTextPlace(ensureTextRow2Pairs(Blockly));
   const tableName = bankSuffixedTableName('text_row2_offsets', bank);
-  return ` data ${tableName}\n  ${offsets.join(', ')}\nend`;
+  const pages = isTextPaged() ? `\n\n data ${bankSuffixedTableName('text_row2_pages', bank)}\n  ${dataValueLines(offsets.map(textOffsetPage))}\nend` : '';
+  return ` data ${tableName}\n  ${dataValueLines(offsets.map(textOffsetLow))}\nend${pages}`;
 };
 
 export default (Blockly) => {
   const markTextMinikernelUsed = () => {
     Blockly.BBasic.textMinikernelUsed = true;
+  };
+  // The room of a free-typed message (its rows, or a scrolling one's characters): from one cursor after the named messages (static and
+  // scrolling), in the order they are first met, each placed by placeTextSpan. The rows of the plain ones are kept in freeTypedMessages with
+  // their offsets in freeTypedOffsets, the scrolling ones in freeTypedScrollMessages; the table is written from where each is.
+  // The end of the text table: every part placed (the row 2 pairs too, see ensureTextRow2Pairs), and how many pages of 256 bytes it has.
+  Blockly.BBasic.textTableEnd = () => {
+    if (Blockly.BBasic.textShowByIdRow2Used) ensureTextRow2Pairs(Blockly);
+    return Math.max(staticMessageRegionEnd(), namedScrollRegionEnd(), Blockly.BBasic.textFreeCursor || 0);
+  };
+  Blockly.BBasic.textTablePages = () => {
+    const pages = Math.max(1, Math.ceil(Blockly.BBasic.textTableEnd() / 256));
+    if (pages > TEXT_MAX_PAGES) {
+      throw new Error(`The text of this project needs ${pages} pages of 256 bytes, and the text kernel can read ${TEXT_MAX_PAGES} (about ` +
+        `${TEXT_MAX_PAGES * Math.floor((TEXT_FILL_AT - TEXT_MESSAGE_LENGTH) / TEXT_MESSAGE_LENGTH)} one-line messages). Shorten or remove some messages on the Text tab.`);
+    }
+    return pages;
+  };
+  // Whether the text can be more than one page of 256 bytes (then it is kept in pages, see isTextPaged): the named messages (their static rows and
+  // scrolling copies, known from the Text tab) and at most what the blocks that show typed-in text can add (a row each, two for the row blocks, a
+  // scrolling message's length; the row 2 pairs of "Show text row 2 ID"). blocks: the enabled blocks that are built.
+  Blockly.BBasic.textNeedsPages = (blocks) => {
+    const text = (block) => block.getFieldValue('TEXT') || '';
+    const room = blocks.reduce((sum, block) => {
+      if (block.type === 'text_minikernel_show') return sum + TEXT_MESSAGE_LENGTH;
+      if (block.type === 'text_minikernel_show_row' || block.type === 'text_minikernel_show_named_row') return sum + 2 * TEXT_MESSAGE_LENGTH;
+      if (block.type === 'text_minikernel_show_scroll') return sum + scrollableReservedLength(text(block)) + TEXT_MESSAGE_LENGTH;
+      return sum;
+    }, 0);
+    const row2Pairs = blocks.some((block) => block.type === 'text_minikernel_show_by_id_row' && block.getFieldValue('ROW') === '2') ?
+      2 * TEXT_MESSAGE_LENGTH * (listTextStringsForBuild().length + 1) : 0;
+    return namedScrollRegionEnd() + room + row2Pairs > 256;
+  };
+  Blockly.BBasic.allocateFreeText = (length) => {
+    if (Blockly.BBasic.textFreeCursor === null || Blockly.BBasic.textFreeCursor === undefined) Blockly.BBasic.textFreeCursor = namedScrollRegionEnd();
+    const offset = placeTextSpan(Blockly.BBasic.textFreeCursor, length);
+    Blockly.BBasic.textFreeCursor = offset + length;
+    return offset;
   };
 
   // Every message defined on the Text tab occupies a FIXED table row, one
@@ -327,7 +370,8 @@ export default (Blockly) => {
   // just never automatically.
   const namedMessageWrapToLine2 = (id) => getStaticMessageLayout()[namedMessagePosition(id)].wrapToLine2;
   // What a text card of a Title Screen page needs (see titlescreen.js): where the entry's rows start and whether the second row shows.
-  Blockly.BBasic.titleTextCardInfo = (id) => ({offset: namedMessageOffset(id), wrap: !!namedMessageWrapToLine2(id) && namedMessageLineCount(id) >= 2});
+  Blockly.BBasic.titleTextCardInfo = (id) => ({offset: textOffsetLow(namedMessageOffset(id)), page: isTextPaged() ? textOffsetPage(namedMessageOffset(id)) : null,
+    wrap: !!namedMessageWrapToLine2(id) && namedMessageLineCount(id) >= 2});
   // Just this entry's  FIRST line of raw text (before glyph-encoding) -
   // used by text_minikernel_show_named_row below, which only ever shows one
   // row of a named entry (no word-wrap/scrolling), same "first line only"
@@ -356,9 +400,9 @@ export default (Blockly) => {
     if (index === -1) {
       index = messages.length;
       messages.push(text);
+      Blockly.BBasic.freeTypedOffsets.push(Blockly.BBasic.allocateFreeText(TEXT_MESSAGE_LENGTH));
     }
-    const offset = staticMessageRegionEnd() + index * TEXT_MESSAGE_LENGTH;
-    return {offset, maxOffset: 0};
+    return {offset: Blockly.BBasic.freeTypedOffsets[index], maxOffset: 0};
   };
 
   // "Show text row 1/2" (text_minikernel_show_row) - reuses the SAME
@@ -376,8 +420,9 @@ export default (Blockly) => {
   const registerFreeTypedRowMessage = (row, text) => {
     Blockly.BBasic.freeTypedMessages = Blockly.BBasic.freeTypedMessages || [];
     const messages = Blockly.BBasic.freeTypedMessages;
-    const offset = staticMessageRegionEnd() + messages.length * TEXT_MESSAGE_LENGTH;
+    const offset = Blockly.BBasic.allocateFreeText(2 * TEXT_MESSAGE_LENGTH);
     messages.push(row === '2' ? '' : text, row === '2' ? text : '');
+    Blockly.BBasic.freeTypedOffsets.push(offset, offset + TEXT_MESSAGE_LENGTH);
     return offset;
   };
 
@@ -406,6 +451,10 @@ export default (Blockly) => {
   // undeclared symbols.
   const setTextLinesRangeCode = (baseExpr, maxOffsetExpr) => {
     if (!Blockly.BBasic.isTextLineScrollUsed()) return '';
+    // (In pages the range is of TextIndex, the offset in the message's page.)
+    const low = (expr) => (isTextPaged() && typeof expr === 'number' ? textOffsetLow(expr) : expr);
+    baseExpr = low(baseExpr);
+    maxOffsetExpr = low(maxOffsetExpr);
     const resolveVar = (canonicalName) =>
       Blockly.BBasic.nameDB_.getName(canonicalName, Blockly.Names.DEVELOPER_VARIABLE_TYPE);
     return `${resolveVar(textLinesBaseVarName())} = ${baseExpr}\n` +
@@ -421,13 +470,17 @@ export default (Blockly) => {
   // buildTextScrollSetupLines'  comment in text-scroll.js for exactly
   // what gets reconfigured unconditionally vs. only when the message
   // actually changes.
-  const emitScrollSetup = (offsetExpr, maxOffsetExpr, speed, pause, startAtEnd) => {
+  // (With the text in pages: a number is split into its page and its offset in the page; a table read comes with the read of its page, pageExpr.)
+  const emitScrollSetup = (offsetExpr, maxOffsetExpr, speed, pause, startAtEnd, pageExpr = null) => {
     const resolveVar = (canonicalName) =>
       Blockly.BBasic.nameDB_.getName(canonicalName, Blockly.Names.DEVELOPER_VARIABLE_TYPE);
     const uniqueId = Blockly.BBasic.blockNumbers.next('textScroll');
+    const paged = isTextPaged();
+    const numeric = typeof offsetExpr === 'number';
+    const page = !paged ? null : numeric ? textOffsetPage(offsetExpr) : pageExpr;
     const lines = buildTextScrollSetupLines(
-        resolveVar, offsetExpr, maxOffsetExpr, speed, pause, uniqueId, Blockly.BBasic.isTextScrollActive(),
-        !!startAtEnd);
+        resolveVar, paged && numeric ? textOffsetLow(offsetExpr) : offsetExpr, maxOffsetExpr, speed, pause, uniqueId, Blockly.BBasic.isTextScrollActive(),
+        !!startAtEnd, page);
     return lines.join('\n') + '\n';
   };
 
@@ -580,7 +633,8 @@ export default (Blockly) => {
     // "Wrap to line 2" never coming into it at all (see
     // getStaticMessageLayout's  comment), so THAT'S the real condition
     // this uniform-stride shortcut depends on.
-    if (!Blockly.BBasic.isTextMultiRowUsed()) {
+    // (Only with every message built: with some left out, a place times the row length is not where its message is.)
+    if (!Blockly.BBasic.isTextMultiRowUsed() && !isTextListFiltered() && !isTextPaged()) {
       Blockly.BBasic.usesDivMul = true;
       const offsetExpr = `${argPair.read} * ${TEXT_MESSAGE_LENGTH}`;
       return captureArg +
@@ -606,8 +660,9 @@ export default (Blockly) => {
     const staticOffsets = `${bankSuffixedTableName('text_static_offsets', bank)}[${argPair.read}]`;
     const hasRow2 = `${bankSuffixedTableName('text_has_row2', bank)}[${argPair.read}]`;
     const linesMax = `${bankSuffixedTableName('text_lines_max', bank)}[${argPair.read}]`;
+    const staticPages = `${bankSuffixedTableName('text_static_pages', bank)}[${argPair.read}]`;
     return captureArg +
-      emitScrollSetup(staticOffsets, 0, DEFAULT_SCROLL_SPEED, DEFAULT_SCROLL_PAUSE) +
+      emitScrollSetup(staticOffsets, 0, DEFAULT_SCROLL_SPEED, DEFAULT_SCROLL_PAUSE, false, staticPages) +
       (Blockly.BBasic.isTextRow2Used() ? `TextRow2Active = ${hasRow2}\n` : '') +
       setTextLinesRangeCode(staticOffsets, linesMax);
   };
@@ -643,13 +698,14 @@ export default (Blockly) => {
       const bank = Blockly.BBasic.getCurrentBank();
       trackTextRow2OffsetUsage(Blockly, bank);
       const row2Offsets = `${bankSuffixedTableName('text_row2_offsets', bank)}[${argPair.read}]`;
+      const row2Pages = `${bankSuffixedTableName('text_row2_pages', bank)}[${argPair.read}]`;
       return captureArg +
-        emitScrollSetup(row2Offsets, 0, DEFAULT_SCROLL_SPEED, DEFAULT_SCROLL_PAUSE) +
+        emitScrollSetup(row2Offsets, 0, DEFAULT_SCROLL_SPEED, DEFAULT_SCROLL_PAUSE, false, row2Pages) +
         setTextRow2ActiveCode(true) +
         setTextLinesRangeCode(row2Offsets, row2Offsets);
     }
 
-    if (!Blockly.BBasic.isTextMultiRowUsed()) {
+    if (!Blockly.BBasic.isTextMultiRowUsed() && !isTextListFiltered() && !isTextPaged()) {
       Blockly.BBasic.usesDivMul = true;
       const offsetExpr = `${argPair.read} * ${TEXT_MESSAGE_LENGTH}`;
       return captureArg +
@@ -660,8 +716,9 @@ export default (Blockly) => {
     const bank = Blockly.BBasic.getCurrentBank();
     trackTextStaticOffsetUsage(Blockly, bank);
     const staticOffsets = `${bankSuffixedTableName('text_static_offsets', bank)}[${argPair.read}]`;
+    const staticPages = `${bankSuffixedTableName('text_static_pages', bank)}[${argPair.read}]`;
     return captureArg +
-      emitScrollSetup(staticOffsets, 0, DEFAULT_SCROLL_SPEED, DEFAULT_SCROLL_PAUSE) +
+      emitScrollSetup(staticOffsets, 0, DEFAULT_SCROLL_SPEED, DEFAULT_SCROLL_PAUSE, false, staticPages) +
       setTextRow2ActiveCode(false) +
       setTextLinesRangeCode(staticOffsets, staticOffsets);
   };
@@ -698,7 +755,7 @@ export default (Blockly) => {
       // have read from the table at runtime, so using it directly also
       // skips that table read, the same way the plain named blocks above
       // never touch text_offsets at all.
-      const entry = layout[literalId] || layout[0];
+      const entry = layout[builtPositionOfPlace(literalId)] || layout[0];
       return emitScrollSetup(entry.offset, entry.maxOffset, ...scrollFieldCodes(block), startAtEndCode(block)) +
         setTextRow2ActiveCode(false) +
         setTextLinesRangeCode(entry.offset, entry.offset);
@@ -743,15 +800,16 @@ export default (Blockly) => {
     // copy of whichever table(s) generateTextOffsetTables emitted there.
     const bank = Blockly.BBasic.getCurrentBank();
     const offsets = `${bankSuffixedTableName('text_offsets', bank)}[${argPair.read}]`;
+    const offsetPages = `${bankSuffixedTableName('text_offsets_pages', bank)}[${argPair.read}]`;
     if (!layout.some((entry) => entry.maxOffset > 0)) {
-      return captureArg + emitScrollSetup(offsets, 0, ...scrollFieldCodes(block), startAtEndCode(block)) +
+      return captureArg + emitScrollSetup(offsets, 0, ...scrollFieldCodes(block), startAtEndCode(block), offsetPages) +
         setTextRow2ActiveCode(false) +
         setTextLinesRangeCode(offsets, offsets);
     }
 
     trackTextByIdScrollUsage(Blockly, bank);
     const scrollMax = `${bankSuffixedTableName('text_scroll_max', bank)}[${argPair.read}]`;
-    return captureArg + emitScrollSetup(offsets, scrollMax, ...scrollFieldCodes(block), startAtEndCode(block)) +
+    return captureArg + emitScrollSetup(offsets, scrollMax, ...scrollFieldCodes(block), startAtEndCode(block), offsetPages) +
       setTextRow2ActiveCode(false) +
       setTextLinesRangeCode(offsets, offsets);
   };
@@ -1312,6 +1370,8 @@ ${body}
     const lines = [` TextColor = ${colorByteToBuildBBasic(0x0F)}`];
     // DPC+ keeps these in the memory of virtual sprites the kernel does not clear, so they start out as whatever
     // was there (a second text row drawn before the first message is shown).
+    // (In pages, the kernel's pointer: page 0, and the place of the fill of row 1 in it, see textPageLines in text-minikernel-layout.js.)
+    if (isTextPaged()) lines.push(' asm', '       lda #>text_strings', '       sta TextDataPtr+1', '       lda #textfillat', '       sta TextDataPtr', 'end');
     if (isDpcPlusConfig()) {
       lines.push(' TextIndex = 0');
       if (this.needsTextRow2ActiveDim()) lines.push(' TextRow2Active = 0');
@@ -1500,15 +1560,25 @@ ${body}
     // data EXISTS (see getStaticMessageLayout's  comment), only whether
     // it draws automatically (namedMessageWrapToLine2/setTextRow2ActiveCode
     // above).
-    const namedRows = staticEntries.flatMap(({text, justify}) =>
-      encodeTextMessageLines(text, justify, maxWidth).flatMap((glyphs) => glyphRows(glyphs)));
-    const freeTypedRows = (this.freeTypedMessages || []).flatMap((text) =>
-      glyphRows(encodeTextMessage(text, 'left', maxWidth)));
-    const namedScrollRows = getNamedScrollLayout()
-        .filter((entry) => entry.glyphs)
-        .flatMap(({glyphs}) => glyphRows(glyphs));
-    const freeTypedScrollRows = (this.freeTypedScrollMessages || [])
-        .flatMap(({glyphs}) => glyphRows(glyphs));
+    // Each part where its offset says (the named messages' rows, the scrolling ones' characters, the free-typed rows and scrolling messages),
+    // and blank glyphs between them: none when the text is one page (each part right after the one before), the rest of a page and its blank
+    // first row when it is in pages (see placeTextSpan).
+    const bytes = [];
+    const put = (offset, glyphs) => glyphs.forEach((glyph, i) => {
+      bytes[offset + i] = glyph;
+    });
+    const staticLayout = getStaticMessageLayout();
+    staticEntries.forEach(({text, justify}, position) => encodeTextMessageLines(text, justify, maxWidth).forEach((glyphs, line) =>
+      put(staticLayout[position].offset + line * TEXT_MESSAGE_LENGTH, glyphs)));
+    getNamedScrollLayout().filter((entry) => entry.glyphs).forEach(({offset, glyphs}) => put(offset, glyphs));
+    (this.freeTypedMessages || []).forEach((text, i) => put(this.freeTypedOffsets[i], encodeTextMessage(text, 'left', maxWidth)));
+    (this.freeTypedScrollMessages || []).forEach(({offset, glyphs}) => put(offset, glyphs));
+    const blank = encodeTextMessage('', 'left', maxWidth)[0];
+    const allRows = glyphRows(Array.from(bytes, (glyph) => glyph || blank));
+    // (In pages: each page's text to TEXT_FILL_AT, then the kernel's fill of row 1 from that page, see TEXTFILLPAGE in text12b.asm.)
+    const pagedLines = () => Array.from({length: Blockly.BBasic.textTablePages()}, (_, page) => [
+      ...chunk(Array.from({length: TEXT_FILL_AT}, (__, i) => bytes[page * 256 + i] || blank), 16).map((row) => `       .byte ${row.join(', ')}`),
+      `       TEXTFILLPAGE ${page}`]).flat();
     // Page-aligned (DASM's "align 256", same directive text12a.asm's
     // score_loop_height guard uses right above textscoreloop) - text12b.asm's
     // showtextrow reads this table via "(TextDataPtr),y" with y =
@@ -1527,9 +1597,11 @@ ${body}
     // onto one page removes the possibility entirely, for every TextIndex
     // value it can ever hold, regardless of table size (small enough here
     // that alignment padding is the only cost, never a second page).
-    const dataTable = ` asm\n       align 256\nend\n data text_strings\n${
-      [...namedRows, ...freeTypedRows, ...namedScrollRows, ...freeTypedScrollRows].join('\n')
-    }\nend`;
+    // (In pages, see isTextPaged, every page must start on a page of the ROM, so the table is written as assembly with the jump over it before the
+    // align: a bB data statement puts its jump after it, and the table started 3 bytes into the page.)
+    const dataTable = isTextPaged() ?
+      [' asm', '       jmp text_strings_end', '       align 256', 'text_strings', ...pagedLines(), 'text_strings_end', 'end'].join('\n') :
+      ` asm\n       align 256\nend\n data text_strings\n${allRows.join('\n')}\nend`;
 
     // Matches the reference demo's  layout exactly: the data table comes
     // first, then both inline files back to back with nothing between them.
@@ -1545,11 +1617,14 @@ ${body}
     // content goes out with the relocated sections (generateRelocatedSections), as the bank has other
     // content in it too.
     const textBank = Blockly.BBasic.textKernelBank();
-    this.textBankBody = textBank ? [dataTable, '', ' inline text12b.asm'].join('\n') : '';
+    // (In pages the table comes after the kernel's files: its pages end with the kernel's fill, a macro defined there.)
+    const paged = isTextPaged();
+    this.textBankBody = textBank ? (paged ? [' inline text12b.asm', '', dataTable] : [dataTable, '', ' inline text12b.asm']).join('\n') : '';
     const block = [
-      ...(textBank ? [] : [dataTable, '']),
+      ...(textBank || paged ? [] : [dataTable, '']),
       ...(dpcPlusText ? [' inline text12DPCplus.asm'] :
         textBank ? [' inline text12a.asm'] : [' inline text12a.asm', ' inline text12b.asm']),
+      ...(paged && !textBank ? ['', dataTable] : []),
       // The playfield color scroll tables go in this bank too (the kernel's):
       // see buildBackgroundColorScroll in generators/bbasic.js.
       ...(Blockly.BBasic.backgroundColorScrollTopBank ? ['', Blockly.BBasic.backgroundColorScrollTablesAsm] : []),

@@ -76,7 +76,7 @@ import {resolveAnimatedTitleScreenCardRefs, resolveAllTitleScreenCardRefs, resol
   titleScrollEdgeFlagSlots, planTitleRowFade, setTitleRowFadePlans, padTitleCardFrames, TITLE_SCREEN_KERNEL_TYPES, isSingleColorTitleCard, titleCardColorVarName, titleCardFadeTargetVarName, titleCardFadeTimerVarName, titleCardFadePaceVarName,
   TITLE_BG_COLOR_VAR_NAME, titleCardBoxColorVarName, titleCardBoxPf1VarName,
   titleCardBoxPf2VarName, titlePlayerIndexVarName, titlePlayerFrameVarName, setDrawnTitleScreenIds} from '../blocks/titlescreen';
-import {setBuiltTextStringIds} from '../blocks/text-strings';
+import {setBuiltTextStringIds, listTextStrings} from '../blocks/text-strings';
 import {planTilemap, planStandardTilemap, standardScrollTileDataLines, standardScrollTileRowLines, standardTileLoadLines, standardTileRoutineLines,
   STANDARD_SCROLL_TILE_CODE_BYTES, STANDARD_TILE_CALL_BYTES, standardTileCodeBytes, STANDARD_TILE_LOAD_NAME, STANDARD_PLAYFIELD_COPY_BYTES, tileLoadLines, tileDataLines,
   withoutTileData, NARROW_TILE_WIDTH, tileUnitOf, planRuns, runsLoadLines, runsDataLines, RUNS_ARM_BYTES, TILES_ARM_BYTES, NARROW_ARM_EXTRA_BYTES} from './bbasic/pf-tiles';
@@ -124,6 +124,7 @@ import {reserveTextScrollDevVars, generateTextScrollAdvance, generateTextOffsetT
 import {generateTextStaticOffsetTables, generateTextRow2OffsetsTable, textLinesBaseVarName, textLinesMaxVarName,
   textRow2ColorVarName, textBkColorVarName, textClearTimerVarName, textBlinkVarName, TEXT_BLINK_DONE_FAMILY, textBlinkColorVarName, textScrollCursorColorVarName,
   textEndIconColorVarName, TITLE_TEXT_FLAG_FAMILY} from './bbasic/text-minikernel';
+import {setTextPaged, isTextPaged, TEXT_FILL_AT} from './bbasic/text-minikernel-layout';
 
 const handlebarsTemplate = Handlebars.compile(templateText);
 const handlebarsSetupTemplate = Handlebars.compile(setupTemplateText);
@@ -642,6 +643,9 @@ Blockly.BBasic.init = function(workspace) {
   // reusing a stale set of offsets (and never even recompute them if the
   // Text tab's  entries changed).
   this.textRow2PairOffsets = null;
+  // (The free-typed messages' offsets and the cursor of their region: see allocateFreeText in generators/bbasic/text-minikernel.js.)
+  this.freeTypedOffsets = [];
+  this.textFreeCursor = null;
   // Same reset reasoning as freeTypedMessages above, for free-typed "Show
   // text (scrolling): <literal>" messages (see registerFreeTypedScrollMessage
   // in generators/bbasic/text-scroll.js).
@@ -1506,15 +1510,37 @@ Blockly.BBasic.init = function(workspace) {
   }
   this.titleScreenDrawUsed = drawnTitleScreenIds.size > 0 &&
     processTitleScreenStorageForBuild(useTitleScreenStorage()).screens.length > 0;
-  // The Text tab messages that are built: the ones a "Show text" block names and the text cards of the title pages that are built; every
-  // message when a block picks one by a number (its place in the list of every message). See listTextStringsForBuild.
-  const textByNumber = codeBlocks(['text_minikernel_show_by_id', 'text_minikernel_show_by_id_row', 'text_minikernel_show_by_id_scroll']).length > 0;
-  setBuiltTextStringIds(textByNumber ? null : [
+  // The Text tab messages that are built: the ones a "Show text" block names and the text cards of the title pages that are built, and for a block
+  // that picks one by a number (its place in the list of every message, from 1) the ones of the places it can pick: one for a number, the places
+  // from one number to the other for "Random number between" two numbers; every message when it can pick any. See listTextStringsForBuild.
+  const placesOf = (block) => {
+    const value = block.getInputTargetBlock('VALUE');
+    const numberOf = (target) => (target && target.type === 'math_number' && Number.isFinite(Number(target.getFieldValue('NUM'))) ?
+      Math.round(Number(target.getFieldValue('NUM'))) : null);
+    if (!value) return [0];
+    if (value.type === 'math_number') return numberOf(value) === null ? null : [numberOf(value)];
+    if (value.type === 'random_between_get') {
+      const [a, b] = [numberOf(value.getInputTargetBlock('MIN')), numberOf(value.getInputTargetBlock('MAX'))];
+      if (a === null || b === null) return null;
+      return Array.from({length: Math.abs(b - a) + 1}, (_, i) => Math.min(a, b) + i);
+    }
+    return null;
+  };
+  const byNumberPlaces = codeBlocks(['text_minikernel_show_by_id', 'text_minikernel_show_by_id_row', 'text_minikernel_show_by_id_scroll']).map(placesOf);
+  // (Whether the text can need more than one page is worked out once these are set: see textNeedsPages below.)
+  setTextPaged(false);
+  const allTexts = listTextStrings();
+  setBuiltTextStringIds(byNumberPlaces.some((places) => places === null) ? null : [
+    ...byNumberPlaces.flat().filter((place) => place >= 1 && place <= allTexts.length).map((place) => allTexts[place - 1].id),
     ...codeBlocks(['text_minikernel_show_named', 'text_minikernel_show_named_row', 'text_minikernel_show_named_scroll'])
         .map((block) => block.getFieldValue('TEXT_ID')),
     ...(this.titleScreenDrawUsed ? processTitleScreenStorageForBuild(useTitleScreenStorage()).screens.flatMap((screen) =>
       (screen.cards || []).filter((card) => card.type === 'text').map((card) => card.textId)) : []),
   ].filter((id) => id !== undefined && id !== null && id !== ''));
+  // The text in pages of 256 bytes when it can be more than one (see isTextPaged in generators/bbasic/text-minikernel-layout.js): the offsets
+  // past 255 are a page and an offset in it, and the high byte of the kernel's pointer to the table is the page of the message shown.
+  setTextPaged(Blockly.BBasic.textNeedsPages(codeBlocks(['text_minikernel_show', 'text_minikernel_show_row', 'text_minikernel_show_named_row',
+    'text_minikernel_show_scroll', 'text_minikernel_show_by_id_row'])));
   // Whether any block sets or changes where a sprite is (or fires a missile or ball from a spot).
   this.spritePositionBlocksUsed = workspace.getAllBlocks(false).some((block) => block.isEnabled() &&
     ((/^sprite_(player|missile|ball)_(set|change)$/.test(block.type) &&
@@ -7555,6 +7581,10 @@ Blockly.BBasic.generateConfiguration = function() {
   // same "only pay for what's used" gating as every other Text Minikernel
   // const here.
   const textRow2ConfigurationCode = this.isTextRow2Used() ? 'const textkernel2ndrow = 1' : '';
+  // The text in pages (see isTextPaged): row 1 jumps to the fill at the end of the page of the message, at textfillat in each page (see
+  // showtextrowfastx in text12b.asm and text12DPCplus.asm).
+  const textPagedConfigurationCode = this.isTextMinikernelActive() && isTextPaged() ?
+    `const textpaged = 1\n const textfillat = ${TEXT_FILL_AT}` : '';
   // titletextbank: the bank the Title Screen kernel runs from, which the text kernel hops back to (a bankswitched ROM only).
   const titleTextBank = this.isTitleTextUsed() ? Blockly.BBasic.getSubroutineBank(TITLE_SCREEN_SUBROUTINE_NAME) : 0;
   const titleTextConfigurationCode = this.isTitleTextUsed() ?
@@ -7609,6 +7639,7 @@ Blockly.BBasic.generateConfiguration = function() {
     textBkColorConfigurationCode,
     textBankConfigurationCode,
     textRow2ConfigurationCode,
+    textPagedConfigurationCode,
     titleTextConfigurationCode,
     // The Titlescreen Kernel's 48-wide graphics keep twelve pointer bytes in scorepointers, which titlescreen/dpcfix.asm puts at player6height (to
     // NUSIZ8, bytes no variable gets with a title screen). With the Text Minikernel on DPC+, text12DPCplus.asm named scorepointers temp1 first, so the

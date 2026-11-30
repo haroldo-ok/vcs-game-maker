@@ -502,9 +502,26 @@ export default defineComponent({
     const dataTableOptions = computed(() =>
       state.value.dataTables.map(({id, name}) => ({text: name || `Unnamed ${id}`, value: Number(id)})));
     const textStringsStorage = useTextStringsStorage();
-    const textOptions = computed(() =>
-      processTextStringsStorageDefaults(textStringsStorage).textStrings
-          .map(({id, name}) => ({text: name || `Unnamed ${id}`, value: id})));
+    // Under a heading for each folder of the Text tab they are in (the folders in the order of their list, a folder inside another named with
+    // the one it is in, "Outer / Inner"); the messages at the top level first, with no heading. A message whose folder is gone is at the top level.
+    const textOptions = computed(() => {
+      const data = processTextStringsStorageDefaults(textStringsStorage);
+      const folders = Array.isArray(data.folders) ? data.folders : [];
+      const byId = new Map(folders.map((folder) => [folder.id, folder]));
+      const pathOf = (folder) => {
+        const names = [];
+        for (let at = folder, guard = 0; at && guard < 64; at = byId.get(at.parent), guard++) names.unshift(at.name || 'Folder');
+        return names.join(' / ');
+      };
+      const option = ({id, name}) => ({text: name || `Unnamed ${id}`, value: id});
+      const folderOf = (text) => (byId.has(text.folder) ? text.folder : null);
+      const items = data.textStrings.filter((text) => folderOf(text) === null).map(option);
+      folders.forEach((folder) => {
+        const inside = data.textStrings.filter((text) => folderOf(text) === folder.id);
+        if (inside.length) items.push({header: pathOf(folder)}, ...inside.map(option));
+      });
+      return items;
+    });
     // Title screens are referenced by their stored id, like the "Draw title
     // screen" block's dropdown (blocks/titlescreen.js).
     const titleScreenStorage = useTitleScreenStorage();
@@ -1083,10 +1100,11 @@ export default defineComponent({
       // renders blank). Left alone if the value already IS a real option
       // (e.g. toggling away from 'background' and back), so a deliberate
       // choice isn't clobbered.
+      // (The first option, not a heading of the list: see textOptions.)
       const options = dropdownOptionsFor(next);
-      if (options && options.value.length &&
-          !options.value.some((option) => option.value === table.values[index])) {
-        instance.proxy.$set(table.values, index, options.value[0].value);
+      const choices = options ? options.value.filter((option) => !option.header) : [];
+      if (choices.length && !choices.some((option) => option.value === table.values[index])) {
+        instance.proxy.$set(table.values, index, choices[0].value);
       }
       handleChildChange();
       instance.proxy.$forceUpdate();

@@ -33,6 +33,13 @@ KERNELBANK = (bs_mask + 1)
 
 
 textkernel
+    ; vcs-game-maker: with the text in pages (textpaged) the fill of row 1 picks the page (see showtextrowfast), which takes cycles the
+    ; line before the row's first line does not have: the sprites' colors are not set here (the row's first line sets them before it
+    ; shows anything) and X is loaded with the offset directly, 11 cycles fewer.
+    ifconst textpaged
+    ldx TextIndex
+    jsr showtextrowfastx
+    else
 	lda TextColor
 	sta COLUP0
 	sta COLUP1
@@ -46,6 +53,7 @@ textkernel
     jsr showtextrowfast
     else
     jsr showtextrow
+    endif
     endif
 
     ; "textkernel2ndrow" is unrelated to the real bB "extendedtxt" const
@@ -107,6 +115,12 @@ userealrow2
         clc
         adc #12
 gotrow2base
+        ; vcs-game-maker: with the text in pages (textpaged) the low byte of the pointer is the place of row 1's fill (see showtextrowfastx):
+        ; row 2 reads through it from the start of the page.
+        ifconst textpaged
+        ldx #<text_strings
+        stx TextDataPtr
+        endif
         ; vcs-game-maker row2-color hook - utils/text-font.js's own
         ; buildTextRow2ColorOverride splices a "pha/lda <resolved var>/sta
         ; COLUP0/sta COLUP1/pla" sequence right after this comment when row
@@ -150,6 +164,13 @@ gotrow2base
     ifconst textfastrow1
 showtextrowfast
     tax
+showtextrowfastx
+    ; vcs-game-maker: with the text in pages (textpaged: more than the 256 bytes of messages one byte reaches) the row is read by the fill at
+    ; the end of the message's page (TEXTFILLPAGE below): TextDataPtr is the page's address (its high byte set where the message is chosen) with
+    ; textfillat as its low byte at this point, so the jump takes 5 cycles for every page.
+    ifconst textpaged
+    jmp (TextDataPtr)
+    else
     lda text_strings+11,x
     sta scorepointers+11
     lda text_strings+10,x
@@ -175,6 +196,43 @@ showtextrowfast
     lda text_strings+0,x
     sta scorepointers+0
     jmp drawtextrow
+    endif
+    ifconst textpaged
+    ; vcs-game-maker: with the text in pages (textpaged) each page of text_strings ends with the fill of row 1 from that page, this macro, at
+    ; textfillat (the generator writes the table, see generateTextMinikernel in generators/bbasic/text-minikernel.js); the fill is 63 bytes
+    ; and ends the page.
+    MAC TEXTFILLPAGE
+    lda text_strings+256*[{1}]+11,x
+    sta scorepointers+11
+    lda text_strings+256*[{1}]+10,x
+    sta scorepointers+10
+    lda text_strings+256*[{1}]+9,x
+    sta scorepointers+9
+    lda text_strings+256*[{1}]+8,x
+    sta scorepointers+8
+    lda text_strings+256*[{1}]+7,x
+    sta scorepointers+7
+    lda text_strings+256*[{1}]+6,x
+    sta scorepointers+6
+    lda text_strings+256*[{1}]+5,x
+    sta scorepointers+5
+    lda text_strings+256*[{1}]+4,x
+    sta scorepointers+4
+    lda text_strings+256*[{1}]+3,x
+    sta scorepointers+3
+    lda text_strings+256*[{1}]+2,x
+    sta scorepointers+2
+    lda text_strings+256*[{1}]+1,x
+    sta scorepointers+1
+    lda text_strings+256*[{1}]+0,x
+    sta scorepointers+0
+    jmp drawtextrow
+    if <. != 0
+    echo "The fill of row 1 of text page", {1}, "does not end its page"
+    err
+    endif
+    ENDM
+    endif
     endif
 
 showtextrow
