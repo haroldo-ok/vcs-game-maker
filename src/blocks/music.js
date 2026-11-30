@@ -184,13 +184,14 @@ export const normalizeSequenceGroups = (sequence) => {
 // in place of a channel number.
 export const LANE_CHANNEL = 'lane';
 
-// A song's clips: where each pattern plays on the playlist, {id, lane, patternId, start (in steps of the song's tempo), count}. A song made
+// A song's clips: where each pattern plays on the playlist, {id, lane, patternId, start (in steps of the song's tempo), count, length}. A song made
 // before the playlist has none, only its sequence: its groups are clips on lane 0, one after the other ("sequential", which the ROM build
 // times by the patterns' frames, so the song plays exactly as before; start is where each would be at the song's tempo).
 export const songClips = (song) => {
   if (Array.isArray(song && song.clips) && song.clips.length) {
     return song.clips.map((clip, index) => ({id: clip.id != null ? clip.id : index + 1, lane: Number(clip.lane) || 0,
-      patternId: clip.patternId, start: Math.max(0, Number(clip.start) || 0), count: Math.max(1, Math.round(Number(clip.count) || 1))}))
+      patternId: clip.patternId, start: Math.max(0, Number(clip.start) || 0), count: Math.max(1, Math.round(Number(clip.count) || 1)),
+      ...(Number(clip.length) > 0 ? {length: Number(clip.length)} : {})}))
         .filter((clip) => clip.patternId != null);
   }
   let start = 0;
@@ -670,3 +671,23 @@ Blockly.Blocks['music_note_played_by_id'] = {
   },
 };
 
+
+// A clip cut short: length (steps of the song's tempo, set by dragging its right edge) ends it before its last play is over, or before its
+// first (count is then the plays it starts, so an app without length plays them whole). How long one play of the pattern is in the song's
+// steps (a pattern with its tempo is longer or shorter), and the clip's parts: the whole plays, and the play cut short (the pattern's units
+// it plays, 0 for none).
+export const patternSongSteps = (song, pattern) => {
+  const steps = (pattern && pattern.stepCount) || DEFAULT_PATTERN_STEPS;
+  return pattern && pattern.useOwnTempo ? steps * (Number(song.tempo) || DEFAULT_TEMPO) / (Number(pattern.tempo) || DEFAULT_TEMPO) : steps;
+};
+export const clipParts = (song, clip, pattern) => {
+  const per = patternSongSteps(song, pattern);
+  if (!(clip.length > 0) || clip.length >= per * clip.count - 1e-6) return {whole: clip.count, cutUnits: 0};
+  const whole = Math.min(clip.count, Math.floor((clip.length + 1e-6) / per));
+  const units = Math.round((clip.length - whole * per) / per * ((pattern && pattern.stepCount) || DEFAULT_PATTERN_STEPS) * LENGTH_UNITS_PER_STEP);
+  return whole === 0 && units <= 0 ? {whole: 1, cutUnits: 0} : {whole, cutUnits: Math.max(0, units)};
+};
+// The pattern as a play cut short plays it: its first cutUnits units (the notes after them left out, the ones that go past cut there).
+export const cutPattern = (pattern, cutUnits) => ({...pattern, stepCount: cutUnits / LENGTH_UNITS_PER_STEP,
+  tracks: (pattern.tracks || []).map((track) => ({...track, notes: (track.notes || []).filter((note) => note.step < cutUnits)
+      .map((note) => ({...note, length: Math.min(note.length, cutUnits - note.step)}))}))});

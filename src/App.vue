@@ -4085,10 +4085,17 @@ input[type='checkbox']:not(:checked) ~ .v-input--switch__thumb {
   background-color: rgba(255, 255, 255, 0.14);
 }
 
-/* The alternate steps differ more, so the steps can be told apart at a glance. */
+/* The alternate steps a touch lighter, so the steps can be told apart (at 25% against 14% they read as pale stripes, more so in the
+   Sequencer's narrow columns). */
 .dark-mode.v-application .piano-roll-cell:not(.piano-roll-cell-active):nth-child(even),
 .dark-mode.v-application .piano-roll-volume-cell:nth-child(even) {
-  background-color: rgba(255, 255, 255, 0.25);
+  background-color: rgba(255, 255, 255, 0.18);
+}
+
+/* (Also on the tinted rows: Light Mode's tint of their alternate steps, 4.7% black in MusicEditor.vue, is as specific as the rule above
+   and comes later, so there those steps were nearly black against the grey ones: hard stripes on every other row.) */
+.dark-mode.v-application .piano-roll-row:nth-child(odd) .piano-roll-cell:not(.piano-roll-cell-active):nth-child(even) {
+  background-color: rgba(255, 255, 255, 0.18);
 }
 
 .dark-mode.v-application .piano-roll-row:nth-child(odd) {
@@ -4119,16 +4126,29 @@ input[type='checkbox']:not(:checked) ~ .v-input--switch__thumb {
   color: rgba(255, 255, 255, 0.7) !important;
 }
 
+/* The Sequencer's lane labels (the same class, see MusicEditor.vue's playlist) are not keys: a dark grey a shade darker than the lanes, as
+   Light Mode's labels are a shade darker than their cells, with light text; the softer grey of Subdued Palette with it. */
+.dark-mode.v-application .piano-roll-label.playlist-lane-label {
+  background-color: #1a1a1a !important;
+  color: rgba(255, 255, 255, 0.7) !important;
+}
+
+.dark-mode.desaturate-app-colors.v-application .piano-roll-label.playlist-lane-label {
+  background-color: #2a2a2a !important;
+}
+
+/* (The lines are about as strong on dark as Light Mode's 22% black ones are on white: at 40% and 70% white they read as nearly white.
+   The Sequencer's grid has these classes too.) */
 .dark-mode.v-application .piano-roll-cell,
 .dark-mode.v-application .piano-roll-volume-cell {
-  border-left-color: rgba(255, 255, 255, 0.4) !important;
-  border-bottom-color: rgba(255, 255, 255, 0.1) !important;
+  border-left-color: rgba(255, 255, 255, 0.2) !important;
+  border-bottom-color: rgba(255, 255, 255, 0.08) !important;
 }
 
 /* The first step of every four (the beats) has a stronger line (the label is the first child of a row, so the steps are children 2, 6, 10...). */
 .dark-mode.v-application .piano-roll-cell:nth-child(4n + 2),
 .dark-mode.v-application .piano-roll-volume-cell:nth-child(4n + 2) {
-  border-left-color: rgba(255, 255, 255, 0.7) !important;
+  border-left-color: rgba(255, 255, 255, 0.35) !important;
 }
 
 .dark-mode.v-application .piano-roll-volume-row {

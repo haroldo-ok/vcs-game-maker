@@ -12,7 +12,8 @@ import {
   AUDC_APPROXIMATIONS, buildBuzzBuffer, buildDiv31Buffer, buildGatedBuzzBuffer, buildSquareBuffer, getAudioContext,
   peekAudioContext, shiftClockFor,
 } from './sound-preview';
-import {DEFAULT_PATTERN_STEPS, DEFAULT_TEMPO, LANE_CHANNEL, LENGTH_UNITS_PER_STEP, songClips} from '../blocks/music';
+import {DEFAULT_PATTERN_STEPS, DEFAULT_TEMPO, LANE_CHANNEL, LENGTH_UNITS_PER_STEP, songClips, clipParts, cutPattern,
+  patternSongSteps} from '../blocks/music';
 import {DEFAULT_DIM_PERCENT} from '../generators/bbasic/soundfx';
 import {DEFAULT_ARPEGGIO_DIVISION, DEFAULT_NOISE_PRIORITY} from '../blocks/soundfx';
 import {configurationValue} from '../hooks/configuration-value';
@@ -447,6 +448,9 @@ const pruneOnEnded = (source) => {
 // drive the Music tab's  playhead/sequence-highlight UI - has no effect
 // on playback itself.
 let playbackTimeline = [];
+// The passes of a song with clips being played (see playClips): when each starts (AudioContext time), the step it starts from and how long
+// a step is, for the Sequencer's playhead (getSongPlaybackStep).
+let songPasses = [];
 
 // stepSeconds/LENGTH_UNITS_PER_STEP, the same conversion schedulePattern
 // itself uses to place notes - shared so getPlaybackHead's callers can turn
@@ -504,6 +508,7 @@ export const stopPatternPlayback = () => {
   });
   activeSources = [];
   playbackTimeline = [];
+  songPasses = [];
   // The per-track gain nodes only exist for this playback session: dropped
   // here so a long editing session doesn't keep one connected node for every
   // pattern/track ever played (the next Play makes fresh ones).
@@ -519,6 +524,17 @@ export const stopPatternPlayback = () => {
  *     Null when nothing is currently playing (including the brief lead-in
  *     before the first note's scheduled startTime).
  */
+// Where a song with clips is, in steps of its tempo from its start (fractions too), while it plays; null otherwise. The latest pass that
+// has begun (a looping song's next pass is scheduled before the end of the one playing, see playClips).
+export const getSongPlaybackStep = () => {
+  const context = peekAudioContext();
+  if (!context || !songPasses.length) return null;
+  const now = context.currentTime;
+  const pass = songPasses.filter(({startTime}) => startTime <= now).pop();
+  if (!pass || now >= pass.endTime) return null;
+  return pass.fromStep + (now - pass.startTime) / pass.stepSeconds;
+};
+
 export const getPlaybackHead = () => {
   const context = peekAudioContext();
   if (!context || !playbackTimeline.length) return null;
@@ -1011,19 +1027,24 @@ const playClips = (song, soundEffects, {onDone, isTrackMuted, startIndex = 0}) =
       if (!pattern) return;
       const tempo = effectiveTempo(song, pattern);
       const patternSeconds = (pattern.stepCount || DEFAULT_PATTERN_STEPS) * (30 / tempo);
-      for (let rep = 0; rep < clip.count; rep++) {
+      // (A clip cut short, see clipParts: its whole plays, then the pattern cut where the clip ends.)
+      const {whole, cutUnits} = clipParts(song, clip, pattern);
+      const plays = [...Array.from({length: whole}, () => pattern), ...(cutUnits ? [cutPattern(pattern, cutUnits)] : [])];
+      plays.forEach((played, rep) => {
         const start = clip.start * stepSeconds + rep * patternSeconds;
-        songEnd = Math.max(songEnd, start + patternSeconds);
-        if (start < offset - 1e-6) continue;
+        songEnd = Math.max(songEnd, start + (played.stepCount || DEFAULT_PATTERN_STEPS) * (30 / tempo));
+        if (start < offset - 1e-6) return;
         const startTime = passStart + start - offset;
-        const seconds = schedulePattern(context, pattern, soundEffects, startTime, tempo, isTrackMuted, 0, clip.lane);
+        const seconds = schedulePattern(context, played, soundEffects, startTime, tempo, isTrackMuted, 0, clip.lane);
         playbackTimeline = [
           ...playbackTimeline.filter(({endTime: prevEndTime}) => prevEndTime > context.currentTime),
           {patternId: pattern.id, sequenceIndex: index, startTime, endTime: startTime + seconds, unitSeconds: unitSecondsForTempo(tempo), startUnits: 0},
         ];
-      }
+      });
     });
     const passEnd = passStart + songEnd - offset;
+    songPasses = [...songPasses.filter(({endTime}) => endTime > context.currentTime),
+      {startTime: passStart, endTime: passEnd, fromStep, stepSeconds}];
     if (song.loop && songEnd > 0) {
       stopTimer = window.setTimeout(() => schedulePass(passEnd, 0), Math.max(0, (passEnd - LOOP_RESCHEDULE_LEAD_SECONDS - context.currentTime) * 1000));
       return;
@@ -1133,6 +1154,12 @@ export const playSequence = (song, soundEffects, {onDone, isTrackMuted, startInd
         unitSeconds: unitSecondsForTempo(tempo), startUnits: 0,
       },
     ];
+    // (Where this play is in the song, for the Sequencer's playhead: the Sequencer shows the entries as clips, see songClips.)
+    const shownClip = songClips(song)[sequenceIndex];
+    if (shownClip) {
+      songPasses = [...songPasses.filter(({endTime: passEnd}) => passEnd > context.currentTime), {startTime, endTime,
+        fromStep: shownClip.start + repIndex * patternSongSteps(song, pattern), stepSeconds: 30 / (Number(song.tempo) || DEFAULT_TEMPO)}];
+    }
     const nextRepIndex = repIndex + 1;
     const [nextSequenceIndex, nextRepStart] = nextRepIndex < repeatCount ?
       [sequenceIndex, nextRepIndex] : [sequenceIndex + 1, 0];

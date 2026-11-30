@@ -1674,6 +1674,11 @@ const generateTitlePlayerChecks = (Blockly) => {
 };
 
 export const TITLE_SCREEN_SUBROUTINE_NAME = '_titlescreen_system';
+// The line after each call of the title screen kernel where the playfield's row steps (DF0FRACINC to DF6FRACINC) are written again when the
+// game writes them only once, in its setup (see generatedDpcPlusColorPrimingOnce in generators/bbasic.js): the two-tone 48x2 graphic of DPC+
+// sets the steps of all eight fractional fetchers for its lists (twoToneEntryLines), and the game's playfield was then drawn with those (Bricks
+// of Olympus 0-0-27: its rows a quarter as tall). Replaced by those lines, or by nothing, when the code is put together.
+export const TITLE_ROW_STEPS_MARK = ' rem _title_row_steps_again';
 export const TITLE_FADE_CHECKS_NAME = '_title_fade_checks';
 // The frame offsets of a page's graphics that share their bytes with other pages' graphics, worked out right before that page is drawn.
 export const titleDeriveSubroutineName = (pageId) => `_title_derive_${pageId}`;
@@ -1881,7 +1886,8 @@ export default (Blockly) => {
     // On DPC+ the title screen can come back with fast fetch on (seen after its text: an lda # of a number under $28 then reads a data fetcher, so
     // "player0y = 24" or "temp1 = 17" after it got other numbers, and the players of Blammo were placed off the screen now and then): it is turned off
     // after the kernel. (ldx: fast fetch never changes it.)
-    const callKernel = ` gosub ${TITLE_SCREEN_SUBROUTINE_NAME}${suffix}\n asm\n ifconst FASTFETCH\n ldx #255\n stx FASTFETCH\n endif\n@end\n`;
+    const callKernel = ` gosub ${TITLE_SCREEN_SUBROUTINE_NAME}${suffix}\n asm\n ifconst FASTFETCH\n ldx #255\n stx FASTFETCH\n endif\n@end\n` +
+      `${TITLE_ROW_STEPS_MARK}\n`;
     const kernelLines = barsUsed ?
       ' asm\n lda pfscore1\n pha\n lda pfscore2\n pha\n@end\n' + callKernel + ' asm\n pla\n sta pfscore2\n pla\n sta pfscore1\n@end\n' : callKernel;
     // Inside While title screen is showing the Title Screen loop draws (see generateGameLoopEvent): the block picks the page it draws from then on

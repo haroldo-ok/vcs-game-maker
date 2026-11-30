@@ -5,7 +5,8 @@ import {SUBROUTINE_END_MARK, subroutineEndLabel} from './return-kind';
 import {chipNoteRegister} from './dpcplus-audio';
 import {chunk} from 'lodash';
 
-import {findSongById, processSongsStorageDefaults, DEFAULT_PATTERN_STEPS, LENGTH_UNITS_PER_STEP, LANE_CHANNEL, songClips} from '../../blocks/music';
+import {findSongById, processSongsStorageDefaults, DEFAULT_PATTERN_STEPS, LENGTH_UNITS_PER_STEP, LANE_CHANNEL, songClips, clipParts,
+  cutPattern} from '../../blocks/music';
 import {functionCallDiscardVarName} from '../../blocks/function';
 import {processSoundEffectsStorageDefaults, DEFAULT_ARPEGGIO_DIVISION, DEFAULT_NOISE_PRIORITY} from '../../blocks/soundfx';
 import {MAX_DATA_TABLE_VALUES} from '../../blocks/data';
@@ -559,29 +560,26 @@ export const resolveNotePlayedInstruments = (workspace) => {
 // 25-of-them resource) - see arpApply in generateMusicChecks, which derives
 // them from base/interval on the spot, only on the rare frame a flip
 // actually lands on one of them.
-// Speed (0-15) and range (0-5) merged into one shared byte - speed | (range
-// << 4), the same layout the duration byte itself already uses for these
-// two fields (see eventsToPages) - saves a whole dev var per arpeggio
-// channel at essentially zero per-frame cost: range is only ever nonzero
-// when speed is too (see flattenPatternEvents, which defaults arpeggioRange to
-// 0 for any non-arpeggiating event), so testing "is this note arpeggiating
-// at all" against the WHOLE packed byte is exactly as correct as testing
-// speed alone - the hot per-frame check in arpApply doesn't need to mask
-// anything. Extracting just speed (packedVar & 15) or just range
-// (packedVar / 16, which cleanly drops the low nibble since speed never
-// exceeds 15) only happens on the rare frame a flip actually occurs.
-export const musicArpSpeedRangeVarName = (channel) => `musicCh${channel}ArpSpeedRange`;
+// The speed (0-15) and range (0-5) of the arpeggio, speed | (range << 4), are the instrument's line of _musicInstrArpSpeed
+// (musicInstrumentArpSpeedTableName), read by the channel's instrument byte when they are needed: no byte for them (there was one, a copy
+// made at each instrument change).
 // Counter (frame countdown, 0-MAX_ARPEGGIO_SPEED_FRAMES) and phase (which
 // note in the cycle, 0 - the longest ARPEGGIO_PHASE_SEQUENCES entry has 6
 // steps) used to be two separate dev vars - counter fits a nibble exactly
 // (0-15), phase comfortably fits the other one (0-5) - packed into one
-// shared byte the same way arpSpeedRangeVar/arpBaseIntervalVar already pack
+// shared byte the same way arpBaseIntervalVar packs
 // their  two fields each. Counter in the LOW nibble (every frame this
 // channel arpeggiates, it's decremented and compared - see arpApply's
 // hot-path checks, which only need a cheap "& 15"/no-shift-at-all), phase in
 // the HIGH nibble (only touched on the rare frame a flip actually happens,
 // so it can afford the "/16"/"*16" a nibble in that position needs).
 export const musicArpCounterPhaseVarName = (channel) => `musicCh${channel}ArpCounterPhase`;
+// The shared player's arpeggio (see buildSharedPlayer): the base pitch (bits 0-4) and the step of the arpeggio's pattern (bits 5-7, 7 when
+// the next note has to start it again: its instrument has another interval) in one byte, the interval being the instrument's (its line of
+// _musicInstrArpInterval); the frame countdown in the spare bits of the page/position/repeats byte (see musicSharedGroup), or in this byte
+// for it alone when they are not enough.
+export const musicArpBasePhaseVarName = (channel) => `musicCh${channel}ArpBasePhase`;
+export const musicArpCounterVarName = (channel) => `musicCh${channel}ArpCounter`;
 // Base (0-31) and interval (0-7) merged into one shared byte - base |
 // (interval << 5) - the exact same layout the AUDF data byte itself already
 // uses (see eventsToPages), so this is literally just stored as-is straight
@@ -726,6 +724,22 @@ export const musicJustStoppedSongVarName = () => 'musicJustStoppedSong';
 // by every song's  reset subroutine.
 export const musicSeqLenVarName = () => 'musicSeqLen';
 
+// The arpeggio's start at a song's start: its step 0 and its countdown 1. A channel of the shared player (see musicSharedGroup) has the
+// step in its pitch-and-step byte and the countdown in the spare bits of its page/position/repeats byte (posAdd: what the position's start
+// adds for it; the byte written whole when it holds no position) or in a byte for it alone; any other channel the counter/phase byte.
+const musicArpResetParts = (music, channel, resolveVar) => {
+  if (!music.channelHasArpeggio[channel]) return {arpReset: '', posAdd: 0};
+  if (!(music.shared && music.shared.channels.includes(`${channel}`))) {
+    return {arpReset: `${resolveVar(musicArpCounterPhaseVarName(channel))} = 1\n`, posAdd: 0};
+  }
+  const layout = music.shared.layout;
+  const basePhase = resolveVar(musicArpBasePhaseVarName(channel));
+  const stepReset = `${basePhase} = ${basePhase} & 31\n`;
+  if (layout.counterShift === null) return {arpReset: `${stepReset}${resolveVar(musicArpCounterVarName(channel))} = 1\n`, posAdd: 0};
+  if (layout.packed) return {arpReset: stepReset, posAdd: 1 << layout.counterShift};
+  return {arpReset: `${stepReset}${resolveVar(musicPosVarName(channel))} = ${1 << layout.counterShift}\n`, posAdd: 0};
+};
+
 // Builds a song's  reset subroutine body: resets every channel THAT SONG
 // uses (index/timer/page/sequence-position/arpeggio state, marked active),
 // and - only once relevant, see the two branches below - either shares this
@@ -766,16 +780,11 @@ const buildMusicPlayResetBody = (Blockly, song, music) => {
     // before).
     const seqRepeatReset = multiSeq && music.hasRepeats ?
       `${resolveVar(musicSeqRepeatVarName(channel))} = ${firstRepeats(song, channel)}\n` : '';
-    // Phase 0, counter 1 packed into one byte (see musicArpCounterPhaseVarName's
-    // comment - counter in the low nibble) - a plain "= 1" already leaves
-    // the high (phase) nibble zeroed too, same as the old two-statement
-    // version did.
-    const arpReset = music.channelHasArpeggio[channel] ?
-      `${resolveVar(musicArpCounterPhaseVarName(channel))} = 1\n` :
-      '';
+    // Phase 0, counter 1 (see musicArpResetParts).
+    const {arpReset, posAdd} = musicArpResetParts(music, channel, resolveVar);
     // (Packed: the page, position and repeats left in one byte.)
     const layout = music.posLayout[channel];
-    const positionReset = layout.packed ? `${resolveVar(musicPosVarName(channel))} = ${packedPosStart(song, channel, layout)}\n` :
+    const positionReset = layout.packed ? `${resolveVar(musicPosVarName(channel))} = ${packedPosStart(song, channel, layout) + posAdd}\n` :
       `${pageReset}${seqReset}${seqRepeatReset}`;
     return `${resolveRW(musicIndexVarName(channel)).write} = 0\n${positionReset}${arpReset}` +
       `${resolveVar(musicTimerVarName(channel))} = 1\n` +
@@ -799,11 +808,8 @@ const buildMusicPlaySongResetBody = (Blockly, song, music) => {
     if (!song.channelsUsed.has(Number(channel))) {
       return `${flagsVar}{${musicChannelActiveBit(channel)}} = 0\n`;
     }
-    // Phase 0, counter 1 packed into one byte - see buildMusicPlayResetBody's
-    // identical line.
-    const arpReset = music.channelHasArpeggio[channel] ?
-      `${resolveVar(musicArpCounterPhaseVarName(channel))} = 1\n` :
-      '';
+    // Phase 0, counter 1 (see musicArpResetParts).
+    const {arpReset, posAdd} = musicArpResetParts(music, channel, resolveVar);
     // Already packed for both channels (see resolveProjectMusic's
     // sequenceRepeatPacked) - a plain full overwrite, not a masked
     // per-nibble update, same reasoning as buildMusicPlayResetBody's
@@ -818,7 +824,7 @@ const buildMusicPlaySongResetBody = (Blockly, song, music) => {
       `${resolveRW(musicPageVarName(channel)).write} = ${song.channelStartPage[channel]}\n` : '';
     // (Packed: the page, position and repeats left in one byte.)
     const layout = music.posLayout[channel];
-    const positionReset = layout.packed ? `${resolveVar(musicPosVarName(channel))} = ${packedPosStart(song, channel, layout)}\n` :
+    const positionReset = layout.packed ? `${resolveVar(musicPosVarName(channel))} = ${packedPosStart(song, channel, layout) + posAdd}\n` :
       `${pageReset}${resolveVar(musicSeqPosVarName(channel))} = 0\n${seqRepeatReset}`;
     return `${resolveRW(musicIndexVarName(channel)).write} = 0\n` +
       positionReset +
@@ -910,7 +916,9 @@ export const musicChannelsUsedBySong = (song) => {
 };
 
 // What a song plays, pattern by pattern: one unit for each pattern its clips use, and for a pattern with rows set to "Any (lane)" one for
-// each lane it is on (those rows play on another channel there), {key, pattern, lane}. The key names the unit's data.
+// each lane it is on (those rows play on another channel there), {key, pattern, lane}. The key names the unit's data. A clip cut short (see
+// clipParts) plays a unit of the pattern cut where it ends (key: the pattern's and ~ the units it plays), after its whole plays if any.
+const cutUnitKey = (key, cutUnits) => `${key}~${cutUnits}`;
 const patternHasLaneRows = (pattern) => (pattern.tracks || []).some((track) => track.channel === LANE_CHANNEL && (track.notes || []).length);
 const unitKeyOf = (pattern, lane) => (patternHasLaneRows(pattern) ? `${pattern.id}@${lane}` : `${pattern.id}`);
 export const songUnits = (song) => {
@@ -919,7 +927,11 @@ export const songUnits = (song) => {
     const pattern = (song.patterns || []).find(({id}) => `${id}` === `${clip.patternId}`);
     if (!pattern) return;
     const key = unitKeyOf(pattern, clip.lane);
-    if (!units.has(key)) units.set(key, {key, pattern, lane: clip.lane});
+    const {whole, cutUnits} = clipParts(song, clip, pattern);
+    if (whole && !units.has(key)) units.set(key, {key, pattern, lane: clip.lane});
+    if (cutUnits && !units.has(cutUnitKey(key, cutUnits))) {
+      units.set(cutUnitKey(key, cutUnits), {key: cutUnitKey(key, cutUnits), pattern: cutPattern(pattern, cutUnits), lane: clip.lane});
+    }
   });
   return [...units.values()];
 };
@@ -1758,7 +1770,11 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
         .map((clip, sourceIndex) => ({...clip, sourceIndex, count: Math.min(MAX_SEQ_REPEAT_COUNT, clip.count),
           pattern: (song.patterns || []).find(({id: pid}) => `${pid}` === `${clip.patternId}`)}))
         .filter(({pattern}) => pattern)
-        .map((clip) => ({...clip, key: unitKeyOf(clip.pattern, clip.lane)}));
+        .map((clip) => {
+          const key = unitKeyOf(clip.pattern, clip.lane);
+          const {whole, cutUnits} = clipParts(song, clip, clip.pattern);
+          return {...clip, key, count: Math.min(MAX_SEQ_REPEAT_COUNT, whole), cutKey: cutUnits ? cutUnitKey(key, cutUnits) : null};
+        });
     // unitStartPage[channel][key] = which page (an index into the COMBINED channelPages array, spanning every included song) a unit's data
     // (a pattern as one of its clips plays it, see songUnits, or a rest) starts at.
     const unitStartPage = {};
@@ -1839,7 +1855,7 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
     let after = 0;
     const timeline = clips.map((clip, index) => {
       const start = placed ? Math.round(clip.start * stepFrames) : after;
-      const frames = (unitFrames[clip.key] || 0) * clip.count;
+      const frames = (unitFrames[clip.key] || 0) * clip.count + (clip.cutKey ? unitFrames[clip.cutKey] || 0 : 0);
       after = start + frames;
       return {clip, index, start, end: start + frames};
     });
@@ -1849,7 +1865,8 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
     // none, a clip of a song made before the playlist plays its silence there too unless a clip that plays at the same time has notes (so such a
     // song, with no clip at the same time as another, has every clip on every channel and the same tables as before), while a placed clip's time
     // there is part of a rest (fewer entries). Two clips with notes on one channel at the same time cannot both play there.
-    const hasNotes = (timed, channel) => !!(unitNotes[timed.clip.key] && unitNotes[timed.clip.key][channel]);
+    const hasNotes = (timed, channel) => [timed.clip.count ? timed.clip.key : null, timed.clip.cutKey].some((key) => key && unitNotes[key] &&
+      unitNotes[key][channel]);
     const overlap = (a, b) => a.start < b.end && b.start < a.end;
     const inOrder = timeline.slice().sort((a, b) => a.start - b.start || a.clip.lane - b.clip.lane || a.index - b.index);
     const entries = {};
@@ -1865,7 +1882,9 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
             'move one of them, or set its instruments to another channel.');
         }
         if (timed.start > cursor) list.push({rest: timed.start - cursor});
-        list.push({key: timed.clip.key, count: timed.clip.count, clipIndex: timed.index});
+        // (A clip cut short: its whole plays, then the cut one; the clip's events are told at the end of the last.)
+        if (timed.clip.count) list.push({key: timed.clip.key, count: timed.clip.count, ...(timed.clip.cutKey ? {} : {clipIndex: timed.index})});
+        if (timed.clip.cutKey) list.push({key: timed.clip.cutKey, count: 1, clipIndex: timed.index});
         cursor = timed.end;
       });
       if (songEnd > cursor) list.push({rest: songEnd - cursor});
@@ -2077,39 +2096,79 @@ export const musicSharedGroup = (music, config, soundMaxVolumeUsed) => {
   const seqBits = most('seqBits');
   const repBits = most('repBits');
   if (pageBits + seqBits + repBits > 8) return null;
-  return {channels, chip, layout: {packed: pageBits + seqBits + repBits > 0, pageBits, seqBits, repBits, seqShift: pageBits, repShift: pageBits + seqBits,
-    pageMask: (1 << pageBits) - 1, seqMask: ((1 << seqBits) - 1) << pageBits, repMask: ((1 << repBits) - 1) << (pageBits + seqBits)}};
+  // (Above those bits, when they fit: the arpeggio's countdown, 4 bits, and the length of the note being played, 2 bits: the resume after a
+  // sound effect reads the note from its start, the position less that. In the same bits when the channels from the first to the last with
+  // an arpeggio have no sound effect and the other way round (each channel uses only the one it has). When both do not fit, the one that
+  // saves more bytes; the other has a byte: the countdown, or the note's start.)
+  const used = pageBits + seqBits + repBits;
+  const has = (map) => channels.map((channel) => !!(map || {})[channel]);
+  const arpOn = has(music.channelHasArpeggio);
+  const resumeOn = has(music.channelHasSoundEffectDuration);
+  const span = (on) => (on.includes(true) ? [on.indexOf(true), on.lastIndexOf(true)] : null);
+  const within = (range, on) => !!range && on.some((value, slot) => value && slot >= range[0] && slot <= range[1]);
+  const arpAny = arpOn.includes(true);
+  const resumeAny = resumeOn.includes(true);
+  const apart = !within(span(arpOn), resumeOn) && !within(span(resumeOn), arpOn);
+  let counterShift = null;
+  let lenShift = null;
+  if (arpAny && resumeAny && apart && used + 4 <= 8) {
+    counterShift = used;
+    lenShift = used;
+  } else if (used + (arpAny ? 4 : 0) + (resumeAny ? 2 : 0) <= 8) {
+    counterShift = arpAny ? used : null;
+    lenShift = resumeAny ? used + (arpAny ? 4 : 0) : null;
+  } else if (arpAny && resumeAny) {
+    const arpCount = arpOn.filter(Boolean).length;
+    const resumeCount = resumeOn.filter(Boolean).length;
+    if (used + 4 <= 8 && arpCount >= resumeCount) counterShift = used;
+    else if (used + 2 <= 8) lenShift = used;
+    else if (used + 4 <= 8) counterShift = used;
+  }
+  return {channels, chip, layout: {packed: used > 0, pageBits, seqBits, repBits, seqShift: pageBits, repShift: pageBits + seqBits,
+    pageMask: (1 << pageBits) - 1, seqMask: ((1 << seqBits) - 1) << pageBits, repMask: ((1 << repBits) - 1) << (pageBits + seqBits),
+    counterShift, lenShift}};
 };
-// The shared player's fields, in the order of the block (each a byte for each channel of the group): the index in the page, the frames
-// left, the instrument, the page/position/repeats byte, where the note started and the sound effect's frames (for the resume after a sound
-// effect), the arpeggio's three bytes, the envelope's countdown and shape. Only the ones the music needs.
+// The shared player's fields (each a byte for each channel of the group, side by side): the index in the page, the frames left, the instrument,
+// the page/position/repeats byte, where the note started and the sound effect's frames (for the resume after a sound effect), the arpeggio's
+// two bytes, the envelope's countdown and shape. Only the ones the music needs, and each only for the channels from the first to the last that
+// need it (need: the map of the channels that do; see musicSharedFieldRange): the player reaches a channel outside them never (it tests X).
 const musicSharedFields = (music) => {
   const group = music.shared.channels;
   const any = (map) => group.some((channel) => (map || {})[channel]);
+  const tag = (need) => (field) => ({...field, need});
+  const L = music.shared.layout;
   return [
     {key: 'index', name: musicIndexVarName, text: (c) => `channel ${c}'s position within its current pattern`},
     {key: 'timer', name: musicTimerVarName, text: (c) => `channel ${c}'s frames-left-on-current-note countdown`},
     ...(music.instrumentBytes.length ? [{key: 'instrument', name: musicLastAudcVarName, text: (c) => `channel ${c}'s instrument line`}] : []),
-    ...(music.shared.layout.packed ? [{key: 'pos', name: musicPosVarName, text: (c) => `channel ${c}'s page, position in its list and repeats left, packed`}] : []),
+    ...(L.packed ? [{key: 'pos', name: musicPosVarName, text: (c) => `channel ${c}'s page, position in its list and repeats left, packed`}] :
+      L.counterShift !== null || L.lenShift !== null ? [tag(Object.fromEntries(group.map((channel) => [channel, !!((music.channelHasArpeggio || {})[channel] ||
+        (music.channelHasSoundEffectDuration || {})[channel])])))({key: 'pos', name: musicPosVarName,
+        text: (c) => `channel ${c}'s arpeggio countdown and the length of the note being played, packed`})] : []),
     ...(any(music.channelHasSoundEffectDuration) ? [
-      {key: 'start', name: musicStartVarName, text: (c) => `channel ${c}'s where the note being played starts in its data`},
+      ...(L.lenShift === null ? [{key: 'start', name: musicStartVarName, text: (c) => `channel ${c}'s where the note being played starts in its data`}] : []),
       {key: 'duration', name: (c) => `channnel${c}duration`, text: (c) => `frames left before AUDV${c} auto-silences`},
-    ] : []),
+    ].map(tag(music.channelHasSoundEffectDuration)) : []),
     ...(any(music.channelHasArpeggio) ? [
-      {key: 'arpSpeedRange', name: musicArpSpeedRangeVarName, text: (c) => `channel ${c}'s arpeggio: speed/range packed byte`},
-      {key: 'arpCounterPhase', name: musicArpCounterPhaseVarName, text: (c) => `channel ${c}'s arpeggio: frame countdown/cycle position packed byte`},
-      {key: 'arpBaseInterval', name: musicArpBaseIntervalVarName, text: (c) => `channel ${c}'s arpeggio: base note's pitch`},
-    ] : []),
+      {key: 'arpBasePhase', name: musicArpBasePhaseVarName, text: (c) => `channel ${c}'s arpeggio: base pitch and step, packed`},
+      ...(L.counterShift === null ? [{key: 'arpCounter', name: musicArpCounterVarName, text: (c) => `channel ${c}'s arpeggio: frame countdown`}] : []),
+    ].map(tag(music.channelHasArpeggio)) : []),
     ...(any(music.channelHasEnvelope) ? [
       {key: 'envelopeStage', name: (c) => `envelopeStage${c}`, text: (c) => `channel ${c}'s attack+decay frame countdown`},
       ...(envelopeFlatOn() ? [] : [{key: 'envelopeConfig', name: (c) => `envelopeConfig${c}`, text: (c) => `number of the volume shape channel ${c} plays (255 for none)`}]),
-    ] : []),
+    ].map(tag(music.channelHasEnvelope)) : []),
     // (The chip's: what its sound registers of the channel become, see generators/bbasic/dpcplus-audio.js.)
     ...(music.shared.chip ? [
       {key: 'audc', name: (c) => `dpcAudc${c}`, text: (c) => `channel ${c} waveform (AUDC)`},
       {key: 'audv', name: (c) => `dpcAudv${c}`, text: (c) => `channel ${c} volume (AUDV)`},
     ] : []),
   ];
+};
+// The places in the group (slots) a field has bytes for: from the first channel that needs it to the last (all of the group without need).
+const musicSharedFieldRange = (music, field) => {
+  const group = music.shared.channels;
+  const slots = group.map((channel, slot) => (!field.need || field.need[channel] ? slot : -1)).filter((slot) => slot !== -1);
+  return {lo: Math.min(...slots), hi: Math.max(...slots)};
 };
 export const reserveMusicDevVars = (reserveDevVar, reserveDevVarRW, music, musicEventFlags, shared = {}) => {
   if (!music) return;
@@ -2126,7 +2185,10 @@ export const reserveMusicDevVars = (reserveDevVar, reserveDevVarRW, music, music
     group.forEach((channel) => {
       music.posLayout[channel] = music.shared.layout;
     });
-    const blocks = musicSharedFields(music).map((field) => group.map((channel) => [field.name(channel), field.text(channel)]));
+    const blocks = musicSharedFields(music).map((field) => {
+      const {lo, hi} = musicSharedFieldRange(music, field);
+      return group.slice(lo, hi + 1).map((channel) => [field.name(channel), field.text(channel)]);
+    });
     blocks.forEach((block) => shared.reserveDevVarBlock(block));
     const names = blocks.flat();
     // (The read and write sides of these Superchip pairs are the same name: the bytes are in the block.)
@@ -2147,15 +2209,22 @@ export const reserveMusicDevVars = (reserveDevVar, reserveDevVarRW, music, music
     if (music.instrumentBytes.length) {
       reserveDevVarRW(musicLastAudcVarName(channel), 'this channel\'s last-played AUDC value');
     }
-    if (music.channelHasSoundEffectDuration[channel]) {
+    // (A TIA channel whose page/position/repeats byte has two bits to spare keeps the length of the note being played there instead, see
+    // the decode: the resume after a sound effect reads the note from the position less it.)
+    const layout = music.posLayout[channel];
+    const usedBits = layout.pageBits + layout.seqBits + layout.repBits;
+    if (music.channelHasSoundEffectDuration[channel] && layout.packed && !isChipChannel(channel) && usedBits + 2 <= 8) {
+      music.posLayout[channel] = {...layout, lenShift: usedBits};
+    } else if (music.channelHasSoundEffectDuration[channel]) {
       reserveDevVarRW(musicStartVarName(channel), 'this channel\'s where the note being played starts in its data');
     }
     // Only reserved for a channel with at least one arpeggiating note (see
     // musicChannelHasArpeggio/channelHasArpeggio) - per-channel gated so a
     // project that never touches arpeggio anywhere pays nothing extra for
     // it, same reasoning as musicLastAudcVarName just above.
+    // (The arpeggio's speed and range are read from the instrument's line of _musicInstrArpSpeed when they are needed, by the channel's
+    // instrument byte: no byte for them.)
     if (music.channelHasArpeggio[channel]) {
-      reserveDevVar(musicArpSpeedRangeVarName(channel), undefined, 'this channel\'s arpeggio: speed/range packed byte');
       reserveDevVar(musicArpCounterPhaseVarName(channel), undefined,
           'this channel\'s arpeggio: frame countdown/cycle position packed byte');
       reserveDevVar(musicArpBaseIntervalVarName(channel), undefined, 'this channel\'s arpeggio: base note\'s pitch');
@@ -3319,22 +3388,13 @@ export default (Blockly) => {
       // Only reserved/used for a channel with at least one arpeggiating note
       // (see musicChannelHasArpeggio) - all of these describe the CURRENTLY
       // PLAYING note (reset/recomputed at note-fetch time below), not the
-      // song as a whole. arpSpeedRangeVar packs speed (0-15, low nibble) and
-      // range (0-5, bits 4-6) into one shared byte, same layout the duration
-      // byte itself uses for these two fields (see eventsToPages) - saves a
-      // dev var per arpeggio channel (a hard-capped, project-wide, only
-      // 25-of-them resource). Speed comes from the shared instrument table
-      // (see buildInstrumentMarkerSubroutine below) rather than a per-note
-      // AUDC byte now (see musicLastAudcVarName's  comment on why AUDC
-      // moved there), so it's only ever refreshed on an actual instrument
-      // change, not every note - range still comes from the duration byte's
-      // bits 4-6 on every fetch (see durationRead below), same as
-      // before. arpBaseIntervalVar is base (0-31) | (interval << 5) - the
+      // song as a whole. The speed and range are the instrument's line of the speed table (read by instrumentVar when needed, see
+      // the comment above musicArpCounterPhaseVarName).
+      // arpBaseIntervalVar is base (0-31) | (interval << 5) - the
       // exact same layout the AUDF data byte itself uses, so it's stored
       // as-is straight from the fetched byte, no packing math needed.
       const hasArpeggio = music.channelHasArpeggio[channel];
       const hasEnvelope = music.channelHasEnvelope[channel];
-      const arpSpeedRangeVar = hasArpeggio ? resolveVar(musicArpSpeedRangeVarName(channel)) : null;
       const arpCounterPhaseVar = hasArpeggio ? resolveVar(musicArpCounterPhaseVarName(channel)) : null;
       const arpBaseIntervalVar = hasArpeggio ? resolveVar(musicArpBaseIntervalVarName(channel)) : null;
 
@@ -3436,9 +3496,8 @@ export default (Blockly) => {
         ` ${advanceIndex(1)}`,
         // The marker holds the index of the instrument line: what the notes after it have in common (the sound type, the volume, the
         // watch, the arpeggio) is read by that index when they are played (see the note lines below). The sound type goes to AUDC
-        // here, once for all of them, and the speed and range of the arpeggio to its byte.
+        // here, once for all of them (the arpeggio's speed and range are read from its line when needed).
         ` ${lastAudcVarWrite} = temp1`,
-        ...(hasArpeggio ? [` ${arpSpeedRangeVar} = ${musicInstrumentArpSpeedTableName()}[temp1]`] : []),
         ` temp1 = ${musicInstrumentTableName()}[temp1]`,
         ...suppressibleWrite('audc', ` AUDC${channel} = temp1`),
         ...pagedReadLines(tables, pageVar, indexVar, channel),
@@ -3544,10 +3603,11 @@ export default (Blockly) => {
         ` if temp2 = ${arpBaseIntervalVar} then goto _music${channel}_arp_samenote`,
         ' temp1 = temp1 & 31',
         ...suppressibleWrite('audf', ` AUDF${channel} = temp1`),
-        // Refilled from this note's speed (already in arpSpeedRangeVar's low bits, set when the instrument last changed), not a bare 1:
+        // Refilled from this note's speed (the low bits of the instrument's line of the speed table), not a bare 1:
         // a bare 1 counts down to the first flip in a single frame no matter the configured speed. A plain "= temp2" (not "|"/masked)
         // also resets the phase to 0 for free - temp2 is always 0-15, so the high (phase) nibble comes along zeroed.
-        ` temp2 = ${arpSpeedRangeVar} & 15`,
+        ...tableLookupAsm(musicInstrumentArpSpeedTableName(), instrumentVar, 'temp2'),
+        ' temp2 = temp2 & 15',
         ` ${arpCounterPhaseVar} = temp2`,
         `_music${channel}_arp_samenote`,
       ] : [];
@@ -3598,7 +3658,16 @@ export default (Blockly) => {
         'end',
       ];
       // Where the note being played starts, for the resume of a sound effect.
-      const startPair = hasSoundEffectDuration ? resolveRW(musicStartVarName(channel)) : null;
+      // (None for a channel of the shared player that keeps the length of the note instead, see musicSharedGroup.)
+      // (The length of the note in the bits of the page/position/repeats byte instead: see musicSharedGroup, and the reservation.)
+      const lenShiftOf = sharedSlot !== -1 ? music.shared.layout.lenShift : music.posLayout[channel].lenShift;
+      const channelLenShift = hasSoundEffectDuration && lenShiftOf !== undefined && lenShiftOf !== null ? lenShiftOf : null;
+      const startPair = hasSoundEffectDuration && channelLenShift === null ? resolveRW(musicStartVarName(channel)) : null;
+      // (At the note and the rest: the start from the stack, the position less it into the length's bits.)
+      const lenStoreLines = channelLenShift === null || sharedSlot !== -1 ? [] : [' asm', '       pla', '       eor #255', '       sec',
+        `       adc ${indexVar}`, ...Array(channelLenShift).fill('       asl'), '       sta temp1',
+        `       lda ${resolveVar(musicPosVarName(channel))}`, `       and #${255 & ~(3 << channelLenShift)}`, '       ora temp1',
+        `       sta ${resolveVar(musicPosVarName(channel))}`, 'end'];
       // The volume of the instrument into temp4 (until the note says another), for the chip's decode (the TIA's has it in its assembly).
       const defaultVolumeLines = volumeOverrides ? tableLookupAsm(musicInstrumentVolumeTableName(), instrumentVar, 'temp4') : [];
 
@@ -3690,7 +3759,8 @@ export default (Blockly) => {
           `       bne _music${channel}_arpa_timer`,
           `       jmp ._music${channel}_arp_skip`,
           `_music${channel}_arpa_timer`,
-          `       lda ${arpSpeedRangeVar}`,
+          `       ldx ${instrumentVar}`,
+          `       lda ${musicInstrumentArpSpeedTableName()},x`,
           '       sta temp3',
           `       bne _music${channel}_arpa_speed`,
           `       jmp ._music${channel}_arp_skip`,
@@ -3832,14 +3902,20 @@ export default (Blockly) => {
         ` AUDV${channel} = 0`,
         ` AUDF${channel} = 0`,
       ];
-      const tiaResumeLines = !startPair ? [] : [
-        ` temp1 = ${startPair.read}`,
+      // (A channel of the shared player with the note's length in its byte, see musicSharedGroup: the start is the position less it.)
+      const sharedLenShift = channelLenShift;
+      const startLines = (plusOne) => (sharedLenShift === null ? [` temp1 = ${startPair.read}${plusOne ? ' + 1' : ''}`] : [' asm',
+        `       lda ${resolveVar(musicPosVarName(channel))}`, ...Array(sharedLenShift).fill('       lsr'), '       and #3', '       sta temp1',
+        `       lda ${resolveRW(musicIndexVarName(channel)).read}`, '       sec', '       sbc temp1', ...(plusOne ? ['       clc', '       adc #1'] : []),
+        '       sta temp1', 'end']);
+      const tiaResumeLines = !startPair && sharedLenShift === null ? [] : [
+        ...startLines(false),
         ...resumeRead(),
         ...(instrumentVar ? tableLookupAsm(musicInstrumentVolumeTableName(), instrumentVar, 'temp4') : []),
         ...(volumeMarkers ? [
           ` if temp1 < ${VOLUME_MARKER_BASE} then goto _musicresume${channel}_novol`,
           ' temp4 = temp1 & 15',
-          ` temp1 = ${startPair.read} + 1`,
+          ...startLines(true),
           ...resumeRead(),
           `_musicresume${channel}_novol`,
         ] : []),
@@ -4130,6 +4206,7 @@ export default (Blockly) => {
           // tested once, at the note.
           ' asm',
           ...(startPair ? [`       lda ${indexVar}`, `       sta ${startPair.write}`] : []),
+          ...(lenStoreLines.length ? [`       lda ${indexVar}`, '       pha'] : []),
           ...(volumeMarkers ? [
             '       lda temp1', `       cmp #${VOLUME_MARKER_BASE}`, `       bcc ${asmLabel('novol')}`,
             '       and #15', '       sta temp4',
@@ -4171,11 +4248,13 @@ export default (Blockly) => {
           'end',
           ...(instrumentVar ? [
             `_music${channel}_note`,
+            ...lenStoreLines,
             ...watchLines('n'),
             ...tiaNoteLines,
             ` goto _music${channel}_skip`,
           ] : []),
           `_music${channel}_rest`,
+          ...lenStoreLines,
           ...tiaRestLines,
         ]),
         `_music${channel}_skip`,
@@ -4195,11 +4274,22 @@ export default (Blockly) => {
       const group = music.shared.channels;
       const n = group.length;
       const L = music.shared.layout;
-      const field = Object.fromEntries(musicSharedFields(music).map((f) => [f.key, resolveVar(f.name(group[0]))]));
+      const fields = musicSharedFields(music);
+      const range = Object.fromEntries(fields.map((f) => [f.key, musicSharedFieldRange(music, f)]));
+      const field = Object.fromEntries(fields.map((f) => [f.key, `${resolveVar(f.name(group[range[f.key].lo]))}${range[f.key].lo ? `-${range[f.key].lo}` : ''}`]));
+      // (Lines that go to the target when X is not in the field's range: a channel with no bytes of it. None when the field has them all.)
+      const outside = (key, target) => [...(range[key].lo > 0 ? [`cpx #${range[key].lo}`, `bcc ${target}`] : []),
+        ...(range[key].hi < group.length - 1 ? [`cpx #${range[key].hi + 1}`, `bcs ${target}`] : [])];
+      let gates = 0;
+      const gateLabel = () => `_musg_g${gates++}`;
       const anyOf = (map) => group.some((channel) => (map || {})[channel]);
       const instruments = !!field.instrument;
       const sfx = !!field.duration;
-      const arp = !!field.arpSpeedRange;
+      const arp = !!field.arpBasePhase;
+      // Where the arpeggio's countdown is (4 bits) and the length of the note being played (2 bits): their byte and shift.
+      const counterAt = arp ? (L.counterShift !== null ? {at: field.pos, shift: L.counterShift} : {at: field.arpCounter, shift: 0}) : null;
+      const lenAt = sfx && L.lenShift !== null ? {at: field.pos, shift: L.lenShift} : null;
+      const shiftUp = (count) => Array(count).fill('asl');
       const env = !!field.envelopeStage;
       const hasTuned = instruments && anyOf(music.channelHasTunedNotes);
       const hasFixed = instruments && anyOf(music.channelHasFixedNotes);
@@ -4213,7 +4303,12 @@ export default (Blockly) => {
       const label = (name) => `_musg_${name}`;
       const asm = (...lines) => lines.flat().map((line) => (/^_/.test(line) ? line : `       ${line}`));
       const setFlag = (varName, bit) => [`lda ${resolveVar(varName)}`, `ora #${bitMask(bit)}`, `sta ${resolveVar(varName)}`];
-      const sfxSkip = (target) => (sfx ? [`lda ${field.duration},x`, `bne ${target}`] : []);
+      const sfxSkip = (target) => {
+        if (!sfx) return [];
+        const past = gateLabel();
+        const test = outside('duration', past);
+        return [...test, `lda ${field.duration},x`, `bne ${target}`, ...(test.length ? [past] : [])];
+      };
       // Where the notes go: the TIA's registers (X the channel's), or the chip's: its waveform and volume bytes (fields of the block) and
       // its NOTE registers, from the group's first voice.
       const chip = !!music.shared.chip;
@@ -4245,7 +4340,8 @@ export default (Blockly) => {
                   `jsr ${label('fetch')}`,
                   `jmp ${next}`,
                   label(`step${slot}`),
-                  `lda ${field.arpSpeedRange},x`,
+                  `ldy ${field.instrument},x`,
+                  `lda ${musicInstrumentArpSpeedTableName()},y`,
                   `beq ${next}`,
                   `jsr ${label('arp')}`,
                 ] : [
@@ -4295,10 +4391,17 @@ export default (Blockly) => {
           ...(instruments ? [
             `cmp #${INSTRUMENT_CHANGE_SENTINEL}`,
             `bne ${label('mkenv')}`,
+            ...(arp ? (() => {
+              const past = gateLabel();
+              return [...outside('arpBasePhase', past),
+                `ldy ${field.instrument},x`, `lda ${musicInstrumentArpIntervalTableName()},y`, 'sta temp4',
+                'ldy temp2', `lda ${musicInstrumentArpIntervalTableName()},y`, 'cmp temp4', `beq ${past}`,
+                `lda ${field.arpBasePhase},x`, 'ora #$E0', `sta ${field.arpBasePhase},x`,
+                past];
+            })() : []),
             'lda temp2',
             `sta ${field.instrument},x`,
             'tay',
-            ...(arp ? [`lda ${musicInstrumentArpSpeedTableName()},y`, `sta ${field.arpSpeedRange},x`] : []),
             ...sfxSkip(label('mknext')),
             `lda ${musicInstrumentTableName()},y`,
             `sta ${reg.audc}`,
@@ -4498,35 +4601,59 @@ export default (Blockly) => {
       const volumeLoad = volumeOverrides ? ['lda temp4'] : [`ldy ${field.instrument},x`, `lda ${musicInstrumentVolumeTableName()},y`];
       // A note: the volume and the pitch (the first pitch of an arpeggio: its base note and interval kept, the phase started again unless it
       // is the note it already plays), unless a sound effect holds the channel.
+      // (The note's start from the stack: its length, the position less it, into the length's bits, for the channels with a sound effect.)
+      const lenLines = () => {
+        if (!lenAt) return [];
+        const past = gateLabel();
+        return ['pla', ...outside('duration', past), 'eor #255', 'sec', `adc ${field.index},x`, ...shiftUp(lenAt.shift), 'sta temp1',
+          `lda ${lenAt.at},x`, `and #${255 & ~(3 << lenAt.shift)}`, 'ora temp1', `sta ${lenAt.at},x`, past];
+      };
       const noteCode = !instruments ? [] : [
         label('note'),
+        ...lenLines(),
         ...watchLines,
         ...sfxSkip(label('notesup')),
         ...volumeLoad,
         `sta ${reg.audv}`,
         ...(arp ? [
           label('notesup'),
-          `lda ${field.arpBaseInterval},x`,
-          'sta temp2',
+          ...outside('arpBasePhase', label('plainnote')),
           'lda temp5',
           'and #31',
           'sta temp1',
-          `ldy ${field.instrument},x`,
-          `lda ${musicInstrumentArpIntervalTableName()},y`,
-          'ora temp1',
-          `sta ${field.arpBaseInterval},x`,
-          'cmp temp2',
-          `beq ${label('samenote')}`,
-          ...sfxSkip(label('arpsup')),
-          `lda ${field.arpBaseInterval},x`,
+          `lda ${field.arpBasePhase},x`,
           'and #31',
+          'cmp temp1',
+          `bne ${label('arpnew')}`,
+          `lda ${field.arpBasePhase},x`,
+          'cmp #$E0',
+          `bcc ${label('samenote')}`,
+          label('arpnew'),
+          'lda temp1',
+          `sta ${field.arpBasePhase},x`,
+          ...sfxSkip(label('arpsup')),
+          'lda temp1',
           `sta ${reg.audf}`,
           label('arpsup'),
-          `lda ${field.arpSpeedRange},x`,
+          `ldy ${field.instrument},x`,
+          `lda ${musicInstrumentArpSpeedTableName()},y`,
           'and #15',
-          `sta ${field.arpCounterPhase},x`,
+          ...shiftUp(counterAt ? counterAt.shift : 0),
+          'sta temp1',
+          `lda ${counterAt ? counterAt.at : ''},x`,
+          `and #${255 & ~(15 << (counterAt ? counterAt.shift : 0))}`,
+          'ora temp1',
+          `sta ${counterAt ? counterAt.at : ''},x`,
           label('samenote'),
           'rts',
+          ...(outside('arpBasePhase', label('plainnote')).length ? [
+            label('plainnote'),
+            ...sfxSkip(label('plainsup')),
+            'lda temp5',
+            `sta ${reg.audf}`,
+            label('plainsup'),
+            'rts',
+          ] : []),
         ] : [
           'lda temp5',
           `sta ${reg.audf}`,
@@ -4596,7 +4723,12 @@ export default (Blockly) => {
       );
       const decode = chip ? chipDecode : asm(
           label('decode'),
-          ...(sfx ? [`lda ${field.index},x`, `sta ${field.start},x`] : []),
+          ...(sfx && lenAt ? [`lda ${field.index},x`, 'pha'] : []),
+          ...(sfx && !lenAt ? (() => {
+            const past = gateLabel();
+            const test = outside('start', past);
+            return [...test, `lda ${field.index},x`, `sta ${field.start},x`, ...(test.length ? [past] : [])];
+          })() : []),
           ...(volumeMarkers ? [
             'lda temp1', `cmp #${VOLUME_MARKER_BASE}`, `bcc ${label('novol')}`,
             'and #15', 'sta temp4',
@@ -4641,6 +4773,7 @@ export default (Blockly) => {
           ] : [`jmp ${label('rest')}`]),
           ...noteCode,
           label('rest'),
+          ...lenLines(),
           ...sfxSkip(label('restsup')),
           'lda #0',
           `sta ${reg.audv}`,
@@ -4656,13 +4789,17 @@ export default (Blockly) => {
           label('arp'),
           'sta temp3',
           ...sfxSkip(label('arpret')),
-          `dec ${field.arpCounterPhase},x`,
-          `lda ${field.arpCounterPhase},x`,
-          'and #15',
+          // (Step 7: an instrument with another interval came, the next note starts the arpeggio again; until then it waits.)
+          `lda ${field.arpBasePhase},x`,
+          'cmp #$E0',
+          `bcs ${label('arpret')}`,
+          `lda ${counterAt.at},x`, 'sec', `sbc #${1 << counterAt.shift}`, `sta ${counterAt.at},x`,
+          `and #${15 << counterAt.shift}`,
           `bne ${label('arpret')}`,
-          'lda temp3', 'and #15', 'sta temp2',
-          `lda ${field.arpCounterPhase},x`, 'clc', 'adc #16', 'ora temp2', `sta ${field.arpCounterPhase},x`,
-          'lsr', 'lsr', 'lsr', 'lsr', 'sta temp1',
+          'lda temp3', 'and #15', ...shiftUp(counterAt.shift), 'sta temp2',
+          `lda ${counterAt.at},x`, 'ora temp2', `sta ${counterAt.at},x`,
+          `lda ${field.arpBasePhase},x`, 'clc', 'adc #32', `sta ${field.arpBasePhase},x`,
+          'lsr', 'lsr', 'lsr', 'lsr', 'lsr', 'sta temp1',
           'lda temp3', 'lsr', 'lsr', 'lsr', 'lsr', 'tay',
           `cpy #${ARPEGGIO_PHASE_SEQUENCES.length}`,
           `bcc ${label('arprange')}`,
@@ -4671,7 +4808,7 @@ export default (Blockly) => {
           'lda temp1',
           `cmp ${musicArpLengthTableName()},y`,
           `bcc ${label('arpphase')}`,
-          `lda ${field.arpCounterPhase},x`, 'and #15', `sta ${field.arpCounterPhase},x`,
+          `lda ${field.arpBasePhase},x`, 'and #31', `sta ${field.arpBasePhase},x`,
           'lda #0',
           label('arpphase'),
           'clc',
@@ -4679,10 +4816,10 @@ export default (Blockly) => {
           'tay',
           `lda ${musicArpTokenTableName()},y`,
           'sta temp2',
-          `lda ${field.arpBaseInterval},x`, 'and #31', 'sta temp1',
+          `lda ${field.arpBasePhase},x`, 'and #31', 'sta temp1',
           'lsr temp2',
           `bcc ${label('arpbase')}`,
-          `lda ${field.arpBaseInterval},x`, 'lsr', 'lsr', 'lsr', 'lsr', 'lsr', 'sta temp3',
+          `ldy ${field.instrument},x`, `lda ${musicInstrumentArpIntervalTableName()},y`, 'lsr', 'lsr', 'lsr', 'lsr', 'lsr', 'sta temp3',
           'lda temp1', 'sec', 'sbc temp3', 'sta temp1',
           label('arpbase'),
           'lsr temp2',

@@ -5621,6 +5621,10 @@ Blockly.BBasic.finish = function(code) {
     }
     generated = lines.join('\n');
   }
+  // (After each title screen frame: the row steps the setup wrote, again, see TITLE_ROW_STEPS_MARK; nothing when they are written before
+  // every drawscreen. The whole line, at whatever indent normalizeIndents gave it: a part of the indent left would go on the next line.)
+  const rowStepsAgain = generatedDpcPlusColorPrimingOnce.trim() ? `${generatedDpcPlusColorPrimingOnce.replace(/\n+$/, '')}\n` : '';
+  generated = generated.replace(new RegExp(`^[ \\t]*${TITLE_ROW_STEPS_MARK.trim()}\\n`, 'gm'), () => rowStepsAgain);
   const withScrollFlags = standardPfscrollFlags(generated);
   return dpcAudioNames ? redirectSoundRegisters(withScrollFlags, dpcAudioNames) : withScrollFlags;
 };
@@ -10290,7 +10294,7 @@ import spriteOverlap from './bbasic/sprite-overlap-block';
 import subroutine from './bbasic/subroutine';
 import text from './bbasic/text';
 import textMinikernel from './bbasic/text-minikernel';
-import titlescreen, {TITLE_SCREEN_SUBROUTINE_NAME, TITLE_FADE_CHECKS_NAME, isInsideTitleShowing} from './bbasic/titlescreen';
+import titlescreen, {TITLE_SCREEN_SUBROUTINE_NAME, TITLE_FADE_CHECKS_NAME, TITLE_ROW_STEPS_MARK, isInsideTitleShowing} from './bbasic/titlescreen';
 import variables from './bbasic/variables';
 import {findGameplayOnlyNames} from '../utils/title-liveness';
 import {dpcTileMarker} from '../utils/dpc-tile';
