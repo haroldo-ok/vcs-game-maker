@@ -101,23 +101,23 @@
 
     <section class="downloads" id="download">
       <h2>Download VCS GAME MAKER</h2>
-      <p class="count" id="dl-version">Version 0.55.1</p>
+      <p class="count" id="dl-version">Version 0.55.2</p>
       <div class="dl-groups">
         <div class="dl-group">
           <p class="dl-title">Windows</p>
-          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.1/VCS-Game-Maker-0.55.1-Windows-Setup.msi" data-asset="Windows-Setup.msi">Intel / AMD (installer)</a>
-          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.1/VCS-Game-Maker-0.55.1-Windows-arm64-Setup.msi" data-asset="Windows-arm64-Setup.msi">ARM (installer)</a>
+          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.2/VCS-Game-Maker-0.55.2-Windows-Setup.msi" data-asset="Windows-Setup.msi">Intel / AMD (installer)</a>
+          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.2/VCS-Game-Maker-0.55.2-Windows-arm64-Setup.msi" data-asset="Windows-arm64-Setup.msi">ARM (installer)</a>
         </div>
         <div class="dl-group">
           <p class="dl-title">macOS</p>
-          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.1/VCS-Game-Maker-0.55.1-macOS-arm64.dmg" data-asset="macOS-arm64.dmg">Apple silicon (dmg)</a>
-          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.1/VCS-Game-Maker-0.55.1-macOS-x64.dmg" data-asset="macOS-x64.dmg">Intel (dmg)</a>
+          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.2/VCS-Game-Maker-0.55.2-macOS-arm64.dmg" data-asset="macOS-arm64.dmg">Apple silicon (dmg)</a>
+          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.2/VCS-Game-Maker-0.55.2-macOS-x64.dmg" data-asset="macOS-x64.dmg">Intel (dmg)</a>
         </div>
         <div class="dl-group">
           <p class="dl-title">Linux</p>
-          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.1/VCS-Game-Maker-0.55.1-Linux-x64.AppImage.tar.gz" data-asset="Linux-x64.AppImage.tar.gz">Intel / AMD (AppImage)</a>
-          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.1/VCS-Game-Maker-0.55.1-Linux-arm64.AppImage.tar.gz" data-asset="Linux-arm64.AppImage.tar.gz">ARM (AppImage)</a>
-          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.1/VCS-Game-Maker-0.55.1-Linux-x64-VCS-portable.tar.gz" data-asset="Linux-x64-VCS-portable.tar.gz">2021 VCS (portable)</a>
+          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.2/VCS-Game-Maker-0.55.2-Linux-x64.AppImage.tar.gz" data-asset="Linux-x64.AppImage.tar.gz">Intel / AMD (AppImage)</a>
+          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.2/VCS-Game-Maker-0.55.2-Linux-arm64.AppImage.tar.gz" data-asset="Linux-arm64.AppImage.tar.gz">ARM (AppImage)</a>
+          <a class="button" href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/download/0.55.2/VCS-Game-Maker-0.55.2-Linux-x64-VCS-portable.tar.gz" data-asset="Linux-x64-VCS-portable.tar.gz">2021 VCS (portable)</a>
         </div>
       </div>
     </section>
@@ -226,7 +226,7 @@
     <section class="feature" id="text">
       <h2>Text &amp; scores</h2>
       <div class="text">
-        <p>The <a href="https://forums.atariage.com/topic/287652-text-minikernel/">Text minikernel</a> shows messages on screen, by text name or ID. VCS Game Maker additions include up to 2 lines of text on-screen with independent line colors, scrolling text, and multi-line dialog text up to 255 characters long.</p>
+        <p>The <a href="https://forums.atariage.com/topic/287652-text-minikernel/">Text minikernel</a> shows messages on screen, by text name or ID. VCS Game Maker additions include up to 2 lines of text on-screen with independent line colors, scrolling text, multi-line dialog text, and room for about 180 one-line messages in a project (past 256 characters the text is kept in pages).</p>
         <p>The score is a six-digit display (or five, if you prefer) that your blocks can set, add to and read. Pick a built-in font, a compact Squish font that frees room for the text rows, or draw custom digits, and give the score row a background color that can differ from the playfield's.</p>
       </div>
       <img src="shot-text.jpg" alt="The Text tab of VCS Game Maker, with the text messages the game can show.">
@@ -234,7 +234,9 @@
 
     <section class="feature wide" id="updates">
       <h2>Latest updates</h2>
-      <p><strong>Version 0.55.1</strong> (<a href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/latest">release page</a>)</p>
+      <p><strong>Version 0.55.2</strong> (<a href="https://github.com/AbstractPolygon/vcs-game-maker-absply/releases/latest">release page</a>)</p>
+      <p>The music sequencer is a playlist: a lane for each channel (2 on standard and PXE, 4 on DPC+) with pattern clips to drag, repeat and cut, a toolbar like the pattern editor's and a playhead, played by one shared player with fewer cycles, bytes and variables. Scene cards get named points (with Scene point X / Y and Move sprite to scene point blocks), triggers that set up a scene and place sprites at its points, and sprites shown only when a variable passes a test. A project's text can go past 256 characters, up to about 180 one-line messages. Data table text cards are listed by Text tab folder. Fixed: Show text with ID projects that went past 256 characters, a DPC+ title text card with a second row a line too low, overlapping typed-in and scrolling messages, and the DPC+ playfield rows after a two-tone title graphic.</p>
+      <p><strong>Version 0.55.1</strong></p>
       <p>A Colliding sprite choice in 22 more blocks (Player and Missile position, size and look, Seek to, Gravity, Bounce, Stop fire, Accelerate, Decelerate, Scroll with playfield), and a Player sprites choice in the When ... collide and Collided blocks that checks only the players. A When ... collide block for several sprites makes its blocks once, with one piece of code for every sprite where that is smaller. On the Title tab, copy, cut, paste, delete and Flip take the ball along. DPC+ ROMs are smaller (Bricks about 250 bytes). Fixed: Undo after moving to another tab, floating pixels on terrain overhangs, DPC+ builds with a circle and a draw speed, or with backgrounds kept as runs, and missiles fired after the title screen.</p>
       <p><strong>Version 0.55.0</strong></p>
       <p>Harmony Cart support: a Harmony icon on the emulator toolbar writes the ROM into the cart over USB, saves it to the SD card with the right extension (or as autorom.bin for the Atari 2600+ / 7800+), or updates the BIOS. The Draw blocks share one drawing engine that spreads big shapes over frames, with new Playfield fill, Set playfield draw speed and Playfield gravity blocks, a circle that stays round on short rows, and terrain overhangs on both sides. The Gravity block can stop flush on the playfield and use the sprite's drawn width, and a new When collision block runs once when a collision starts. A project can switch between several score layouts while it runs, with new Score left and Score right value blocks. On the title screen: a While title screen is showing block, two-tone 48x2 graphics, and a ball that can move and change color on every row. Single-height sprites on DPC+ and PXE, palette cycling blocks, selecting and deleting several frames at once, copy and paste of pixels between canvases, and one Undo list for every canvas of a tab. Games run faster (Bricks' game logic went from about 1757 to about 1510 cycles a frame) and builds are faster on every bankswitched ROM. Fixed: the DPC+ screen rolling when the timer ran out on a sprite line, a DPC+ stack overflow, Run once firing again on PXE, and several title screen and build problems.</p>
