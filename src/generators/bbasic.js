@@ -24,7 +24,7 @@ import {sumBy, chunk} from 'lodash';
 import {appendCompileLog, appendCompileLogOnce, useBackgroundsStorage, useConfigurationStorage, useDataTablesStorage,
   usePlayerAnimationsStorage, useSongsStorage, useTitleScreenStorage} from '../hooks/project';
 import {processSongsStorageDefaults} from '../blocks/music';
-import {getRelocationBanks} from '../hooks/relocation-banks';
+import {getRelocationBanks, setRelocationBank} from '../hooks/relocation-banks';
 import {DEFAULT_ROW_COLOR, DEFAULT_BK_ROW_COLOR, processBackgroundStorageDefaults,
   backgroundFadeTimerVarName, backgroundFadePaceVarName, backgroundFadeTargetVarName,
   fadeFlagsVarName, fadeActiveBit, backgroundFadeFinishedBit, backgroundFadeWatchKey, FADE_FLAGS_REGISTER_GROUPS,
@@ -2633,8 +2633,10 @@ Blockly.BBasic.init = function(workspace) {
   // by hand against the real usage guidelines these variables come with
   // (see reserveDevVarRW's  comment for the full list) - never a
   // for/next counter, an on...goto target, or fixed-point/16-bit math.
+  // (The far reads of the data tables use the result variable and the first argument too: see registerFarDataTable in generators/bbasic/data.js.)
+  const dataTableFarUsed = !isPxe(config) && !!this.dataTableFarSet && this.dataTableFarSet.size > 0;
   if (this.functionCallStatementUsed || this.dataBitDispatchByIdUsed ||
-      this.dataElementDispatchByIdUsed ||
+      this.dataElementDispatchByIdUsed || dataTableFarUsed ||
       this.musicSongPlayingByNumberUsed || this.textShowByIdUsed) {
     reserveDevVarRW(functionCallDiscardVarName(),
         'a just-called Function\'s return value (bare statement call, a Data table element/bit ' +
@@ -2650,8 +2652,10 @@ Blockly.BBasic.init = function(workspace) {
   // once, read back immediately, never held across another nested call"
   // lifetime functionCallDiscardVarName's  comment documents); the "bit"
   // arg only exists for data_get_bit_by_id's  dynamic path.
+  if (this.dataElementDispatchByIdUsed || this.dataBitDispatchByIdUsed || dataTableFarUsed) {
+    reserveDevVarRW(dataDispatchArg1VarName(), 'a Data table element/bit lookup by runtime id: the table id argument; the index of a far read');
+  }
   if (this.dataElementDispatchByIdUsed || this.dataBitDispatchByIdUsed) {
-    reserveDevVarRW(dataDispatchArg1VarName(), 'a Data table element/bit lookup by runtime id: the table id argument');
     reserveDevVarRW(dataDispatchArg2VarName(), 'a Data table element/bit lookup by runtime id: the index argument');
   }
   if (this.dataBitDispatchByIdUsed) {
@@ -4451,6 +4455,12 @@ Blockly.BBasic.init = function(workspace) {
   // body, populated as subroutine_define blocks are walked, then spliced
   // into their  section by generateSubroutines() below.
   this.subroutines = {};
+  // Lines written after a subroutine's return, inside its unit (the bytes of a far data table, see registerFarDataTable in generators/bbasic/data.js), and
+  // the reads of each data table by bank, for the plan of the far tables (planFarDataTables). The far tables themselves (dataTableFarSet) are kept from
+  // one compile to the next: the plan sets them.
+  this.subroutineTrailers = {};
+  this.dataTableReadCounts = {};
+  this.farDataTablesCalled = new Set();
 
   // The digits of the DPC+ secondary score font: data in whichever bank has room (the kernel's bank has none).
   if (this.dpcPlusSecondaryScoreFont) {
@@ -4659,7 +4669,7 @@ Blockly.BBasic.getSubroutineNames = function() {
 // estimateGraphicsUnitSize.
 Blockly.BBasic.estimateSubroutineSize = function(name) {
   // (Less the tiles of the playfield tilemap, which are moved out of the subroutine into the graphics bank: see bbasic/pf-tiles.js.)
-  return withoutTileData(Blockly.BBasic.subroutines[name] || '').length;
+  return withoutTileData(Blockly.BBasic.subroutines[name] || '').length + ((Blockly.BBasic.subroutineTrailers || {})[name] || '').length;
 };
 
 // Same idea as getSubroutineBank, for user-defined functions (see
@@ -9203,6 +9213,49 @@ Blockly.BBasic.linkDataTablesToBackgrounds = function() {
   });
 };
 
+// Which data tables are read far (see registerFarDataTable in generators/bbasic/data.js), from the reads the last compile counted: a table read from code in
+// more than one bank, kept in the bank with the most reads (the others read it through its subroutine), instead of a copy in each; and with firstBankOut
+// (hooks/rom.js sets it when the main bank does not fit) also a table the main bank reads, kept in the bank other than the main one with the most reads, or
+// left to the bank planner when only the main bank reads it. A table that is also a background's level data (linkDataTablesToBackgrounds) is left as it is.
+// The bank a table starts in is given to its subroutine's unit only when the planner has not placed it. Returns whether anything changed (the code must then
+// be made again). Not on PXE (no banks).
+Blockly.BBasic.planFarDataTables = function(firstBankOut) {
+  const config = (useConfigurationStorage() && useConfigurationStorage().value) || {};
+  const before = this.dataTableFarSet || new Set();
+  if (isPxe(config) || !(BANK_COUNT_BY_ROMSIZE_MINI[config.kernel === 'dpcplus' ? 'dpcplus' : config.romSize] > 1)) {
+    this.dataTableFarSet = new Set();
+    return before.size > 0;
+  }
+  const primary = this.primaryBank();
+  const backgroundNames = new Set(((this.getBackgroundsData() || {}).backgrounds || []).map((bg) => (bg.name || '').trim()).filter(Boolean));
+  const tables = ((Blockly.BBasic.getDataTablesData() || {}).dataTables || []);
+  const linked = new Set(tables.filter((table) => backgroundNames.has((table.name || '').trim())).map((table) => String(table.id)));
+  const counts = this.dataTableReadCounts || {};
+  const homes = new Map();
+  Object.entries(counts).forEach(([id, perBank]) => {
+    if (linked.has(String(id))) return;
+    const banks = Object.keys(perBank).map(Number);
+    if (banks.length < 2 && !(firstBankOut && perBank[primary])) return;
+    const ranked = banks.filter((bank) => !firstBankOut || bank !== primary)
+        .sort((a, b) => perBank[b] - perBank[a] || (a === primary) - (b === primary) || a - b);
+    homes.set(String(id), ranked.length ? ranked[0] : null);
+  });
+  const after = new Set(homes.keys());
+  let changed = after.size !== before.size || [...after].some((id) => !before.has(id));
+  this.dataTableFarSet = after;
+  // (Once the planner has placed a table's unit, it is the planner's: it counts the reads of the table as calls of its subroutine (see callCounts in
+  // utils/call-scan.js) and can move the table with the code that reads it (see planBankPacking in utils/bank-packer.js), and with firstBankOut it
+  // does not put the table in the main bank (planLayoutFromMeasurement in hooks/rom.js).)
+  const placed = getRelocationBanks().subroutineBanks || {};
+  homes.forEach((home, id) => {
+    const name = dataTableFarName(Blockly, id);
+    if (home === null || placed[name] !== undefined) return;
+    setRelocationBank('subroutineBanks', name, home);
+    changed = true;
+  });
+  return changed;
+};
+
 // batari Basic's "data" statement declares a read-only ROM table, not
 // executable code - unlike playfield/pfcolors blocks, which are only safe
 // because generateBackgrounds() guards them with a runtime "goto" so they're
@@ -9236,6 +9289,8 @@ Blockly.BBasic.generateDataTables = function(bank) {
         const usage = Blockly.BBasic.dataTableBankUsage[table.id];
         return !!usage && usage.has(bank);
       })
+      // (A far table is written with its subroutine: see registerFarDataTable in generators/bbasic/data.js.)
+      .filter((table) => !Blockly.BBasic.subroutines[dataTableFarName(Blockly, table.id)])
       .map((table) => {
         const name = dataTableSymbolName(table, bank);
         // Formatted (decimal literal, an 8-bit %binary literal, or a
@@ -9251,13 +9306,7 @@ Blockly.BBasic.generateDataTables = function(bank) {
         // (compiled a real ROM with both in one row before this was built);
         // $hex uses the exact same DASM numeric-literal syntax math_number's
         // hex support already relies on (see generators/bbasic/math.js).
-        const formatted = table.values.map((value, i) => {
-          const clamped = Math.max(0, Math.min(255, Math.round(Number(value) || 0)));
-          const format = (table.valueFormats && table.valueFormats[i]) || 'dec';
-          if (format === 'bin') return `%${clamped.toString(2).padStart(8, '0')}`;
-          if (format === 'hex') return `$${clamped.toString(16).padStart(2, '0').toUpperCase()}`;
-          return `${clamped}`;
-        });
+        const formatted = formatDataTableValues(table);
         const rows = chunk(formatted, 16).map((row) => '  ' + row.join(', '));
         return ` data ${name}\n${rows.join('\n')}\nend`;
       })
@@ -9271,10 +9320,13 @@ Blockly.BBasic.generateDataTables = function(bank) {
 // entry needs its  normalizeIndents() pass.
 // (The return at the end is marked for narrowSubroutineReturns, which makes it a return thisbank or otherbank when it can. A label after it, no bytes,
 // gives the bank planner the size of the subroutine wherever it is: see unitEndLabels in hooks/rom.js.)
+// (A far data table's subroutine that no read calls keeps only its label, return and table, for the bank planner: see registerFarDataTable.)
 const generateSubroutineBody = (name, body) => Blockly.BBasic.normalizeIndents([
   `@${name}`,
-  body,
+  ...((Blockly.BBasic.subroutineTrailers || {})[name] && !(Blockly.BBasic.farDataTablesCalled || new Set()).has(name) ? [] : [body]),
   `return ${SUBROUTINE_END_MARK} ${name}`,
+  // (Bytes kept with the subroutine, after its return: see subroutineTrailers.)
+  ...((Blockly.BBasic.subroutineTrailers || {})[name] ? [Blockly.BBasic.subroutineTrailers[name]] : []),
   `@${subroutineEndLabel(name)}`,
 ].join('\n'));
 
@@ -10305,7 +10357,7 @@ import {resolveCollidingMarks} from './bbasic/colliding-index';
 import color from './bbasic/color';
 import colour from './bbasic/colour';
 import data, {dataDispatchArg1VarName, dataDispatchArg2VarName,
-  dataBitDispatchArg3VarName} from './bbasic/data';
+  dataBitDispatchArg3VarName, dataTableFarName, formatDataTableValues} from './bbasic/data';
 import event, {everyFramesMask, everyFramesVarName} from './bbasic/event';
 import functionGenerators from './bbasic/function';
 import input from './bbasic/input';

@@ -127,8 +127,12 @@ const withHeadlessWorkspace = (callback, xmlOverride) => {
 // The generated bBasic bakes in the backgrounds, animations and score font read
 // from storage, so it has to be regenerated from the current project at build
 // time; a graphics edit alone would otherwise leave the cached code stale.
-const regenerateCode = (xmlOverride) =>
-  withHeadlessWorkspace((workspace) => BlocklyBB.workspaceToCode(workspace), xmlOverride);
+// (Made again when the plan of the far data tables changes with what this pass read: see planFarDataTables in generators/bbasic.js.)
+const regenerateCode = (xmlOverride) => {
+  const generate = () => withHeadlessWorkspace((workspace) => BlocklyBB.workspaceToCode(workspace), xmlOverride);
+  const code = generate();
+  return BlocklyBB.planFarDataTables && BlocklyBB.planFarDataTables(!!BlocklyBB.dataTablesFirstBankOut) ? generate() : code;
+};
 
 // The Generated tab builds the code of the stored project when it opens, if the project changed (see hooks/generated.js).
 setGeneratedCodeBuilder(() => regenerateCode());
@@ -1430,7 +1434,10 @@ const planLayoutFromMeasurement = (measured, config, reservedMusicBank, maxBanks
     const weight = calledOnlyByUnits(unit, unitOnly) ? 1 : planWeight(unit.passFrequency);
     units.push({key: `${unit.kind}:${unit.name}`, unit, bank, size, settled, frequency: unit.passFrequency, weight,
       // (The Title Screen Kernel of the standard kernel, which its documentation asks a bank to itself for, is not put in the main bank or with other units.)
-      apart: bankSizeKeyFor(config) !== 'dpcplus' && unit.kind === 'subroutineBanks' && unit.name === TITLE_SCREEN_SUBROUTINE_NAME});
+      apart: bankSizeKeyFor(config) !== 'dpcplus' && unit.kind === 'subroutineBanks' && unit.name === TITLE_SCREEN_SUBROUTINE_NAME,
+      // (The data tables are kept out of the main bank when it did not fit with them (dataTablesFirstBankOut): a far table's subroutine, the one with its
+      // bytes after its return, is not put there.)
+      notMain: !!BlocklyBB.dataTablesFirstBankOut && unit.kind === 'subroutineBanks' && !!(BlocklyBB.subroutineTrailers || {})[unit.name]});
   });
   // Which units call which (by the names of their parts in the code), each call with what it costs across banks: how often the less frequent of the two runs.
   const unitOfName = new Map();
@@ -1479,7 +1486,13 @@ const planLayoutFromMeasurement = (measured, config, reservedMusicBank, maxBanks
     membersOf(unit).forEach(({kind, name}) => setRelocationBank(kind, name, target));
     moves.push({kind: unit.kind, name: unit.name, bank: target, members: unit.members});
   });
-  return {moves, deficit: result.deficit, feasible: result.feasible, guessed, free, unitCount: units.length};
+  // A unit measured bigger than the room any bank but the main one has for units (its free bytes and the units in it now): no layout fits it.
+  const roomOf = {};
+  bins.forEach((bank) => (roomOf[bank] = free[bank]));
+  units.forEach(({bank, size}) => (roomOf[bank] += size));
+  const room = Math.max(...bins.filter((bank) => bank !== primary).map((bank) => roomOf[bank]));
+  const tooBig = units.filter(({settled, size}) => settled && size > room).map(({unit, size}) => ({unit, size: Math.round(size)}));
+  return {moves, deficit: result.deficit, feasible: result.feasible, guessed, free, unitCount: units.length, tooBig, room};
 };
 
 const pickRelocationCandidate = (banks, hasReservedMusicBank, primaryBank) =>
@@ -1907,6 +1920,10 @@ const buildRomInner = async () => {
   BlocklyBB.displayRamExcludedSeed = null;
   BlocklyBB.pfBoxArmOff = false;
   BlocklyBB.pfTilesArmOff = false;
+  // (The data tables the main bank reads stay there until it does not fit: see planFarDataTables in generators/bbasic.js.)
+  BlocklyBB.dataTablesFirstBankOut = false;
+  // The units the log has said no bank has room for (see planLayoutFromMeasurement's tooBig).
+  const tooBigReported = new Set();
 
   // Tracks every bank each unit has already been tried in during THIS
   // build (keyed by "kind:name"), so the fallback below (see its
@@ -2352,6 +2369,16 @@ const buildRomInner = async () => {
               plan.moves.push({kind: 'musicBanks', name, bank: planMusicBank});
             });
           }
+          // The planner cannot make the banks fit as they are and the main bank reads data tables: those are kept in other banks and read through their
+          // subroutines (see registerFarDataTable in generators/bbasic/data.js), which the planner can then move, from the next attempt on.
+          const mainBank = primaryBankFor(config);
+          if ((!plan || !plan.feasible) && !BlocklyBB.dataTablesFirstBankOut &&
+              Object.values(BlocklyBB.dataTableReadCounts || {}).some((perBank) => perBank[mainBank])) {
+            BlocklyBB.dataTablesFirstBankOut = true;
+            if (plan) plan.moves.forEach((move) => relocatedThisBuild.push({...move}));
+            appendCompileLog(`The banks do not fit as they are: the data tables bank ${mainBank} reads are kept in other banks, read with a bank switch.`);
+            continue;
+          }
           if (plan && plan.moves.length) {
             planAttempts++;
             const freeNow = parseBankFree(e.measured.stdout);
@@ -2360,6 +2387,13 @@ const buildRomInner = async () => {
             appendCompileLog(`Planned the layout from the measured sizes of ${plan.unitCount} units: ${plan.moves.length} moved` +
               (plan.feasible ? '.' : `, and the banks are still about ${plan.deficit} bytes short of fitting.`) +
               (plan.guessed ? ` (${plan.guessed} sizes are estimates.)` : ''));
+            // (Once a build: a part of the code that no bank has room for, so no layout can fit, with what to do about it.)
+            plan.tooBig.filter(({unit}) => !tooBigReported.has(`${unit.kind}:${unit.name}`)).forEach(({unit, size}) => {
+              tooBigReported.add(`${unit.kind}:${unit.name}`);
+              const what = unit.kind === 'eventBanks' ? `The ${unit.name.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())} event` : `${unit.name}`;
+              appendCompileLog(`${what} is about ${size} bytes, more than any bank has room for (${Math.round(plan.room)}): no layout of the banks can fit it. ` +
+                'Split its blocks into subroutines, which can go in other banks.', 'error');
+            });
             if (!plan.feasible && !BlocklyBB.titleShareSetup && titleScreenHas48x2Graphic()) {
               appendCompileLog('The title screen does not fit in a bank as it is: trying it with its 48x2 graphics sharing one setup routine.', 'stage');
               return false;

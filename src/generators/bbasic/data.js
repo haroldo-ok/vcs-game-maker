@@ -98,9 +98,21 @@ const registerDataDispatchFunction = (Blockly) => {
   const bank = Blockly.BBasic.getFunctionBank(name);
   const lines = [];
   (data.dataTables || []).filter((table) => table.values && table.values.length).forEach((table, i) => {
-    Blockly.BBasic.trackDataTableBank(table.id, bank);
-    const tableName = dataTableSymbolName(table, bank);
+    countDataTableRead(Blockly, table.id, bank);
     const label = `_datadispatch_${i}`;
+    // (A far table: read where it is, through its subroutine when that is another bank: see registerFarDataTable.)
+    const far = isFarDataTable(Blockly, table) ? registerFarDataTable(Blockly, table) : null;
+    const home = far ? Blockly.BBasic.getSubroutineBank(far) : bank;
+    if (far && home !== bank) {
+      const arg1 = Blockly.BBasic.superchipRwPairs[dataDispatchArg1VarName()];
+      const result = Blockly.BBasic.superchipRwPairs[functionCallDiscardVarName()];
+      markFarDataTableCalled(Blockly, far);
+      lines.push(` if temp1 <> ${table.id} then goto ${label}`, ` ${arg1.write} = temp2`,
+          ` gosub ${far}${Blockly.BBasic.bankJumpSuffix(bank, home)}`, ` return ${result.read}`, `@${label}`);
+      return;
+    }
+    if (!far) Blockly.BBasic.trackDataTableBank(table.id, bank);
+    const tableName = dataTableSymbolName(table, home);
     lines.push(
         ` if temp1 <> ${table.id} then goto ${label}`,
         ` return ${tableName}[temp2]`,
@@ -253,6 +265,51 @@ const pxeElementLines = (Blockly, into, tag) => {
 };
 const usesPxe = () => isPxe((useConfigurationStorage() || {}).value || {});
 
+// Far reads: a table read from code in more than one bank, or (when the main bank does not fit) from the main bank, is kept once, in the bank of a
+// subroutine for it alone, _dtfar_<id>, which the bank planner places like any other unit (hooks/rom.js); its bytes are written right after that
+// subroutine's return (subroutineTrailers, see generateSubroutineBody in generators/bbasic.js), so the planner measures the two as one unit. Code in that
+// bank reads the table directly; code in any other bank puts the index in tableLookupArg1 and calls the subroutine with a bank switch (a few dozen cycles),
+// which leaves the element in the result variable of the Function calls (functionCallDiscardVarName). Which tables are read this way, and the bank each
+// starts in (the one with the most reads), is planned between passes of the generator (planFarDataTables in generators/bbasic.js). Not on PXE (no banks).
+export const dataTableFarName = (Blockly, id) => Blockly.BBasic.nameDB_.getName(`_dtfar_${id}`, Blockly.PROCEDURE_CATEGORY_NAME);
+export const isFarDataTable = (Blockly, table) => !usesPxe() && !!Blockly.BBasic.dataTableFarSet && Blockly.BBasic.dataTableFarSet.has(String(table.id));
+// The reads of each table by the bank of the code that reads it, for the plan.
+const countDataTableRead = (Blockly, tableId, bank) => {
+  const counts = Blockly.BBasic.dataTableReadCounts || (Blockly.BBasic.dataTableReadCounts = {});
+  const perBank = counts[tableId] || (counts[tableId] = {});
+  perBank[bank] = (perBank[bank] || 0) + 1;
+};
+// A table's values as the assembler writes them (decimal, %binary or $hex, as the Data tab shows each), shared with generateDataTables.
+export const formatDataTableValues = (table) => table.values.map((value, i) => {
+  const clamped = Math.max(0, Math.min(255, Math.round(Number(value) || 0)));
+  const format = (table.valueFormats && table.valueFormats[i]) || 'dec';
+  if (format === 'bin') return `%${clamped.toString(2).padStart(8, '0')}`;
+  if (format === 'hex') return `$${clamped.toString(16).padStart(2, '0').toUpperCase()}`;
+  return `${clamped}`;
+});
+// The far subroutines some read calls (one only read where its table is keeps its label, return and table, without the read: see generateSubroutineBody).
+const markFarDataTableCalled = (Blockly, name) => {
+  (Blockly.BBasic.farDataTablesCalled || (Blockly.BBasic.farDataTablesCalled = new Set())).add(name);
+};
+// The subroutine of a far table (registered once a compile): the element of the table at tableLookupArg1 into the result variable; the table's bytes after its
+// return. Returns its name; its bank is the table's.
+const registerFarDataTable = (Blockly, table) => {
+  const name = dataTableFarName(Blockly, table.id);
+  if (Blockly.BBasic.subroutines[name]) return name;
+  const home = Blockly.BBasic.getSubroutineBank(name);
+  Blockly.BBasic.trackDataTableBank(table.id, home);
+  const label = dataTableSymbolName(table, home);
+  const arg1 = Blockly.BBasic.superchipRwPairs[dataDispatchArg1VarName()];
+  const result = Blockly.BBasic.superchipRwPairs[functionCallDiscardVarName()];
+  Blockly.BBasic.subroutines[name] = `${result.write} = ${label}[${arg1.read}]`;
+  const values = formatDataTableValues(table);
+  const rows = [];
+  for (let i = 0; i < values.length; i += 16) rows.push(`.byte ${values.slice(i, i + 16).join(', ')}`);
+  Blockly.BBasic.subroutineTrailers = Blockly.BBasic.subroutineTrailers || {};
+  Blockly.BBasic.subroutineTrailers[name] = ['asm', `@${label}`, ...rows, '@end'].join('\n');
+  return name;
+};
+
 const registerDataDispatchCallWrapper = (Blockly) => {
   const wrapperName = Blockly.BBasic.nameDB_.getName('_call_dataElementDispatch', Blockly.PROCEDURE_CATEGORY_NAME);
   if (usesPxe()) {
@@ -358,23 +415,40 @@ export default (Blockly) => {
   // itself is found, findDataTableById takes either kind of value as-is).
   // Returns null if the table can't be found, so each block's  generator
   // can fall back to its "0"/"false" default.
-  // @return {?string} The table's  element expression, e.g.
-  //     "_dt_1_Title[0]", or null.
+  // @return {?{preamble: string, value: string}} The table's  element: value an expression, e.g. "_dt_1_Title[0]", with no preamble; or, for a far
+  //     table read from another bank (see registerFarDataTable), the lines that call its subroutine and the variable the element is left in. Null when
+  //     there is no such table.
   const elementCode = (block, tableId) => {
     const table = findDataTableById(tableId);
     if (!table) return null;
-
-    // A table must be read from the same bank it's declared in, so
-    // generateDataTables() needs to know every bank this table is actually
-    // read from, to emit a copy into each one (see dataTableSymbolName).
     const bank = Blockly.BBasic.getCurrentBank();
-    Blockly.BBasic.trackDataTableBank(table.id, bank);
-
-    const name = dataTableSymbolName(table, bank);
+    countDataTableRead(Blockly, table.id, bank);
     // ORDER_NONE: the index sits inside the table's "[...]" brackets,
     // which already provide grouping, so it never needs extra parens.
     const index = Blockly.BBasic.valueToCode(block, 'INDEX', Blockly.BBasic.ORDER_NONE) || '0';
-    return `${name}[${index}]`;
+    if (isFarDataTable(Blockly, table)) {
+      const far = registerFarDataTable(Blockly, table);
+      const home = Blockly.BBasic.getSubroutineBank(far);
+      if (home !== bank) {
+        const arg1 = Blockly.BBasic.superchipRwPairs[dataDispatchArg1VarName()];
+        const result = Blockly.BBasic.superchipRwPairs[functionCallDiscardVarName()];
+        markFarDataTableCalled(Blockly, far);
+        return {preamble: `${arg1.write} = ${index}\ngosub ${far}${Blockly.BBasic.bankJumpSuffix(bank, home)}`, value: result.read};
+      }
+      return {preamble: '', value: `${dataTableSymbolName(table, home)}[${index}]`};
+    }
+    // A table must be read from the same bank it's declared in, so
+    // generateDataTables() needs to know every bank this table is actually
+    // read from, to emit a copy into each one (see dataTableSymbolName).
+    Blockly.BBasic.trackDataTableBank(table.id, bank);
+    return {preamble: '', value: `${dataTableSymbolName(table, bank)}[${index}]`};
+  };
+  // An element as a block's value (wrap: the expression made of it, ORDER_ATOMIC; without, the element itself, ORDER_MEMBER): with a preamble, its
+  // lines ahead of the value (see Blockly.BBasic.scrub_ in generators/bbasic.js).
+  const elementValue = (element, wrap = null) => {
+    const value = wrap ? wrap(element.value) : element.value;
+    if (element.preamble) return [`${element.preamble}\n${value}`, Blockly.BBasic.ORDER_ATOMIC];
+    return [value, wrap ? Blockly.BBasic.ORDER_ATOMIC : Blockly.BBasic.ORDER_MEMBER];
   };
 
   Blockly.BBasic['data_table_size'] = function(block) {
@@ -405,7 +479,7 @@ ${result.read}`, Blockly.BBasic.ORDER_ATOMIC];
 
   Blockly.BBasic['data_get_element'] = function(block) {
     const element = elementCode(block, block.getFieldValue('TABLE'));
-    return element ? [element, Blockly.BBasic.ORDER_MEMBER] : ['0', Blockly.BBasic.ORDER_ATOMIC];
+    return element ? elementValue(element) : ['0', Blockly.BBasic.ORDER_ATOMIC];
   };
 
   // Same lookup as data_get_element above, just keyed off TABLE_ID instead
@@ -423,7 +497,7 @@ ${result.read}`, Blockly.BBasic.ORDER_ATOMIC];
     const literalId = resolveTableIdLiteral(block);
     if (literalId != null) {
       const element = elementCode(block, literalId);
-      return element ? [element, Blockly.BBasic.ORDER_MEMBER] : ['0', Blockly.BBasic.ORDER_ATOMIC];
+      return element ? elementValue(element) : ['0', Blockly.BBasic.ORDER_ATOMIC];
     }
     if (!block.getInputTargetBlock('TABLE_ID')) return ['0', Blockly.BBasic.ORDER_ATOMIC];
     const wrapperName = registerDataDispatchCallWrapper(Blockly);
@@ -481,7 +555,7 @@ ${result.read}`, Blockly.BBasic.ORDER_ATOMIC];
   Blockly.BBasic['data_get_bit'] = function(block) {
     const element = elementCode(block, block.getFieldValue('TABLE'));
     if (!element) return ['0', Blockly.BBasic.ORDER_ATOMIC];
-    return [bitCode(element, humanBitIndex(block)), Blockly.BBasic.ORDER_ATOMIC];
+    return elementValue(element, (value) => bitCode(value, humanBitIndex(block)));
   };
 
   // Same bit-check as data_get_bit above, just keyed off TABLE_ID instead of
@@ -498,7 +572,7 @@ ${result.read}`, Blockly.BBasic.ORDER_ATOMIC];
     if (literalId != null) {
       const element = elementCode(block, literalId);
       if (!element) return ['0', Blockly.BBasic.ORDER_ATOMIC];
-      return [bitCode(element, bit), Blockly.BBasic.ORDER_ATOMIC];
+      return elementValue(element, (value) => bitCode(value, bit));
     }
     if (!block.getInputTargetBlock('TABLE_ID')) return ['0', Blockly.BBasic.ORDER_ATOMIC];
     // One shared function regardless of which bit this specific block

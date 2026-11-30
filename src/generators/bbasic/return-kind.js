@@ -16,6 +16,14 @@ const END_LABEL_LINE = /^\s*[A-Za-z_]\w*__end\s*$/;
 const KEYWORDS = /^(end|asm|return|rem|else|then|if|goto|gosub|data|function|bank|const|dim|set|inline|include|next|drawscreen)$/;
 const escape = (name) => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const isLabel = (line) => /^[A-Za-z_]\w*\s*$/.test(line) && !KEYWORDS.test(line.trim());
+// The line of the "asm" that starts the block ending at endAt (its "end" line) when every line between is a label or a .byte line, else -1.
+const dataOnlyAsmStart = (lines, endAt) => {
+  for (let i = endAt - 1; i >= 0; i--) {
+    if (/^\s*asm\s*$/.test(lines[i])) return i;
+    if (!(isLabel(lines[i]) || /^\s*\.byte\b/.test(lines[i]) || lines[i].trim() === '')) return -1;
+  }
+  return -1;
+};
 
 export const narrowSubroutineReturns = (code, enabled) => {
   const lines = code.split('\n');
@@ -54,7 +62,14 @@ export const narrowSubroutineReturns = (code, enabled) => {
   blocks.forEach(({start, end}, name) => {
     // (Nothing runs into the label from the line before it.)
     let before = start - 1;
-    while (before >= 0 && (lines[before].trim() === '' || /^\s*rem\b/.test(lines[before]) || END_LABEL_LINE.test(lines[before]))) before--;
+    // (An asm block of labels and .byte lines alone, such as the bytes kept after a subroutine's return, is not run into either: see subroutineTrailers in
+    // generators/bbasic.js.)
+    for (;;) {
+      while (before >= 0 && (lines[before].trim() === '' || /^\s*rem\b/.test(lines[before]) || END_LABEL_LINE.test(lines[before]))) before--;
+      const asmStart = before >= 0 && /^\s*end\s*$/.test(lines[before]) ? dataOnlyAsmStart(lines, before) : -1;
+      if (asmStart < 0) break;
+      before = asmStart - 1;
+    }
     if (before >= 0 && !/^\s*(return\b|goto\b|bank\s)/.test(lines[before])) return;
     const inside = new Set();
     for (let i = start + 1; i < end; i++) {

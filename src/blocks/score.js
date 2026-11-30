@@ -298,7 +298,7 @@ Blockly.defineBlocksWithJsonArray([
     ],
     'output': 'Number',
     'colour': SCORE_COLOR,
-    'tooltip': `Reads a score digit (0 to 9), counting from the left. Store it in a variable before comparing.`,
+    'tooltip': `Reads a score digit (0 to 9, or 10 to 15 for a digit showing an extra glyph of the score font), counting from the left. Store it in a variable before comparing.`,
   },
   // Block for a single score digit setter.
   {
@@ -319,7 +319,7 @@ Blockly.defineBlocksWithJsonArray([
     'previousStatement': null,
     'nextStatement': null,
     'colour': SCORE_COLOR,
-    'tooltip': `Sets one score digit, counting from the left. Use 0 to 9.`,
+    'tooltip': `Sets one score digit, counting from the left. Use 0 to 9, or 10 to 15 to show the extra glyphs of the score font (Use extra glyphs (10-15) on the Score tab).`,
   },
   // Block for changing a single score digit in place.
   {
@@ -340,7 +340,7 @@ Blockly.defineBlocksWithJsonArray([
     'previousStatement': null,
     'nextStatement': null,
     'colour': SCORE_COLOR,
-    'tooltip': `Adds to one score digit, counting from the left; a negative value subtracts. Does not wrap or carry: keep the result 0 to 9.`,
+    'tooltip': `Adds to one score digit, counting from the left; a negative value subtracts. Does not carry into the next digit: keep the result 0 to 9, or 10 to 15 for the extra glyphs of the score font (Use extra glyphs (10-15) on the Score tab).`,
   },
   // Block for the score bar getter.
   {

@@ -365,7 +365,7 @@
       "anchor": "test-title-screen"
     },
     {
-      "text": "Pick **Custom** as the score font to draw the digits yourself. **Use extra glyphs** adds 6 more drawable symbols.",
+      "text": "Pick **Custom** as the score font to draw the digits yourself. **Use extra glyphs** adds 6 more drawable symbols, shown by setting a score digit to 10 to 15 with the **Score digit set to** block.",
       "page": "Score",
       "label": "Extra glyphs",
       "anchor": "extra-glyphs"

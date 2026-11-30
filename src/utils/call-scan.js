@@ -1,7 +1,10 @@
 // Reads the calls between pieces of generated bB and assembly code from their text.
 
-// A call in the code: a gosub or goto to a name, a jump or call to its label in assembly, or the call of a function.
-const CALL_PATTERN = /\b(?:gosub|goto|jsr|jmp)\s+\.?([A-Za-z_]\w*)|\b([A-Za-z_]\w*)\(/g;
+// A call in the code: a gosub or goto to a name, a jump or call to its label in assembly, or the call of a function. A read of a data table (_dt_<id>_<name>[...])
+// counts as a call of the subroutine of the table when it is read far (_dtfar_<id>, see registerFarDataTable in generators/bbasic/data.js): a read where
+// the table is would be one if the two were apart, so the bank planner keeps a table near the code that reads it most.
+const CALL_PATTERN = /\b(?:gosub|goto|jsr|jmp)\s+\.?([A-Za-z_]\w*)|\b([A-Za-z_]\w*)\(|\b_dt_(\d+)\w*\[/g;
+const calledName = (match) => match[1] || match[2] || `_dtfar_${match[3]}`;
 // A conditional line of bB (the part before "then" runs whenever the line does).
 const IF_PATTERN = /^\s*if\b(.*?)\bthen\b(.*)$/i;
 // A label is a name on a line of its own, in the first column or marked with an "@" (the code of an event or a subroutine is indented, and the "@" keeps a line in the first column).
@@ -15,7 +18,7 @@ const RARE_CONDITION = /\b(?:joy[01]\w*|switch\w+|collision|rand)\b|_(?:run_once
 export const callCounts = (text, known) => {
   const counts = new Map();
   for (const match of (text || '').replace(/;.*$/gm, '').matchAll(CALL_PATTERN)) {
-    const name = match[1] || match[2];
+    const name = calledName(match);
     if (known.has(name)) counts.set(name, (counts.get(name) || 0) + 1);
   }
   return counts;
@@ -36,7 +39,7 @@ export const calledNames = (text, known) => {
     if (known.has(name)) calls.set(name, calls.get(name) === true || !rare);
   };
   const scan = (part, rare) => {
-    for (const match of part.matchAll(CALL_PATTERN)) note(match[1] || match[2], rare);
+    for (const match of part.matchAll(CALL_PATTERN)) note(calledName(match), rare);
   };
   const skipping = new Set();
   let left = false;

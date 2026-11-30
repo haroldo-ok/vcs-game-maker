@@ -80,6 +80,8 @@ export const measureUnitSizes = (symbolmap, free, units) => {
 
 // What a unit marked apart costs for each other unit in its bank, or for being in the main bank (see planBankPacking).
 const APART_COST = 200;
+// What a unit marked notMain costs in the main bank (see planBankPacking): more than any layout that has it elsewhere.
+const NOT_MAIN_COST = 100000;
 
 // A small deterministic random number generator, so the same project is always packed the same way.
 const makeRandom = (seed) => {
@@ -123,7 +125,9 @@ export const planBankPacking = ({units, banks, free, primary, margin, enterBytes
   // (A unit whose size is known is where an earlier layout put it for a reason: moving it again costs more than moving one that was only guessed at.)
   // (A unit marked apart, the Title Screen Kernel on the standard kernel, goes in a bank to itself outside the main bank: each other unit with it, or the
   // main bank, costs APART_COST, so it shares a bank only when that is what makes the layout fit.)
-  const costOf = (i, bin) => (banks[bin] === primary ? (units[i].apart ? APART_COST : 0) : units[i].weight) + (bin !== original[i] ? (units[i].settled ? 3 : 0.5) : 0);
+  // (A unit marked notMain, a far data table when the main bank did not fit with its tables, costs NOT_MAIN_COST in the main bank.)
+  const costOf = (i, bin) => (banks[bin] === primary ? (units[i].apart ? APART_COST : 0) + (units[i].notMain ? NOT_MAIN_COST : 0) : units[i].weight) +
+    (bin !== original[i] ? (units[i].settled ? 3 : 0.5) : 0);
   const state = original.map((bin, i) => (bin >= 0 ? bin : 0));
   const apart = units.map((unit, i) => i).filter((i) => units[i].apart);
   // What the units marked apart cost for the units with them, with unit i in bank bin.
@@ -236,6 +240,31 @@ export const planBankPacking = ({units, banks, free, primary, margin, enterBytes
       if (better(here, best)) best = {state: state.slice(), deficit, cost};
     }
     temperature *= cooling;
+  }
+  // When that left the banks short: again from the best layout, with moves of a unit together with the units it calls or that call it. A unit that makes many
+  // calls to another (the far reads of a data table, see registerFarDataTable in generators/bbasic/data.js) cannot move alone, as its calls would then cost
+  // the bytes of calls into another bank, which neither bank has room for; the two only fit together. (Only then, so a layout that fits is planned as before.)
+  if (best.deficit > 0 && calls.length) {
+    best.state.forEach((bin, i) => move(i, bin));
+    const partners = units.map((unit, i) => [...new Set(callsOf[i].map((call) => (call.from === i ? call.to : call.from)).filter((j) => j >= 0 && j !== i))]);
+    const groupRandom = makeRandom(count * 104729 + banks.length);
+    let groupTemperature = 40;
+    for (let step = 0; step < iterations; step++) {
+      const before = energy();
+      const a = Math.floor(groupRandom() * count);
+      const to = Math.floor(groupRandom() * banks.length);
+      const group = [a, ...partners[a]];
+      const from = group.map((i) => state[i]);
+      if (group.every((i) => state[i] === to)) {
+        groupTemperature *= cooling;
+        continue;
+      }
+      group.forEach((i) => move(i, to));
+      const after = energy();
+      if (after > before && groupRandom() >= Math.exp((before - after) / groupTemperature)) group.forEach((i, k) => move(i, from[k]));
+      else if (better({deficit, cost}, best)) best = {state: state.slice(), deficit, cost};
+      groupTemperature *= cooling;
+    }
   }
   const assignment = new Map();
   units.forEach((unit, i) => assignment.set(unit.key, banks[best.state[i]]));
