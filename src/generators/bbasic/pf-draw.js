@@ -4,6 +4,7 @@ import {pfMaxColumn, pfRowDivisorFor} from '../../utils/playfield-coords';
 import {CLOCK_ASPECT} from '../../utils/pixel-aspect';
 import {buildCircleArmCall, buildGravityArmCall, buildGravityStepCall, buildTerrainArmCall, ensureArmProgram} from './offset-arm';
 import {flagPoolVar, flagPoolBit} from './flag-pool';
+import {pxeExtendedRamUsed} from './offset-pxe';
 
 // Terrain done: one bit of the flag pool for each side (0 bottom, 1 top, 2 left, 3 right) and one (4) for every terrain finished; the bit 5 is for the
 // playfield gravity (When playfield gravity is done). Set when the work is finished, cleared at the end of the frame after.
@@ -46,7 +47,8 @@ const terrainDoneAllMask = () => PFD_TERRAIN_DONE_BITS.reduce((mask, index) => m
 //   the queue: records of a header (the kind and the operation, as the state has them) and the numbers of the block, as many as the kind with the
 //     most of them takes; a free record has a header of 0. A block writes its record straight into the last record (it is free: see _pfd_room; on DPC+ into one more past the queue),
 //     and _pfd_submit moves it down to the first free one. A record that starts is read into temp1 (the header) to temp6 (the numbers). On DPC+ the
-//     records are in the display RAM (page $0F from RECORD_OFFSET, read with data fetcher 0 and written with 1), elsewhere in separate bytes;
+//     records are in the display RAM (page $0F from RECORD_OFFSET, read with data fetcher 0 and written with 1), on PXE side by side in its Display
+//     RAM (16 records when the bytes are free, see pxeQueuePlacement), elsewhere in separate bytes;
 //   the fill's seeds (a place on a row the fill still has to look at, two bytes): on DPC+ in the display RAM (page $0F from SEED_OFFSET), elsewhere
 //     in the work bytes past the three the fill keeps (the line and the circle need seven, so they come at no cost when the project has those). A
 //     seed that finds no room is dropped (a very winding area can then be left partly unfilled).
@@ -82,6 +84,32 @@ const RECORD_NUMBERS = {pixel: 2, hline: 3, vline: 3, terrain: 5, area: 4, carea
 const WORK_BYTES = {pixel: 0, hline: 3, vline: 3, terrain: 5, area: 5, carea: 5, line: 7, circle: 8, fill: 3, gravity: 6};
 // The records of the queue and the seeds of the fill. The standard kernel without Superchip has the least RAM: one record waiting and two seeds.
 const queueRecordsFor = (config, superchip, displayRam) => (displayRam ? 4 : superchip ? 3 : config.pxe ? 2 : 1);
+// PXE: the records are side by side in the Display RAM (the extended RAM, $0400 to $06FF), as many as PXE_QUEUE_RECORDS when the bytes are free
+// (a Run once with a block for each kind, draw_pxe, has 11): a block that finds the queue full has everything waiting drawn at once, which takes
+// the coprocessor far longer than a frame gives it on PXE (a step of a line takes about 5K of its cycles, the frame about 283K). The highest free
+// run of bytes below $0600 (the page the noise reads as graphics, 256 different bytes, see sprites.js), else the highest anywhere; with room for
+// fewer than PXE_QUEUE_RECORDS_LEAST records, the records are variables as before (2). The byte after the records is the budget of the frame's
+// steps (see _pfd_step).
+const PXE_QUEUE_RECORDS = 16;
+const PXE_QUEUE_RECORDS_LEAST = 3;
+const pxeQueuePlacement = (blocks, recordBytes) => {
+  const used = pxeExtendedRamUsed(blocks);
+  // (The highest start of `count` free bytes side by side that end at or below `top`.)
+  const highest = (count, top) => {
+    let run = 0;
+    for (let at = top; at >= 0x400; at--) {
+      run = used.has(at) ? 0 : run + 1;
+      if (run === count) return at;
+    }
+    return null;
+  };
+  for (let records = PXE_QUEUE_RECORDS; records >= PXE_QUEUE_RECORDS_LEAST; records--) {
+    const count = records * recordBytes + 1;
+    const base = highest(count, 0x5ff) ?? highest(count, 0x6ff);
+    if (base !== null) return {base, records, budget: base + count - 1, bytes: Array.from({length: count}, (_, k) => base + k)};
+  }
+  return null;
+};
 const seedSlotsFor = (config, superchip) => (superchip || config.pxe ? 4 : 2);
 const FILL_KEEPS = 3;
 // "Keep it round on short rows" (the circle block): a playfield pixel is 4 color clocks wide (4 * CLOCK_ASPECT scanlines on the screen) and a row only a few scanlines tall,
@@ -112,8 +140,19 @@ const startCounts = (config, kinds) => {
   if (config.kernel === 'dpcplus') return kinds.has('circle') ? 8 : STEP_TIMER_COUNTS.dpcplus[0];
   return [...kinds].every((kind) => kind === 'pixel') ? 4 : STEP_TIMER_COUNTS.standard[0];
 };
-// PXE: the steps of a frame (see _pfd_step). Not measured on a real PXE cartridge: the emulator does not model the coprocessor's speed.
-const PXE_STEPS_A_FRAME = 24;
+// PXE: the coprocessor's time the steps of a frame may take (see _pfd_step), in units of 1024 of its cycles, and the most a step of each kind took
+// with the loop around it (none: a record starting, which moves the records waiting up, 15 of them at the most; the fill and the gravity share kind
+// 7, the fill's cost when the project has it: a step of the gravity all at once is a pixel, and over time a step takes its time off the budget
+// itself, PXE_GRAVITY_CHARGE, as it goes along the row). The coprocessor runs the game in a software 6502 at about 60 of its
+// cycles an instruction, and the game code of a frame has about 283K of them (NTSC) while the 6507 waits in the routine in RAM: a frame that takes
+// longer crashes on a cartridge (and on gopher2600). Measured with tests/emulator/pxestepcost.cjs on the draw_, pfgrav_, terrain_, terrqueue_,
+// circle_ and bouncefind_ PXE test projects (2026-12-01, gopher2600's cycles: 1.75 a thumbulator instruction); the budget leaves the game about 180K.
+const PXE_STEP_BUDGET = 96;
+const PXE_STEP_COSTS = {none: 32, pixel: 32, sline: 7, terrain: 19, area: 7, line: 8, circle: 20, fill: 20, gravity: 12};
+// The playfield gravity over time on PXE (a pixel at a time through the coprocessor's functions): what a column of the row takes off the budget,
+// taken before it is done (column), and after the test of its pixel when that is on (lower: the test of the pixel under it) and when the pixel
+// falls (move: a clear and a set). A column whose pixel is off takes about 3K cycles, one that falls about 11K.
+const PXE_GRAVITY_CHARGE = {column: 3, lower: 3, move: 6};
 export const PF_DRAW_SUBROUTINE = '_pfdraw';
 
 // The kinds the project's enabled blocks use (null when none).
@@ -150,15 +189,17 @@ export const reservePfDrawVars = (Blockly, reserveDevVarRW, config, superchip, k
   });
   const workOf = (kind) => {
     if ((kind === 'circle' && armCircle && !circleSpread) || (kind === 'terrain' && armTerrain)) return 0;
-    // (Over time, the frames left before its next step are its last work byte: see gravityTick below.)
-    if (kind === 'gravity') return armGravity ? (gravityAnim ? 6 : 0) : (gravityAnim ? 7 : 6);
+    // (Over time, the frames left before its next step are its seventh work byte: see gravityTick below; on PXE an eighth keeps the column of the row the
+    // next step goes on from, see PXE_GRAVITY_CHARGE.)
+    if (kind === 'gravity') return armGravity ? (gravityAnim ? 6 : 0) : (gravityAnim ? (config.pxe ? 8 : 7) : 6);
     // (The circle that is kept round also keeps the distance of its row, bit 7 set: it is.)
     if (kind === 'circle' && circleStretch) return WORK_BYTES.circle + 1;
     return WORK_BYTES[kind];
   };
   const workBytes = Math.max(kinds.has('fill') ? FILL_KEEPS + 2 * seeds : 0, ...[...kinds].map(workOf));
   const recordBytes = 1 + Math.max(...[...kinds].map((kind) => RECORD_NUMBERS[kind]));
-  const records = queueRecordsFor(config, superchip, displayRam);
+  const pxeQueue = config.pxe ? pxeQueuePlacement(blocks, recordBytes) : null;
+  const records = pxeQueue ? pxeQueue.records : queueRecordsFor(config, superchip, displayRam);
   const state = reserveDevVarRW('pfdState', 'playfield drawing: the kind of work being drawn, its operation and its steps');
   // The Set playfield draw speed block: the steps a frame (see PFD_SPEED_FAMILY; the byte is reserved with the flag pool). The steps the frame has left are
   // counted on the stack (see _pfd_step).
@@ -170,10 +211,18 @@ export const reservePfDrawVars = (Blockly, reserveDevVarRW, config, superchip, k
   // The playfield gravity over time: the frames left before its next step, a work byte (after the ones of its area), counted down once a frame only while the
   // gravity is the work being drawn (see generatePfDrawStep).
   const gravityTick = gravityAnim ? work[armGravity ? 5 : 6] : null;
-  const queue = displayRam ? null : Array.from({length: records}, (_, r) => Array.from({length: recordBytes}, (_, i) =>
-    reserveDevVarRW(`pfdQueue${r}_${i}`, 'playfield drawing: a waiting Draw block\'s record')));
+  // (PXE: names for the bytes in the Display RAM, see pxeQueuePlacement; their dims are pfDraw.queueDims.)
+  const queue = displayRam ? null : pxeQueue ? Array.from({length: records}, (_, r) => Array.from({length: recordBytes}, (_, i) => ({read: `pfdQ${r}_${i}`, write: `pfdQ${r}_${i}`}))) :
+    Array.from({length: records}, (_, r) => Array.from({length: recordBytes}, (_, i) =>
+      reserveDevVarRW(`pfdQueue${r}_${i}`, 'playfield drawing: a waiting Draw block\'s record')));
+  const queueBase = pxeQueue ? pxeQueue.base : null;
+  // (PXE: the coprocessor's time left for the steps of the frame, see _pfd_step; in the Display RAM after the records, else a variable.)
+  const budget = !config.pxe ? null : pxeQueue ? {read: 'pfdBudget', write: 'pfdBudget'} :
+    reserveDevVarRW('pfdBudget', 'playfield drawing (PXE): the coprocessor\'s time left for the steps of the frame');
+  const queueDims = pxeQueue ? [...queue.flat().map((byte, k) => `  dim ${byte.read} = $${(queueBase + k).toString(16)}  ; playfield drawing: a waiting Draw block's record (Display RAM)`),
+    `  dim pfdBudget = $${pxeQueue.budget.toString(16)}  ; playfield drawing: the coprocessor's time left for the steps of the frame (Display RAM)`] : [];
   const seedBytes = Array.from({length: seeds}, (_, s) => [work[FILL_KEEPS + 2 * s], work[FILL_KEEPS + 2 * s + 1]]);
-  Blockly.BBasic.pfDraw = {kinds, state, terrainDone, work, queue, records, recordBytes, seeds: seedBytes, displayRam, armCircle, armTerrain, armGravity, gravityAnim, gravityTick, circleSpread, circleStretch, speed, config, superchip};
+  Blockly.BBasic.pfDraw = {kinds, state, terrainDone, work, queue, queueBase, queueDims, budget, queueBytes: pxeQueue ? pxeQueue.bytes : [], records, recordBytes, seeds: seedBytes, displayRam, armCircle, armTerrain, armGravity, gravityAnim, gravityTick, circleSpread, circleStretch, speed, config, superchip};
   // (The operations the blocks use: the plotting routine and the circle's calls have only those.)
   const drawBlocks = blocks.filter((block) => pfDrawKindOf(block));
   Blockly.BBasic.pfDrawOperations = new Set(drawBlocks.map((block) => block.getFieldValue('OPERATION') || 'on'));
@@ -190,8 +239,12 @@ export const reservePfDrawVars = (Blockly, reserveDevVarRW, config, superchip, k
 // of the queue's bytes, about 170 cycles less on DPC+ when Bricks takes a record.)
 let removeLabels = 0;
 const recordStore = (pfDraw) => {
-  const {queue: Q, records, recordBytes: size, displayRam} = pfDraw;
+  const {queue: Q, records, recordBytes: size, displayRam, queueBase} = pfDraw;
   const last = records - 1;
+  // (PXE, the records side by side in the Display RAM: a record leaves through _pfd_rmx, X the offset of its first byte, see buildEngine.)
+  if (!displayRam && queueBase !== null && queueBase !== undefined) {
+    return {...recordStore({...pfDraw, queueBase: null}), remove: (r) => [['asm', `ldx #${r * size}`, 'jsr _pfd_rmx', '@end'].join('\n')]};
+  }
   if (!displayRam) {
     return {
       // byte i of record r into a temp
@@ -267,22 +320,28 @@ const buildEngine = (Blockly) => {
   const header = (r) => store.read(r, 0, 'temp1');
 
   // The steps of the frame: as many as the time left allows. PXE runs the program on the coprocessor's software 6502, whose INTIM is not the
-  // console's timer (the game's reads of it never reach the console), so there it is a fixed number of steps a frame, counted on the stack (the
-  // coprocessor runs the program much faster than a 6502 would).
+  // console's timer (the game's reads of it never reach the console), so there the frame has a budget of the coprocessor's time (PXE_STEP_BUDGET,
+  // in the byte pfDraw.budget), and each step takes what a step of the kind being drawn can cost at the most (_pfd_cost, from PXE_STEP_COSTS) off
+  // it before it runs. With a speed set, the steps left are on the stack (255 for a speed of 0: as many as the budget allows). (Only X as the
+  // index: the software 6502 has no CPX, CPY, TYA and few of the ,Y forms, see utils/pxe-legalize.js.)
   if (config.pxe) {
+    const B = pfDraw.budget;
     add(label('step'),
-        // (With a speed set, that many steps.)
-        ['asm', ...(speed ? [...speedLoad(Blockly), 'bne _pfd_stspd'] : []), `lda #${PXE_STEPS_A_FRAME}`, ...(speed ? ['@_pfd_stspd'] : []), 'pha', '@end'].join('\n'),
+        ['asm', ...(speed ? [...speedLoad(Blockly), 'bne _pfd_stspd', 'lda #255', '@_pfd_stspd', 'pha'] : []), `lda #${PXE_STEP_BUDGET}`, `sta ${B.write}`, '@end'].join('\n'),
         label('stl'),
         `if ${S.read} >= 32 then goto _pfd_stu`,
         ...header(0),
         'if temp1 = 0 then goto _pfd_stx',
         label('stu'),
+        ['asm', `lda ${S.read}`, 'lsr', 'lsr', 'lsr', 'lsr', 'lsr', 'tax', `lda ${B.read}`, 'sec', 'sbc _pfd_cost,x', 'bcc ._pfd_stx', `sta ${B.write}`,
+          ...(speed ? ['pla', 'sec', 'sbc #1', 'bcc ._pfd_stz', 'pha'] : []), '@end'].join('\n'),
         'gosub _pfd_unit',
-        ['asm', 'pla', 'sec', 'sbc #1', 'pha', 'bne ._pfd_stl', '@end'].join('\n'),
+        'goto _pfd_stl',
         label('stx'),
-        ['asm', 'pla', '@end'].join('\n'),
-        'return');
+        ...(speed ? [['asm', 'pla', '@end'].join('\n')] : []),
+        label('stz'),
+        'return',
+        ['asm', '@_pfd_cost', `.byte ${KINDS_BY_NUMBER.map((kind) => PXE_STEP_COSTS[kind === 'fill' && !has('fill') ? 'gravity' : kind]).join(',')}`, '@end'].join('\n'));
   } else {
     const need = [startCounts(config, kinds), ...STEP_TIMER_COUNTS[config.kernel === 'dpcplus' ? 'dpcplus' : 'standard'].slice(1)];
     if (circleSpread) need[6] = STEP_TIMER_COUNTS.standard[6];
@@ -331,6 +390,30 @@ const buildEngine = (Blockly) => {
       ...header(0),
       'if temp1 <> 0 then goto _pfd_flush',
       'return');
+  // PXE, the records side by side in the Display RAM (see pxeQueuePlacement): loops over the records in place of a copy of the code for each.
+  // _pfd_rmx: the record at offset X leaves the queue, the ones after it move up (up to the first free one) and the last is freed; X is kept (on
+  // the stack). (X as the index, see _pfd_step.)
+  const ext = pfDraw.queueBase;
+  const size = pfDraw.recordBytes;
+  const at = (offset) => `$${(ext + offset).toString(16)}`;
+  const extQueue = ext !== null && ext !== undefined;
+  if (extQueue) {
+    add(['asm', '@_pfd_rmx', 'txa', 'pha',
+      '@_pfd_rml', `cmp #${last * size}`, 'bcs _pfd_rmz',
+      `lda ${at(size)},x`, `sta ${at(0)},x`, 'beq _pfd_rmd',
+      ...Array.from({length: size - 1}, (_, i) => [`lda ${at(size + i + 1)},x`, `sta ${at(i + 1)},x`]).flat(),
+      'txa', 'clc', `adc #${size}`, 'tax', 'jmp _pfd_rml',
+      '@_pfd_rmz', 'lda #0', `sta ${at(last * size)}`,
+      '@_pfd_rmd', 'pla', 'tax', 'rts', '@end'].join('\n'));
+  }
+  // The records waiting whose header, shifted right `shift` times, is from `low` to `high`: `match` (asm lines, X the offset of the record) runs
+  // for each, and ends with a jump: to `${name}l` to look at the same offset again (the record left and the next moved up), `${name}x` to stop,
+  // or a return. The records waiting are the first ones, so a free header ends it. (PXE's records in the Display RAM only.)
+  const scanAsm = (name, shift, low, high, match) => ['asm', 'ldx #0',
+    `@${name}l`, `lda ${at(0)},x`, `beq ${name}x`, ...Array(shift).fill('lsr'), `cmp #${low}`, `bcc ${name}n`, `cmp #${high + 1}`, `bcs ${name}n`,
+    ...match,
+    `@${name}n`, 'txa', 'clc', `adc #${size}`, 'tax', `cmp #${records * size}`, `bcc ${name}l`,
+    `@${name}x`, '@end'].join('\n');
   // Called by a block before it writes its record: the last record has to be free. When it is not, everything waiting is drawn now, and the state's
   // 1 has the block drawn at once too (see _pfd_submit). (Not on DPC+: there the block writes its record into one more record past the queue, and
   // _pfd_submit makes the room, so a Draw block is one call of the engine, in another bank as often as not.)
@@ -345,20 +428,29 @@ const buildEngine = (Blockly) => {
   // The record the block wrote in the last record (DPC+: the one past the queue) goes down to the first free one. With nothing being drawn the first
   // one waiting starts (a circle on DPC+, which is drawn as it starts, waits for the steps at the end of the frame).
   const from = displayRam ? records : last;
-  add(label('submit'),
-      ...store.read(from, 0, 'temp1'),
-      'if temp1 = 0 then return',
-      // (DPC+, the queue full: the work being drawn is finished and the first record waiting is started, which frees one record, and the new one waits
-      // its turn. Drawing everything waiting at once made a frame of Bricks 313 lines: five queued circles in one frame.)
-      ...(displayRam ? [...header(last), 'if temp1 = 0 then goto _pfd_subr', label('one'), `if ${S.read} >= 32 then gosub _pfd_unit`,
-        `if ${S.read} >= 32 then goto _pfd_one`, 'gosub _pfd_unit', label('subr')] : []));
-  for (let r = 0; r < from; r++) {
-    add(...header(r),
-        `if temp1 <> 0 then goto _pfd_sub${r + 1}`,
-        ...store.copy(from, r),
-        ...store.free(from),
-        'goto _pfd_subd',
-        label(`sub${r + 1}`));
+  if (extQueue) {
+    // (PXE's records in the Display RAM: the first free one found by a loop, the record copied into it.)
+    add(label('submit'),
+        ['asm', `lda ${at(last * size)}`, 'bne _pfd_sbg', 'rts', '@_pfd_sbg', 'ldx #0',
+          '@_pfd_sbl', `lda ${at(0)},x`, 'beq _pfd_sbf', 'txa', 'clc', `adc #${size}`, 'tax', `cmp #${last * size}`, 'bcc _pfd_sbl', 'jmp ._pfd_subd',
+          '@_pfd_sbf', ...Array.from({length: size}, (_, i) => [`lda ${at(last * size + i)}`, `sta ${at(i)},x`]).flat(),
+          'lda #0', `sta ${at(last * size)}`, '@end'].join('\n'));
+  } else {
+    add(label('submit'),
+        ...store.read(from, 0, 'temp1'),
+        'if temp1 = 0 then return',
+        // (DPC+, the queue full: the work being drawn is finished and the first record waiting is started, which frees one record, and the new one waits
+        // its turn. Drawing everything waiting at once made a frame of Bricks 313 lines: five queued circles in one frame.)
+        ...(displayRam ? [...header(last), 'if temp1 = 0 then goto _pfd_subr', label('one'), `if ${S.read} >= 32 then gosub _pfd_unit`,
+          `if ${S.read} >= 32 then goto _pfd_one`, 'gosub _pfd_unit', label('subr')] : []));
+    for (let r = 0; r < from; r++) {
+      add(...header(r),
+          `if temp1 <> 0 then goto _pfd_sub${r + 1}`,
+          ...store.copy(from, r),
+          ...store.free(from),
+          'goto _pfd_subd',
+          label(`sub${r + 1}`));
+    }
   }
   // (A circle or a terrain on DPC+, which the coprocessor draws as it starts, waits for the steps at the end of the frame (a terrain started at once by a block in Title screen start was not on the screen).)
   const deferCircle = armCircle && has('circle');
@@ -453,8 +545,9 @@ const buildEngine = (Blockly) => {
     ...([0, 1, 2, 3].some((side) => terrainDoneMask(side)) ? [`temp1 = ${S.read} & 3`, `temp2 = ${terrainDoneMask(0)}`,
       ...[1, 2, 3].filter((side) => terrainDoneMask(side) !== terrainDoneMask(0)).map((side) => `if temp1 = ${side} then temp2 = ${terrainDoneMask(side)}`),
       `${terrainDoneName(Blockly)} = ${terrainDoneName(Blockly)} | temp2`] : []),
-    ...(terrainDoneMask(4) ? [...Array.from({length: pfDraw.records}, (_, i) => [...header(i), 'temp1 = temp1 / 32', `if temp1 = ${KIND_NUMBER.terrain} then return thisbank`]).flat(),
-      `${terrainDoneName(Blockly)} = ${terrainDoneName(Blockly)} | ${terrainDoneMask(4)}`] : []), 'return thisbank'];
+    ...(terrainDoneMask(4) ? [...(extQueue ? [scanAsm('_pfd_tzs', 5, KIND_NUMBER.terrain, KIND_NUMBER.terrain, ['rts'])] :
+      Array.from({length: pfDraw.records}, (_, i) => [...header(i), 'temp1 = temp1 / 32', `if temp1 = ${KIND_NUMBER.terrain} then return thisbank`]).flat()),
+    `${terrainDoneName(Blockly)} = ${terrainDoneName(Blockly)} | ${terrainDoneMask(4)}`] : []), 'return thisbank'];
   // Terrain on DPC+: the coprocessor draws it all in one call as the record starts (the side is the state's low bits, the numbers of the record are in temp2 to temp6),
   // then the record leaves the queue and the state stays the terrain's: the next step (at the start of the next frame, as it is for the other kinds) tells Terrain done and the
   // next record waiting starts, so that Terrain done is true in the frame after the terrain, not at once while the frame's blocks may have gone by (the pulse is cleared at the start of the frame after).
@@ -1074,8 +1167,9 @@ and #3`, least: 'temp2', most: 'temp3', rough: 'temp4', packed: 'temp5', seed: '
   const gdoneCall = pfDraw.terrainDone ? ['gosub _pfd_gdone'] : [];
   // The part of a finished gravity that makes the bit 5 of Terrain done true (when no other gravity waits), and the empty area that has nothing to make fall.
   const gravityDoneLines = () => (pfDraw.terrainDone ? [label('a7gz'), 'gosub _pfd_gdone', 'goto _pfd_anone', label('gdone'),
-    ...(terrainDoneMask(5) ? [...Array.from({length: pfDraw.records}, (_, i) => [...header(i), 'temp1 = temp1 / 8', 'if temp1 = 30 then return thisbank']).flat(),
-      `${terrainDoneName(Blockly)} = ${terrainDoneName(Blockly)} | ${terrainDoneMask(5)}`] : []), 'return thisbank'] : []);
+    ...(terrainDoneMask(5) ? [...(extQueue ? [scanAsm('_pfd_gzs', 3, 30, 30, ['rts'])] :
+      Array.from({length: pfDraw.records}, (_, i) => [...header(i), 'temp1 = temp1 / 8', 'if temp1 = 30 then return thisbank']).flat()),
+    `${terrainDoneName(Blockly)} = ${terrainDoneName(Blockly)} | ${terrainDoneMask(5)}`] : []), 'return thisbank'] : []);
   const gravityClamp = [`if temp4 > ${maxColumn} then temp4 = ${maxColumn}`, `if temp5 > ${maxRow} then temp5 = ${maxRow}`,
     `if temp2 > temp4 then goto ${gz}`, `if temp3 > temp5 then goto ${gz}`];
   if (has('gravity') && armGravity) {
@@ -1107,6 +1201,9 @@ and #3`, least: 'temp2', most: 'temp3', rough: 'temp4', packed: 'temp5', seed: '
   } else if (has('gravity')) {
     // (Over time the column byte keeps the frames between passes: a step does a whole row.)
     const [gc, gr, gl, gx, gt, gb] = W;
+    // (PXE over time: the column the next step goes on from, and the budget taken off as the row goes, 0 at the least.)
+    const gq = anim && !ownPlayfield ? W[7] : null;
+    const charge = (name, units) => [['asm', `lda ${pfDraw.budget.read}`, 'sec', `sbc #${units}`, `bcs ${name}`, 'lda #0', `@${name}`, `sta ${pfDraw.budget.write}`, '@end'].join('\n')];
     const gd = gc;
     // A pixel is cleared and another set (not flipped: the pixel's place is the same code for each).
     add(label('gclr'),
@@ -1118,7 +1215,7 @@ and #3`, least: 'temp2', most: 'temp3', rough: 'temp4', packed: 'temp5', seed: '
         ...(anim ? ['if temp6 > 0 then goto _pfd_a7ga'] : []),
         set(gc, 'temp2'), set(gr, 'temp5'), set(gl, 'temp5'), set(gx, 'temp4'), set(gt, 'temp3'), set(gb, 'temp5'),
         'goto _pfd_shift',
-        ...(anim ? [label('a7ga'), 'if temp3 >= temp5 then goto ' + gz, set(gr, 'temp5 - 1'), set(gl, 'temp2'), set(gx, 'temp4'), set(gt, 'temp3'), set(gb, 'temp5'),
+        ...(anim ? [label('a7ga'), 'if temp3 >= temp5 then goto ' + gz, set(gr, 'temp5 - 1'), set(gl, 'temp2'), ...(gq ? [set(gq, 'temp2')] : []), set(gx, 'temp4'), set(gt, 'temp3'), set(gb, 'temp5'),
           set(gd, 'temp6'), set(tick, 0), set(S, `${S.read} | 1`), 'goto _pfd_shift'] : []),
         ...(has('fill') ? [] : [label('u7')]), label('u7g'),
         ...(anim ? [`if ${S.read}{0} then goto _pfd_u7ga`] : []),
@@ -1141,7 +1238,8 @@ and #3`, least: 'temp2', most: 'temp3', rough: 'temp4', packed: 'temp5', seed: '
         ...(pfDraw.terrainDone ? [label('u7gz'), 'gosub _pfd_gdone', 'goto _pfd_unone'] : []),
         // Over time: the row (the upper one of the two) with the one under it, the whole row in a step.
         ...(anim ? [label('u7ga'),
-          `if ${tick.read} > 0 then return thisbank`,
+          // (PXE: while the gravity waits for its next pass nothing else is drawn, so the steps of the frame end.)
+          ...(ownPlayfield ? [`if ${tick.read} > 0 then return thisbank`] : [`if ${tick.read} > 0 then ${pfDraw.budget.write} = 0`, `if ${tick.read} > 0 then return thisbank`]),
           ...(ownPlayfield ? [
             // The standard kernel: a byte (8 columns) at a time, the pixels that fall the ones on above off: m = upper & ~lower & the area's columns;
             // lower | m, upper & ~m. The columns of byte k (k * 8 to k * 8 + 7) in the area give the mask from two tables (the bytes 1 and 3 go the other
@@ -1159,13 +1257,21 @@ and #3`, least: 'temp2', most: 'temp3', rough: 'temp4', packed: 'temp5', seed: '
               // (From the first column of the byte on, and up to its last: bytes 0 and 2 have column 0 in bit 7, bytes 1 and 3 in bit 0.)
               '@_pfd_gL', '.byte $FF,$7F,$3F,$1F,$0F,$07,$03,$01,$FF,$FE,$FC,$F8,$F0,$E0,$C0,$80',
               '@_pfd_gR', '.byte $80,$C0,$E0,$F0,$F8,$FC,$FE,$FF,$01,$03,$07,$0F,$1F,$3F,$7F,$FF', '@end'].join('\n')] : [
-                // PXE: a pixel at a time through the coprocessor's functions, the column in temp6 (the test, the clear and the set leave it alone).
-                `temp6 = ${gl.read}`,
+                // PXE: a pixel at a time through the coprocessor's functions, the column in temp6 (the test, the clear and the set leave it alone), as
+                // long as the frame's budget lasts (PXE_GRAVITY_CHARGE): the column the next step goes on from is kept in the eighth work byte.
+                `temp6 = ${gq.read}`,
+                'goto _pfd_u7ac',
+                label('u7aq'),
+                set(gq, 'temp6'),
+                'return thisbank',
                 label('u7ac'),
+                ['asm', `lda ${pfDraw.budget.read}`, 'sec', `sbc #${PXE_GRAVITY_CHARGE.column}`, 'bcc ._pfd_u7aq', `sta ${pfDraw.budget.write}`, '@end'].join('\n'),
                 'temp1 = temp6', `temp2 = ${gr.read}`, 'gosub _pfd_test',
                 'if temp4 = 0 then goto _pfd_u7an',
+                ...charge('_pfd_gcl', PXE_GRAVITY_CHARGE.lower),
                 'temp1 = temp6', `temp2 = ${gr.read} + 1`, 'gosub _pfd_test',
                 'if temp4 <> 0 then goto _pfd_u7an',
+                ...charge('_pfd_gcm', PXE_GRAVITY_CHARGE.move),
                 'temp1 = temp6', `temp2 = ${gr.read}`, 'gosub _pfd_gclr',
                 'temp1 = temp6', `temp2 = ${gr.read} + 1`, 'gosub _pfd_gset',
                 set(S, `${S.read} | 2`),
@@ -1174,6 +1280,7 @@ and #3`, least: 'temp2', most: 'temp3', rough: 'temp4', packed: 'temp5', seed: '
                 'temp6 = temp6 + 1',
                 'goto _pfd_u7ac']),
           label('u7ar'),
+          ...(gq ? [set(gq, gl.read)] : []),
           `if ${gr.read} = ${gt.read} then goto _pfd_u7ap`,
           set(gr, `${gr.read} - 1`),
           'return thisbank',
@@ -1196,7 +1303,10 @@ and #3`, least: 'temp2', most: 'temp3', rough: 'temp4', packed: 'temp5', seed: '
         `temp1 = ${S.read}`, ...isFill('_pfd_stops'), set(S, 0),
         label('stops'),
         label('stopq'));
-    for (let r = 0; r < records; r++) {
+    // (The header of a fill shifted right: 28 and 29 in eighths with the gravity in the project, else 7 in 32nds.)
+    const fillScan = has('gravity') ? [3, 28, 29] : [5, KIND_NUMBER.fill, KIND_NUMBER.fill];
+    if (extQueue) add(scanAsm('_pfd_sfs', ...fillScan, ['jsr _pfd_rmx', 'jmp _pfd_sfsl']));
+    for (let r = 0; r < records && !extQueue; r++) {
       add(...header(r), ...isFill(`_pfd_stopk${r}`), ...store.remove(r), 'goto _pfd_stopq',
           label(`stopk${r}`));
     }
@@ -1208,13 +1318,15 @@ and #3`, least: 'temp2', most: 'temp3', rough: 'temp4', packed: 'temp5', seed: '
         label('filldone'),
         'temp6 = 1',
         `temp1 = ${S.read}`, ...isFill('_pfd_fds'), 'temp6 = 0', label('fds'));
-    for (let r = 0; r < records; r++) add(...header(r), ...isFill(`_pfd_fd${r}`), 'temp6 = 0', label(`fd${r}`));
+    if (extQueue) add(scanAsm('_pfd_fds', ...fillScan, ['lda #0', 'sta temp6', 'jmp _pfd_fdsx']));
+    for (let r = 0; r < records && !extQueue; r++) add(...header(r), ...isFill(`_pfd_fd${r}`), 'temp6 = 0', label(`fd${r}`));
     add('return');
   }
   // Gravity done (temp6 1): no playfield gravity is drawn or waiting.
   if (Blockly.BBasic.pfDrawGravityDone) {
     add(label('gravdone'), 'temp6 = 1', `temp1 = ${S.read} / 8`, 'if temp1 = 30 then temp6 = 0');
-    for (let r = 0; r < records; r++) add(...header(r), 'temp1 = temp1 / 8', 'if temp1 = 30 then temp6 = 0');
+    if (extQueue) add(scanAsm('_pfd_gds', 3, 30, 30, ['lda #0', 'sta temp6', 'jmp _pfd_gdsx']));
+    for (let r = 0; r < records && !extQueue; r++) add(...header(r), 'temp1 = temp1 / 8', 'if temp1 = 30 then temp6 = 0');
     add('return');
   }
   // Terrain done (temp6 1): no terrain is drawn or waiting.
@@ -1265,6 +1377,11 @@ const deferredSubmit = (Blockly, spread) => Blockly.BBasic.pfDraw.displayRam && 
 export const pfDrawStartupLines = (Blockly) => {
   const pfDraw = Blockly.BBasic.pfDraw;
   if (!pfDraw || pfDraw.displayRam) return [];
+  if (pfDraw.queueBase !== null && pfDraw.queueBase !== undefined) {
+    // (PXE: every byte of the records in the Display RAM.)
+    return [`${pfDraw.state.write} = 0`, ['asm', `ldx #${pfDraw.records * pfDraw.recordBytes}`, 'lda #0', '@_pfd_qclr', `sta $${(pfDraw.queueBase - 1).toString(16)},x`,
+      'dex', 'bne _pfd_qclr', '@end'].join('\n')];
+  }
   return [`${pfDraw.state.write} = 0`, ...pfDraw.queue.map((record) => `${record[0].write} = 0`)];
 };
 

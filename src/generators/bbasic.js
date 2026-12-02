@@ -2998,7 +2998,8 @@ Blockly.BBasic.init = function(workspace) {
   this.offsetPxeUsed = isPxe(useConfigurationStorage().value) && workspace.getAllBlocks(false).some((block) =>
     block.isEnabled() && block.type === 'background_offset');
   // Its working bytes go in the Display RAM bytes the project does not use; the ones that find no room are variables.
-  this.offsetPxePlacement = this.offsetPxeUsed ? pxeOffsetPlacement(workspace.getAllBlocks(false)) : {};
+  // (Not in the bytes of the Draw blocks' queue, which the engine put in the Display RAM before: see pxeQueuePlacement in pf-draw.js.)
+  this.offsetPxePlacement = this.offsetPxeUsed ? pxeOffsetPlacement(workspace.getAllBlocks(false), (Blockly.BBasic.pfDraw && Blockly.BBasic.pfDraw.queueBytes) || []) : {};
   Blockly.BBasic.offsetPxePlacement = this.offsetPxePlacement;
   // Working bytes that hold a value only while one routine runs (it calls none of the others): the Playfield offset area routine, the PXE offset routine
   // and the AtariVox high score table. They share one pool of slots: a group's first byte is the pool's first, and so on; only the bytes past what the pool has
@@ -4401,6 +4402,11 @@ Blockly.BBasic.init = function(workspace) {
     `  dim ${alias} = ${slotOf(target)}  ; shares a slot with ${target} (working bytes of routines that do not run at the same time)`).join(String.fromCharCode(10));
   if (scratchAliasDims) {
     this.definitions_['variables'] = (this.definitions_['variables'] ? this.definitions_['variables'] + String.fromCharCode(10) : '') + scratchAliasDims;
+  }
+  // (PXE: the Draw blocks' queue in the Display RAM, see pxeQueuePlacement in generators/bbasic/pf-draw.js.)
+  const pfDrawQueueDims = ((Blockly.BBasic.pfDraw && Blockly.BBasic.pfDraw.queueDims) || []).join(String.fromCharCode(10));
+  if (pfDrawQueueDims) {
+    this.definitions_['variables'] = (this.definitions_['variables'] ? this.definitions_['variables'] + String.fromCharCode(10) : '') + pfDrawQueueDims;
   }
   if (partnerAliasDims) {
     this.definitions_['variables'] = (this.definitions_['variables'] ? this.definitions_['variables'] + '\n' : '') +

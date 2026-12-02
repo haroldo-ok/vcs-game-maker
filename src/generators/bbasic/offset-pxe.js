@@ -14,11 +14,10 @@
 // (temp1 to temp6), which nothing else uses while the routine runs.
 export const PXE_OFFSET_VARS = ['pxoDir', 'pxoX1', 'pxoX2', 'pxoY1', 'pxoY2', 'pxoCur'];
 
-// Where they go: bytes of the Display RAM (the extended RAM from $0400, six areas of 128 bytes) that no block of the project uses, from the top down.
-// The data stream pointers ($06F8 to $06FD) are never taken. Returns the address of each name that found a free byte; the others are variables.
-// A fill, a copy or a data stream pointer with a start or count that is not a number can reach any later byte, so it takes its area and
-// all the areas after it.
-export const pxeOffsetPlacement = (blocks) => {
+// The bytes of the Display RAM (the extended RAM from $0400 to $06FF, six areas of 128 bytes) that the blocks of the project use, with the data
+// stream pointers ($06F8 to $06FD), which are never taken. A fill, a copy or a data stream pointer with a start or count that is not a number can
+// reach any later byte, so it takes its area and all the areas after it.
+export const pxeExtendedRamUsed = (blocks) => {
   const used = new Set();
   const take = (from, to) => {
     for (let at = from; at <= Math.min(to, 0x6ff); at++) used.add(at);
@@ -52,6 +51,14 @@ export const pxeOffsetPlacement = (blocks) => {
     }
   });
   take(0x6f8, 0x6fd);
+  return used;
+};
+
+// Where the working bytes go: bytes of the Display RAM that no block of the project uses (nor the Draw blocks' queue, `taken`, see
+// generators/bbasic/pf-draw.js), from the top down. Returns the address of each name that found a free byte; the others are variables.
+export const pxeOffsetPlacement = (blocks, taken = []) => {
+  const used = pxeExtendedRamUsed(blocks);
+  taken.forEach((at) => used.add(at));
   const placement = {};
   let at = 0x6ff;
   PXE_OFFSET_VARS.forEach((name) => {
