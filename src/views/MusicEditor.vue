@@ -725,6 +725,44 @@
                             v-model="state.subdivision"
                             @change="handleChangeSubdivision"
                           />
+                          <v-divider class="music-toolbar-divider" vertical />
+                          <v-btn
+                            icon
+                            small
+                            :title="midiTitle()"
+                            :disabled="!midiAvailable"
+                            class="music-flat-icon-btn music-icon-btn-size"
+                            :class="{'music-icon-btn-active': midiOn}"
+                            @click="handleToggleMidi"
+                          >
+                            <v-icon small>mdi-piano</v-icon>
+                          </v-btn>
+                          <v-btn
+                            icon
+                            small
+                            :title="midiRecord ?
+                              'Record from the MIDI keyboard (on): while the pattern plays, each key held writes its note at the playhead' :
+                              'Record from the MIDI keyboard (off): plays the pattern, and each key held writes its note at the playhead'"
+                            :disabled="!midiAvailable"
+                            class="music-flat-icon-btn music-icon-btn-size midi-record-btn"
+                            :class="{'music-icon-btn-active': midiRecord, 'midi-record-btn-on': midiRecord}"
+                            @click="() => handleToggleMidiRecord(song)"
+                          >
+                            <v-icon small>mdi-record</v-icon>
+                          </v-btn>
+                          <v-btn
+                            icon
+                            small
+                            :title="midiStepMode ?
+                              'Step by step from the MIDI keyboard (on): each key writes its note at the cursor and moves it on (Left / Right move the cursor a step)' :
+                              'Step by step from the MIDI keyboard (off): each key writes its note at the cursor and moves it on (Left / Right move the cursor a step)'"
+                            :disabled="!midiAvailable"
+                            class="music-flat-icon-btn music-icon-btn-size"
+                            :class="{'music-icon-btn-active': midiStepMode}"
+                            @click="() => handleToggleMidiStepMode(song)"
+                          >
+                            <v-icon small>mdi-debug-step-over</v-icon>
+                          </v-btn>
                         </div>
                         <div class="piano-roll-zoom-and-playback">
                           <div class="piano-roll-zoom-controls">
@@ -844,7 +882,8 @@
                             <div
                               class="piano-roll-label"
                               :class="{'piano-roll-label-black-key': isBlackKeyRow(row),
-                                'piano-roll-label-row-unavailable': labelRowUnavailable(activePattern(song), row)}"
+                                'piano-roll-label-row-unavailable': labelRowUnavailable(activePattern(song), row),
+                                'piano-roll-label-midi-miss': midiMissRows[row.midi]}"
                             >{{ row.label }}</div>
                             <div
                               v-for="stepIndex in stepsFor(activePattern(song))"
@@ -1048,7 +1087,8 @@ import {openFileDialog} from '../utils/file';
 import {audfByMidiForAudc, getCanonicalNoteRows, noteAudv, soundHasTunableNotes, RAW_FREQUENCY_ROWS,
   rawFrequencyOf, voiceNoteRows, VOICE_NOTE_MIN_MIDI, VOICE_NOTE_MAX_MIDI} from '../utils/music-notes';
 import {effectiveTempo, getPlaybackHead, getSongPlaybackStep, playPattern, playSequence, previewPatternNote, setTrackMuted,
-  stopPatternPlayback} from '../utils/music-playback';
+  stopPatternPlayback, stopPreviewNote} from '../utils/music-playback';
+import {midiSupported, startMidiInput} from '../utils/midi-input';
 import {autoInstrumentColor, instrumentColorFor, isLightColor,
   mixColorWithWhite, mixColorWithTransparent} from '../utils/instrument-colors';
 import {REDO_TITLE, UNDO_TITLE, undoRedoKind} from '../utils/undo-hotkey';
@@ -4195,6 +4235,17 @@ export default defineComponent({
       if (!soundEffect) return;
       // A click on a note of a voice at the pitch it already has leaves it as it is (its length and its words), so that a double-click can open its words.
       if (isVoiceInstrument(soundEffect) && ownNoteHere && ownNoteHere.midi === row.midi) return;
+      const newNote = writeNote(activeTrack, row, noteStartUnits, newNoteLength());
+      hideHoverPreview();
+      handleChildChange();
+      if (!isTrackMuted(song, pattern, activeTrack)) playTrackNote(song, pattern, activeTrack, newNote);
+    };
+
+    // Puts a note of the row's pitch on the track (a click of Draw, a key of a MIDI keyboard), in place of the track's notes it overlaps, and
+    // returns it. The caller has checked that the place is free of the other tracks of the channel (canPlaceNoteAt).
+    const writeNote = (activeTrack, row, noteStartUnits, length) => {
+      const noteEndUnits = noteStartUnits + length;
+      const soundEffect = trackSoundEffect(activeTrack);
       const audf = rowAudf(activeTrack, row);
       const ownOverlapping = (activeTrack.notes || []).filter((note) =>
         note.step < noteEndUnits && note.step + note.length > noteStartUnits);
@@ -4211,7 +4262,7 @@ export default defineComponent({
       if (ownOverlapping.length) {
         activeTrack.notes = activeTrack.notes.filter((note) => !ownOverlapping.includes(note));
       }
-      const newNote = {step: noteStartUnits, midi: row.midi, audf, length: newNoteLength()};
+      const newNote = {step: noteStartUnits, midi: row.midi, audf, length};
       // Replacing an existing note (ownOverlapping.length) always keeps
       // exactly what WAS there - an explicit override if any overlapping
       // note had one (preservedAudv), else deliberately left unset (that
@@ -4233,24 +4284,30 @@ export default defineComponent({
       activeTrack.notes.push(newNote);
       lastNoteLength.value = newNote.length;
       lastNoteAudv.value = newNote.audv === undefined ? null : newNote.audv;
-      hideHoverPreview();
-      handleChildChange();
+      return newNote;
+    };
+
+    // Plays a note of the track as the song would (a voice says it). holdSeconds: a key held on a MIDI keyboard (see previewPatternNote);
+    // returns what stopPreviewNote stops (nothing for a voice).
+    const playTrackNote = (song, pattern, activeTrack, note, holdSeconds = null) => {
+      const soundEffect = trackSoundEffect(activeTrack);
+      if (!soundEffect) return [];
       if (isVoiceInstrument(soundEffect)) {
-        if (!isTrackMuted(song, pattern, activeTrack)) sayNote(newNote, soundEffect, effectiveTempo(song, pattern));
-      } else if (!isTrackMuted(song, pattern, activeTrack)) {
-        const played = playedSound(activeTrack, soundEffect);
-        previewPatternNote({
-          audc: played.audc,
-          audf: audf == null ? played.audf : audf,
-          audv: noteAudv(newNote, played),
-          arpeggio: played.arpeggio,
-          arpeggioDivision: played.arpeggioDivision,
-          arpeggioInterval: played.arpeggioInterval,
-          arpeggioRange: played.arpeggioRange,
-          soundEffect: played, midi: row.midi, tia: trackUsesTia(activeTrack),
-          tempo: effectiveTempo(song, pattern),
-        });
+        sayNote(note, soundEffect, effectiveTempo(song, pattern));
+        return [];
       }
+      const played = playedSound(activeTrack, soundEffect);
+      return previewPatternNote({
+        audc: played.audc,
+        audf: note.audf == null ? played.audf : note.audf,
+        audv: noteAudv(note, played),
+        arpeggio: played.arpeggio,
+        arpeggioDivision: played.arpeggioDivision,
+        arpeggioInterval: played.arpeggioInterval,
+        arpeggioRange: played.arpeggioRange,
+        soundEffect: played, midi: note.midi, tia: trackUsesTia(activeTrack),
+        tempo: effectiveTempo(song, pattern), holdSeconds,
+      });
     };
 
     // Move tool - repositions an existing note to a different pitch/step,
@@ -4697,6 +4754,198 @@ export default defineComponent({
       if (song) fitZoomWhenShown(song.id);
     };
 
+    // A MIDI keyboard (utils/midi-input.js): a key plays its note with the instrument being edited (its row of the piano roll); a key the
+    // instrument has no row for is silent and its row's label flashes red. An instrument with no notes (a drum: only the Hit row) plays its Hit
+    // on every key. Record: while the pattern plays, a key writes its note where the playhead was when it went down (on the snap), as long
+    // as it is held. Step by step: a key writes its note at the cursor (the playhead set on the ruler; the Left and Right keys move it a step)
+    // and moves the cursor on by the note's length, back to the start past the end of the pattern.
+    const MIDI_STORAGE_KEY = 'vcs-game-maker.musicMidiInput';
+    // The longest a held key sounds.
+    const MIDI_HOLD_SECONDS = 8;
+    const MIDI_MISS_FLASH_MS = 400;
+    const midiAvailable = midiSupported();
+    const midiOn = ref(false);
+    const midiInputCount = ref(0);
+    const midiError = ref('');
+    const midiRecord = ref(false);
+    const midiStepMode = ref(false);
+    const midiMissRows = ref({});
+    let stopMidi = null;
+    // The keys held: note number -> {song, pattern, track, row, sources, startUnits (where a recorded note starts, else null)}.
+    const heldMidiKeys = new Map();
+
+    const midiRowFor = (track, note) => {
+      const rows = currentSharedNoteRows();
+      const hit = rows.find((row) => row.midi === 'hit');
+      if (hit && rowIsAvailable(track, hit)) return {row: hit};
+      const row = rows.find((candidate) => candidate.midi === note);
+      return {row: row && rowIsAvailable(track, row) ? row : null, missed: row || null};
+    };
+    const flashMidiMiss = (row) => {
+      midiMissRows.value = {...midiMissRows.value, [row.midi]: true};
+      window.setTimeout(() => {
+        const next = {...midiMissRows.value};
+        delete next[row.midi];
+        midiMissRows.value = next;
+      }, MIDI_MISS_FLASH_MS);
+    };
+    const patternEndUnits = (pattern) => stepsFor(pattern) * LENGTH_UNITS_PER_STEP;
+    const snapMidiUnits = (units) => {
+      const unit = subdivisionUnitLength();
+      return Math.round(units / unit) * unit;
+    };
+    // Shows the cursor (the playhead set on the ruler) in the piano roll's scrolled view.
+    const scrollCursorIntoView = (units) => {
+      const scroller = [...document.querySelectorAll('.piano-roll-scroll')].find((element) => element.offsetParent);
+      if (!scroller) return;
+      const cell = cellWidthPx();
+      const x = (units / LENGTH_UNITS_PER_STEP) * cell;
+      const visible = scroller.clientWidth - PIANO_ROLL_LABEL_WIDTH;
+      if (x < scroller.scrollLeft) scroller.scrollLeft = Math.max(0, x - cell);
+      else if (x + cell > scroller.scrollLeft + visible) scroller.scrollLeft = x + 2 * cell - visible;
+    };
+    const setPatternCursor = (pattern, units) => {
+      patternSeekUnits.value = {...patternSeekUnits.value, [pattern.id]: units};
+      nextTick(() => scrollCursorIntoView(units));
+    };
+    // Writes a note from the MIDI keyboard where the channel's other rows leave room for it (as a click of Draw does).
+    const writeMidiNote = (pattern, track, row, startUnits, length) => {
+      if (length <= 0 || !canPlaceNoteAt(pattern, track, row, startUnits, startUnits + length)) return null;
+      const note = writeNote(track, row, startUnits, length);
+      handleChildChange();
+      forceUpdate();
+      return note;
+    };
+
+    const handleMidiNoteOff = (note) => {
+      const held = heldMidiKeys.get(note);
+      if (!held) return;
+      heldMidiKeys.delete(note);
+      stopPreviewNote(held.sources);
+      if (held.startUnits === null) return;
+      const {pattern, track, row, startUnits} = held;
+      const end = patternEndUnits(pattern);
+      const head = getPlaybackHead();
+      // (Let go after the pattern came round again, or stopped: the note goes on to the end of the pattern.)
+      const stopUnits = head && head.patternId === pattern.id && head.elapsedUnits > startUnits ? head.elapsedUnits : end;
+      const length = Math.min(end - startUnits, Math.max(subdivisionUnitLength(), snapMidiUnits(stopUnits - startUnits)));
+      writeMidiNote(pattern, track, row, startUnits, length);
+    };
+    const handleMidiNoteOn = (note) => {
+      const song = activeSong();
+      const pattern = song && activePattern(song);
+      const track = pattern && activeTrackFor(pattern);
+      if (!track || !trackSoundEffect(track)) return;
+      const {row, missed} = midiRowFor(track, note);
+      if (!row) {
+        if (missed) flashMidiMiss(missed);
+        return;
+      }
+      handleMidiNoteOff(note);
+      const held = {song, pattern, track, row, sources: [], startUnits: null};
+      let played = {midi: row.midi, audf: rowAudf(track, row), length: newNoteLength()};
+      if (midiStepMode.value) {
+        const end = patternEndUnits(pattern);
+        const start = Math.min(patternSeekUnits.value[pattern.id] ?? 0, end - 1);
+        played = writeMidiNote(pattern, track, row, start, Math.min(newNoteLength(), end - start)) || played;
+        const next = start + newNoteLength();
+        setPatternCursor(pattern, next >= end ? 0 : next);
+      } else if (midiRecord.value && playingPatternId.value === pattern.id) {
+        const head = getPlaybackHead();
+        if (head && head.patternId === pattern.id) {
+          const start = snapMidiUnits(head.elapsedUnits);
+          held.startUnits = start >= patternEndUnits(pattern) ? 0 : start;
+        }
+      }
+      if (!isTrackMuted(song, pattern, track)) held.sources = playTrackNote(song, pattern, track, played, MIDI_HOLD_SECONDS);
+      heldMidiKeys.set(note, held);
+    };
+    const releaseMidiKeys = () => {
+      heldMidiKeys.forEach((held) => stopPreviewNote(held.sources));
+      heldMidiKeys.clear();
+    };
+
+    const startMidi = async () => {
+      if (stopMidi || !midiAvailable) return;
+      midiError.value = '';
+      try {
+        stopMidi = await startMidiInput({
+          onNoteOn: handleMidiNoteOn,
+          onNoteOff: handleMidiNoteOff,
+          onInputsChange: (count) => {
+            midiInputCount.value = count;
+          },
+        });
+        midiOn.value = true;
+        window.localStorage.setItem(MIDI_STORAGE_KEY, 'true');
+      } catch (e) {
+        midiError.value = e && e.message ? e.message : String(e);
+        midiOn.value = false;
+      }
+    };
+    const stopMidiInput = () => {
+      if (stopMidi) stopMidi();
+      stopMidi = null;
+      releaseMidiKeys();
+      midiOn.value = false;
+      midiRecord.value = false;
+      midiStepMode.value = false;
+    };
+    const handleToggleMidi = () => {
+      if (midiOn.value) {
+        stopMidiInput();
+        window.localStorage.setItem(MIDI_STORAGE_KEY, 'false');
+      } else {
+        startMidi();
+      }
+    };
+    const midiTitle = () => {
+      if (!midiAvailable) return 'MIDI keyboard: this browser has no Web MIDI';
+      if (midiError.value) return `MIDI keyboard: could not start (${midiError.value}). Click to try again`;
+      if (!midiOn.value) return 'MIDI keyboard (off): click to play the instrument being edited from a MIDI keyboard';
+      return `MIDI keyboard (on, ${midiInputCount.value} ${midiInputCount.value === 1 ? 'input' : 'inputs'}): ` +
+        'keys play the instrument being edited; a key it cannot play flashes its row red. Click to turn off';
+    };
+    const handleToggleMidiRecord = async (song) => {
+      if (midiRecord.value) {
+        midiRecord.value = false;
+        return;
+      }
+      await startMidi();
+      if (!midiOn.value) return;
+      midiStepMode.value = false;
+      midiRecord.value = true;
+      const pattern = activePattern(song);
+      if (pattern && playingPatternId.value !== pattern.id) handlePlayPattern(song, pattern);
+    };
+    const handleToggleMidiStepMode = async (song) => {
+      if (midiStepMode.value) {
+        midiStepMode.value = false;
+        return;
+      }
+      await startMidi();
+      if (!midiOn.value) return;
+      midiRecord.value = false;
+      midiStepMode.value = true;
+      const pattern = activePattern(song);
+      if (pattern) setPatternCursor(pattern, patternSeekUnits.value[pattern.id] ?? 0);
+    };
+    // The Left and Right keys: the cursor a step back or on.
+    const moveCursorByStep = (direction) => {
+      const song = activeSong();
+      const pattern = song && activePattern(song);
+      if (!pattern) return false;
+      const end = patternEndUnits(pattern);
+      const units = Math.max(0, Math.min(end - 1, (patternSeekUnits.value[pattern.id] ?? 0) + direction * LENGTH_UNITS_PER_STEP));
+      setPatternCursor(pattern, units);
+      if (playingPatternId.value === pattern.id) handlePlayPattern(song, pattern, units);
+      return true;
+    };
+    onMounted(() => {
+      if (midiAvailable && window.localStorage.getItem(MIDI_STORAGE_KEY) === 'true') startMidi();
+    });
+    onBeforeUnmount(stopMidiInput);
+
     // Same letters as GraphicEditorToolbar.vue's Move/Pencil/Eraser/
     // Rectangle select hotkeys (V/B/E/M) - see that component's
     // TOOL_HOTKEYS - so a user who already reaches for those on the graphic
@@ -4769,6 +5018,11 @@ export default defineComponent({
         return;
       }
 
+      if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && !event.shiftKey && !(target.getAttribute && target.getAttribute('role') === 'slider')) {
+        if (moveCursorByStep(event.key === 'ArrowLeft' ? -1 : 1)) event.preventDefault();
+        return;
+      }
+
       const tool = PIANO_ROLL_TOOL_HOTKEYS[event.key.toLowerCase()];
       if (!tool) return;
       event.preventDefault();
@@ -4786,6 +5040,7 @@ export default defineComponent({
     return {
       state, handleChildChange, handleChangeSubdivision, snapEnabled, handleToggleSnap,
       pianoRollTool, setPianoRollTool, handleCellMouseDown,
+      midiAvailable, midiOn, midiRecord, midiStepMode, midiMissRows, midiTitle, handleToggleMidi, handleToggleMidiRecord, handleToggleMidiStepMode,
       pianoRollSelection, isNoteSelected, marqueeSelecting, marqueeBoxStyle,
       handleTempoChange, minTempo: MIN_TEMPO, maxTempo: MAX_TEMPO,
       handleAddSong, handleDeleteSong, handleDuplicateSong, handleExportSong, handleImportSong, handleExportSongBank, handleImportSongBank,
@@ -6245,6 +6500,15 @@ export default defineComponent({
    label actually matches its cells' grey instead of landing on some
    other shade - !important to win over .piano-roll-label-black-key's
    dark background when a black-key row is also unavailable. */
+/* A key of the MIDI keyboard the instrument cannot play (see flashMidiMiss). */
+.piano-roll-label.piano-roll-label-midi-miss,
+.dark-mode.v-application .piano-roll-label.piano-roll-label-midi-miss {
+  background-color: #e53935 !important;
+  color: #fff !important;
+}
+.midi-record-btn.midi-record-btn-on .v-icon {
+  color: #e53935 !important;
+}
 .piano-roll-label-row-unavailable {
   background-color: rgba(0, 0, 0, 0.18) !important;
   color: initial;

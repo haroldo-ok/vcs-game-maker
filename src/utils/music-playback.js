@@ -570,10 +570,13 @@ export const getPlaybackHead = () => {
  *     effective BPM - see effectiveTempo - defaulting to DEFAULT_TEMPO for a
  *     call site with no pattern, e.g. the Sound tab's Play
  *     button), so a placed note previews arpeggio exactly like it'll
- *     actually play back, not as a single static pitch.
+ *     actually play back, not as a single static pitch. holdSeconds: how
+ *     long a held key of a MIDI keyboard may sound.
+ * @return {!Array<!AudioScheduledSourceNode>} The sources playing it (for
+ *     stopPreviewNote).
  */
 export const previewPatternNote = ({audc, audf, audv, arpeggio, arpeggioDivision, arpeggioInterval, arpeggioRange,
-  soundEffect = null, midi = null, tia = false, tempo = DEFAULT_TEMPO}) => {
+  soundEffect = null, midi = null, tia = false, tempo = DEFAULT_TEMPO, holdSeconds = null}) => {
   const context = getAudioContext();
   // Same "Dim SFX volume" Options-tab setting applied everywhere else this
   // note could be heard (pattern/song playback, the compiled ROM) - without
@@ -596,7 +599,8 @@ export const previewPatternNote = ({audc, audf, audv, arpeggio, arpeggioDivision
   const startTime = context.currentTime + 0.05;
   // An instrument whose pitch changes (a sweep or a frequency envelope) is previewed for longer, to hear it change.
   const changesPitch = !!soundEffect && !!(soundEffect.sweep || soundEffect.pitchEnvelope);
-  const seconds = changesPitch ? 0.5 : 0.18;
+  // (holdSeconds: a key held on a MIDI keyboard, played for at most that long and stopped by stopPreviewNote when the key is let go.)
+  const seconds = holdSeconds || (changesPitch ? 0.5 : 0.18);
 
   // Same tempo-relative-to-frames conversion playPattern/playSequence use
   // for the exact same fields (see their  comment on arpeggioSpeed) - a
@@ -617,9 +621,22 @@ export const previewPatternNote = ({audc, audf, audv, arpeggio, arpeggioDivision
         dpcPlus.frequency, {arpeggioFrames: arpeggioSpeed}) :
     buildPitchTable({...soundEffect, audf, duration: frames}, {arpeggioFrames: arpeggioSpeed});
 
-  playInstrumentHit(context, {
+  return playInstrumentHit(context, {
     audc, audf, audv, startTime, seconds, dimMultiplier, dpcPlus, pitchTable,
     arpeggioSpeed, arpeggioInterval: resolvedArpeggioInterval, arpeggioRange: resolvedArpeggioRange,
+  }) || [];
+};
+
+// Stops a note previewPatternNote started (the sources it returned), as a key of a MIDI keyboard is let go.
+export const stopPreviewNote = (sources) => {
+  const context = peekAudioContext();
+  if (!context) return;
+  (sources || []).forEach((source) => {
+    try {
+      source.stop(context.currentTime + 0.01);
+    } catch (e) {
+      // Already stopped.
+    }
   });
 };
 
