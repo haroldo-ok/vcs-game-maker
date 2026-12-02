@@ -404,7 +404,8 @@
                   >
                     <v-icon>{{ isCollapsed(background) ? 'mdi-chevron-down' : 'mdi-chevron-up' }}</v-icon>
                   </v-btn>
-                  <div class="background-id-badge">ID:{{ background.id }}</div>
+                  <div class="background-id-badge">ID:{{ background.id }}<graphic-bytes :measured="measuredGraphicBytes.backgrounds[background.id]"
+                    :graphic="background" :estimate="backgroundBytesEstimate(background)" /></div>
                   <div class="background-name-row">
                     <v-text-field
                       class="background-name-field"
@@ -789,6 +790,8 @@ import {useCardFolders} from '../hooks/card-folders';
 import CardFolderBar from '../components/CardFolderBar.vue';
 import ColorSwatchPicker from '../components/ColorSwatchPicker.vue';
 import ConfirmDeleteMenu from '../components/ConfirmDeleteMenu.vue';
+import GraphicBytes from '../components/GraphicBytes.vue';
+import {estimateBackgroundBytes, useMeasuredGraphicBytes} from '../utils/graphic-bytes';
 import EditorZoom from '../components/EditorZoom.vue';
 import GraphicEditorToolbar from '../components/GraphicEditorToolbar.vue';
 import PixelEditor from '../components/PixelEditor.vue';
@@ -839,11 +842,14 @@ let copiedBkColorRows;
 const copiedBackgroundData = ref(null);
 
 export default defineComponent({
-  components: {CardFolderBar, ColorSwatchPicker, ConfirmDeleteMenu, EditorZoom, GraphicEditorToolbar, PixelEditor, PixelGridToggle, PlayfieldColorStrip, QuickColorPalette},
+  components: {CardFolderBar, ColorSwatchPicker, ConfirmDeleteMenu, EditorZoom, GraphicBytes, GraphicEditorToolbar, PixelEditor, PixelGridToggle, PlayfieldColorStrip, QuickColorPalette},
   setup() {
     const instance = getCurrentInstance();
     const backgroundsStorage = useBackgroundsStorage();
     const configurationStorage = useConfigurationStorage();
+    // The ROM bytes beside each background's ID (see utils/graphic-bytes.js).
+    const measuredGraphicBytes = useMeasuredGraphicBytes();
+    const backgroundBytesEstimate = (background) => estimateBackgroundBytes(background);
     const zoom = useEditorZoom('background');
     // How many pixels across the playfield is (40 on PXE when the project asks for the whole screen).
     const pfWidth = computed(() => pfWidthOf(configurationStorage.value));
@@ -1959,7 +1965,7 @@ export default defineComponent({
       instance.proxy.$forceUpdate();
     };
 
-    return {selectedCardId, selectedCardIds, selectCard, deselectCard, deleteQuestion, backgroundAspectRatio,
+    return {selectedCardId, selectedCardIds, selectCard, deselectCard, deleteQuestion, backgroundAspectRatio, measuredGraphicBytes, backgroundBytesEstimate,
       state, handleChildChange, handleSetSolidColor, handleBackgroundPixelsInput, handleAddBackground, handleDeleteBackground, handleDuplicateBackground,
       testingId, buildInProgress, handleTestBackground,
       selectedQuickColor, quickColorPalette,

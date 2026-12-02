@@ -204,7 +204,8 @@
                   >
                     <v-icon>{{ isCollapsed(animation) ? 'mdi-chevron-down' : 'mdi-chevron-up' }}</v-icon>
                   </v-btn>
-                  <div class="animation-id-badge">ID:{{ animation.id }}</div>
+                  <div class="animation-id-badge">ID:{{ animation.id }}<graphic-bytes :measured="measuredGraphicBytes.sprites[animation.id]" :graphic="animation"
+                    :estimate="animationBytesEstimate(animation)" /></div>
                   <v-text-field
                     class="animation-name-field"
                     label="Animation name"
@@ -518,6 +519,8 @@ import {computed, defineComponent, getCurrentInstance, onBeforeUnmount, onMounte
 import {chunk, max} from 'lodash';
 
 import CardFolderBar from '../components/CardFolderBar.vue';
+import GraphicBytes from './GraphicBytes.vue';
+import {estimateAnimationBytes, useMeasuredGraphicBytes} from '../utils/graphic-bytes';
 import ConfirmDeleteMenu from '../components/ConfirmDeleteMenu.vue';
 import FrameSelectMark from '../components/FrameSelectMark';
 import EditorZoom from '../components/EditorZoom.vue';
@@ -577,7 +580,7 @@ const copiedFrameRowColors = ref(null);
 const copiedFrameData = ref(null);
 
 export default defineComponent({
-  components: {CardFolderBar, ConfirmDeleteMenu, EditorZoom, FrameSelectMark, GraphicEditorToolbar, PixelEditor, PixelGridToggle, PlayfieldColorStrip, QuickColorPalette},
+  components: {CardFolderBar, ConfirmDeleteMenu, EditorZoom, FrameSelectMark, GraphicBytes, GraphicEditorToolbar, PixelEditor, PixelGridToggle, PlayfieldColorStrip, QuickColorPalette},
   props: ['storageFactory', 'title', 'fgColor', 'name'],
   setup(props) {
     const instance = getCurrentInstance();
@@ -653,6 +656,9 @@ export default defineComponent({
     };
 
     const configurationStorage = useConfigurationStorage();
+    // The ROM bytes beside each animation's ID (see utils/graphic-bytes.js): one player's copy worked out from the pictures, or what the last build measured.
+    const measuredGraphicBytes = useMeasuredGraphicBytes();
+    const animationBytesEstimate = (animation) => estimateAnimationBytes(animation, configurationStorage.value || {}, (state.value && state.value.animations) || [animation]);
     const isDpcPlus = computed(() => (configurationStorage.value || {}).kernel === 'dpcplus');
     // (A 1 line animation's grid rows are half as tall: the build's rule, utils/sprite-lines.js.)
     const singleHeightOf = (animation) => isSingleHeight(animation, configurationStorage.value);
@@ -1539,6 +1545,7 @@ export default defineComponent({
       effectiveFrameEditor, pixelEditorRefKey,
       heightMenuVisible, heightMenuValue, heightMenuScaleContents,
       openHeightMenu, handleUnifiedSetHeight, handleSetHeightHotkey,
+      measuredGraphicBytes, animationBytesEstimate,
       props};
   },
 });

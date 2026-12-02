@@ -302,7 +302,8 @@
                             >
                               <v-icon>{{ isCollapsed(cardCollapseKey(screen, card)) ? 'mdi-chevron-down' : 'mdi-chevron-up' }}</v-icon>
                             </v-btn>
-                            <div class="titlescreen-id-badge">ID:{{ card.id }} &middot; {{ cardTypeLabel(card) }}</div>
+                            <div class="titlescreen-id-badge">ID:{{ card.id }} &middot; {{ cardTypeLabel(card) }}<graphic-bytes v-if="titleCardBytesEstimate(screen, card) !== null"
+                              :measured="measuredGraphicBytes.title[`${screen.id}:${card.id}`]" :graphic="card" :estimate="titleCardBytesEstimate(screen, card)" /></div>
 
                             <div class="titlescreen-corner-toolbar">
                               <confirm-delete-menu
@@ -896,6 +897,9 @@ import {escapeHtml} from '../utils/build-error';
 
 import ColorSwatchPicker from '../components/ColorSwatchPicker.vue';
 import ConfirmDeleteMenu from '../components/ConfirmDeleteMenu.vue';
+import GraphicBytes from '../components/GraphicBytes.vue';
+import {useMeasuredGraphicBytes} from '../utils/graphic-bytes';
+import {titleCardGraphicBytes} from '../generators/bbasic/titlescreen';
 import FrameSelectMark from '../components/FrameSelectMark';
 import EditorZoom from '../components/EditorZoom.vue';
 import GraphicEditorToolbar from '../components/GraphicEditorToolbar.vue';
@@ -949,11 +953,14 @@ const copiedFrameRowColors = ref(null);
 
 export default defineComponent({
   name: 'TitleScreenEditor',
-  components: {ColorSwatchPicker, ConfirmDeleteMenu, EditorZoom, FrameSelectMark, GraphicEditorToolbar, PixelEditor,
+  components: {ColorSwatchPicker, ConfirmDeleteMenu, EditorZoom, FrameSelectMark, GraphicBytes, GraphicEditorToolbar, PixelEditor,
     PixelGridToggle, PlayfieldColorStrip, QuickColorPalette},
   setup() {
     const instance = getCurrentInstance();
     const titleScreenStorage = useTitleScreenStorage();
+    // The ROM bytes beside each graphic's ID (see utils/graphic-bytes.js): its data as the build keeps it, counted for the graphic alone.
+    const measuredGraphicBytes = useMeasuredGraphicBytes();
+    const titleCardBytesEstimate = (screen, card) => titleCardGraphicBytes(card, `${screen.id}:${card.id}`);
     const zoom = useEditorZoom('titlescreen', undefined, TITLESCREEN_ZOOM_LEVELS);
     const showPixelGrid = usePixelGridOverlayStorage();
     // The pages in several columns (the window wide enough for more than one) or in one.
@@ -2463,6 +2470,7 @@ export default defineComponent({
     };
 
     return {
+      measuredGraphicBytes, titleCardBytesEstimate,
       state, cardColumns, handleChildChange, handleFrameDurationChange,
       quickColorPalette, selectedQuickColor,
       handleAddScreen, handleDeleteScreen, handleDuplicateScreen, canDuplicateScreen,

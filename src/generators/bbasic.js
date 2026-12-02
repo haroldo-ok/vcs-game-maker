@@ -8242,7 +8242,9 @@ end`);
     return ` if newbackground <> ${id} then goto ${endLabel}` + '\n' +
       rowFadeLines +
       scrollTrackingLines +
-      (loadAsSubroutine ? payload : Blockly.BBasic.wrapRelocatableGraphics(`background${id}`, payload)) + '\n' +
+      // (Loaded in the subroutine: labels at both ends, for the bytes shown beside the background's ID, see utils/graphic-bytes.js.)
+      (loadAsSubroutine ? `background${id}_bytes_s\n${payload}\nbackground${id}_bytes_e` :
+        Blockly.BBasic.wrapRelocatableGraphics(`background${id}`, payload)) + '\n' +
       colorScrollLines +
       colorTableSaveLines +
       endLabel;

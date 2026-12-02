@@ -2,6 +2,7 @@
 
 import {isPxe} from '../../utils/pxe';
 import {packTitleData} from '../../utils/title-data-pack';
+import {titleDataBytes} from '../../utils/graphic-bytes';
 import {titlePlayerSizeCode} from '../../utils/title-player-size';
 import {MAX_KERNEL_COPIES_PER_TYPE,
   processTitleScreenStorageDefaults, processTitleScreenStorageForBuild, isCardAnimated, cardFrameHeight, resolveScrollStarts,
@@ -686,46 +687,54 @@ export const titleScreensHaveTextCard = () => {
   return screens.some((screen) => (screen.cards || []).some((card) => card.type === 'text' && card.textId !== undefined && card.textId !== ''));
 };
 
+// The data bytes of a graphic card (48x1, 48x2, 96x2), as buildCardDataAsm stores it: a picture that repeats (in a held frame, under other row
+// colors, or in another graphic) and a row color list that repeats are in the ROM once. seen: the pictures and color lists counted already
+// ({pictures, colors} sets, shared by the cards of a build; fresh ones count the card alone). Null for a card that is not a graphic.
+export const titleCardGraphicBytes = (card, ref, seen = {pictures: new Set(), colors: new Set()}) => {
+  const typeInfo = titleCardTypeInfo(card);
+  if (!typeInfo) return null;
+  let bytes = 0;
+  const {frameHeight, paddedFrames} = padTitleCardFrames(card, typeInfo);
+  const split = titleCardColorSplit(card, ref);
+  const distinct = (list) => [...new Set(list)];
+  // A graphic whose rows are stored per frame (no row colors, or its colors not split off) keeps a frame once when its
+  // picture and its row colors are the same; a split one keeps each picture once, and each row color list once.
+  const stored = distinct(paddedFrames.map(({pixelRows, colorRows}) =>
+    JSON.stringify(split || !typeInfo.hasRowColors ? [pixelRows] : [pixelRows, colorRows])));
+  const pictures = distinct(paddedFrames.map(({pixelRows}) => JSON.stringify(pixelRows)));
+  const pictureCount = split || !typeInfo.hasRowColors ? pictures.length : stored.length;
+  const pictureSignature = JSON.stringify([typeInfo.blockCount, split ? 1 : 0, split || !typeInfo.hasRowColors ? pictures : stored]);
+  if (!seen.pictures.has(pictureSignature)) {
+    seen.pictures.add(pictureSignature);
+    bytes += pictureCount * frameHeight * typeInfo.blockCount;
+  }
+  // (The ball's three tables, a byte each for each row stored, its column, and its loop in the kernel copy: see buildCardDataAsm.)
+  if (titleCardHasBall(card)) bytes += 3 * pictureCount * frameHeight + 1 + TITLE_BALL_LOOP_BYTES;
+  if (typeInfo.hasRowColors) {
+    const colorLists = distinct(paddedFrames.map(({colorRows}) => JSON.stringify(colorRows)));
+    const colorCount = split ? colorLists.length : stored.length;
+    const colorSignature = JSON.stringify([split, frameHeight, split ? colorLists : stored]);
+    if (!seen.colors.has(colorSignature)) {
+      seen.colors.add(colorSignature);
+      bytes += colorCount * frameHeight;
+    }
+  } else {
+    bytes += 1;
+  }
+  return bytes;
+};
+
 export const estimateTitleScreenGraphicsBytes = (storage) => {
   const {screens} = processTitleScreenStorageForBuild(storage);
   let bytes = 0;
   const countedPlayerPages = new Set();
   let countedScoreCard = false;
-  const seenPictures = new Set();
-  const seenColors = new Set();
+  const seen = {pictures: new Set(), colors: new Set()};
   screens.forEach((screen) => {
     (screen.cards || []).forEach((card) => {
-      const typeInfo = titleCardTypeInfo(card);
-      if (typeInfo) {
-        // As buildCardDataAsm stores it: a picture that repeats (in a held frame, under other row colors, or in another graphic)
-        // and a row color list that repeats are in the ROM once.
-        const {frameHeight, paddedFrames} = padTitleCardFrames(card, typeInfo);
-        const split = titleCardColorSplit(card, `${screen.id}:${card.id}`);
-        const distinct = (list) => [...new Set(list)];
-        // A graphic whose rows are stored per frame (no row colors, or its colors not split off) keeps a frame once when its
-        // picture and its row colors are the same; a split one keeps each picture once, and each row color list once.
-        const stored = distinct(paddedFrames.map(({pixelRows, colorRows}) =>
-          JSON.stringify(split || !typeInfo.hasRowColors ? [pixelRows] : [pixelRows, colorRows])));
-        const pictures = distinct(paddedFrames.map(({pixelRows}) => JSON.stringify(pixelRows)));
-        const pictureCount = split || !typeInfo.hasRowColors ? pictures.length : stored.length;
-        const pictureSignature = JSON.stringify([typeInfo.blockCount, split ? 1 : 0, split || !typeInfo.hasRowColors ? pictures : stored]);
-        if (!seenPictures.has(pictureSignature)) {
-          seenPictures.add(pictureSignature);
-          bytes += pictureCount * frameHeight * typeInfo.blockCount;
-        }
-        // (The ball's three tables, a byte each for each row stored, its column, and its loop in the kernel copy: see buildCardDataAsm.)
-        if (titleCardHasBall(card)) bytes += 3 * pictureCount * frameHeight + 1 + TITLE_BALL_LOOP_BYTES;
-        if (typeInfo.hasRowColors) {
-          const colorLists = distinct(paddedFrames.map(({colorRows}) => JSON.stringify(colorRows)));
-          const colorCount = split ? colorLists.length : stored.length;
-          const colorSignature = JSON.stringify([split, frameHeight, split ? colorLists : stored]);
-          if (!seenColors.has(colorSignature)) {
-            seenColors.add(colorSignature);
-            bytes += colorCount * frameHeight;
-          }
-        } else {
-          bytes += 1;
-        }
+      const graphicBytes = titleCardGraphicBytes(card, `${screen.id}:${card.id}`, seen);
+      if (graphicBytes !== null) {
+        bytes += graphicBytes;
         return;
       }
       if (card.type === 'player' && !countedPlayerPages.has(screen.id)) {
@@ -772,6 +781,8 @@ const assignKernelSlots = (screens, Blockly) => {
   const slotByType = {};
   const usedKernelKeys = new Set();
   const dataBlocks = [];
+  // The data bytes of each graphic, by "screenId:cardId", for the size shown beside its ID on the Title tab (see utils/graphic-bytes.js).
+  Blockly.BBasic.titleCardDataBytes = {};
   // Which graphic stores each distinct picture (see buildCardDataAsm).
   // The 48x2 graphics that use the shared setup: the ones with a plain box (see 48x2_S_kernel.asm).
   Blockly.BBasic.titleShareKeys = new Set();
@@ -882,6 +893,7 @@ const assignKernelSlots = (screens, Blockly) => {
       const {code, frameHeight, frameCount, frameDurations, frameOffsets, colorOffsets, colorPages, colorSplit} =
         buildCardDataAsm(card, key, typeInfo, ref, Blockly, Number(screen.backgroundColor) || 0);
       dataBlocks.push(code);
+      Blockly.BBasic.titleCardDataBytes[ref] = titleDataBytes(code);
       if (typeInfo.width === 48 && (Blockly.BBasic.titleBoxRefs || new Set()).has(ref)) {
         const varName = (canonical) => Blockly.BBasic.nameDB_.getName(canonical, Blockly.Names.DEVELOPER_VARIABLE_TYPE);
         const startBox = titleFrameBox(card, card.frames && card.frames[0], Number(screen.backgroundColor) || 0);

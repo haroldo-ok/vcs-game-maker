@@ -1,0 +1,230 @@
+'use strict';
+
+// The ROM bytes a graphic takes, shown to the right of its ID on the Sprites, Playfield and Title tabs. Two numbers:
+// - worked out from the picture while it is drawn (estimate*): the rows and colors the build keeps, a picture repeated in an animation counted
+//   once, and about what the code that shows it takes (title graphics: titleCardGraphicBytes in generators/bbasic/titlescreen.js). It does not
+//   know the project's blocks (which players use an animation, scrolling, backgrounds kept as runs or tiles), so it is about.
+// - measured by the last good build (setMeasuredGraphicBytes, called by hooks/rom.js): the bytes between the labels the build puts around each
+//   animation and background (see wrapRelocatableGraphics in generators/bbasic.js), with the data the DPC+ build keeps apart from the code
+//   (its graphics bank), and the data bytes of each title graphic. A graphic shows the measured number until it is changed again.
+import Vue from 'vue';
+import VueCompositionApi, {ref} from '@vue/composition-api';
+import {isWideAnimation} from './wide-sprite';
+import {isSingleHeight} from './sprite-lines';
+
+Vue.use(VueCompositionApi);
+
+// About what the code that shows a graphic takes, besides its data (measured in builds of the test projects: an animation of one picture, of
+// several (its picture tables, a few bytes a picture more), on the standard kernel and on DPC+ / PXE, whose code writes through the data fetchers).
+const ANIMATION_CODE = {standard: {one: 54, several: 90, perPicture: 4}, dpc: {one: 120, several: 170, perPicture: 5}};
+const BACKGROUND_CODE = 20;
+const DEFAULT_ROW_COLOR = 0x0E;
+
+const rowsKey = (rows) => JSON.stringify(rows || []);
+const hasColor = (colors) => (colors || []).some((color) => color !== null && color !== undefined && color !== DEFAULT_ROW_COLOR);
+const notStandard = (config) => (config || {}).kernel === 'dpcplus' || (config || {}).kernel === 'pxe';
+
+/**
+ * About how many ROM bytes an animation of the Sprites tab takes for one player that shows it.
+ * @param {!Object} animation
+ * @param {!Object} config The project's configuration.
+ * @param {!Array<!Object>} animations Every animation of the project (on DPC+ the row colors are kept for all of them once one has any).
+ * @return {number}
+ */
+export const estimateAnimationBytes = (animation, config, animations = [animation]) => {
+  const frames = (animation && animation.frames) || [];
+  if (!frames.length) return 0;
+  // DPC+ and PXE keep each row twice unless the animation is 1 line; a wide animation keeps both halves of its pictures.
+  const rowFactor = notStandard(config) && !isSingleHeight(animation, config) ? 2 : 1;
+  const pictureFactor = rowFactor * (isWideAnimation(animation) ? 2 : 1);
+  const colored = notStandard(config) ? animations.some((each) => ((each && each.frames) || []).some((frame) => hasColor(frame.rowColors))) :
+    !!((config || {}).enablePlayer0SpriteColors || (config || {}).enablePlayer1SpriteColors);
+  const pictures = new Map();
+  const colorLists = new Map();
+  frames.forEach((frame) => {
+    const rows = (frame.pixels || []).length;
+    pictures.set(rowsKey(frame.pixels), rows);
+    if (colored) colorLists.set(rowsKey((frame.pixels || []).map((_, i) => (frame.rowColors || [])[i] ?? DEFAULT_ROW_COLOR)), rows);
+  });
+  const sum = (map, factor) => [...map.values()].reduce((total, rows) => total + rows * factor, 0);
+  const sizes = ANIMATION_CODE[notStandard(config) ? 'dpc' : 'standard'];
+  const code = frames.length > 1 ? sizes.several + pictures.size * (sizes.perPicture + (colored ? 2 : 0)) : sizes.one + (colored ? 4 : 0);
+  return sum(pictures, pictureFactor) + sum(colorLists, rowFactor) + code;
+};
+
+/**
+ * About how many ROM bytes a background of the Playfield tab takes: 4 bytes a row (32 columns), a byte a row for each kind of row color it has.
+ * @param {!Object} background
+ * @return {number}
+ */
+export const estimateBackgroundBytes = (background) => {
+  const rows = ((background && background.pixels) || []).length;
+  if (!rows) return 0;
+  const colorBytes = (list) => (hasColor(list) ? list.length || rows : 0);
+  return rows * 4 + colorBytes(background.rowColors) + colorBytes(background.bkRowColors) + BACKGROUND_CODE;
+};
+
+// A short number for what a graphic is, to tell whether it changed since the build measured it.
+export const graphicFingerprint = (value, config) => {
+  const text = JSON.stringify(value) + '|' + ((config || {}).kernel || 'standard');
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash ^= text.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash;
+};
+
+// --- Measured by the build ---
+
+const DATA_LINE = /^\s*(?:\.byte|byte|dc\.b|\.word|word|dc\.w|hex)\s+(.*)$/i;
+const LABEL_DEFINITION = /^\.?([A-Za-z_]\w*)\s*(?:=\s*\.?([A-Za-z_]\w*))?\s*(?:;.*)?$/;
+// The names of the data batari Basic keeps apart from the statements that use it on DPC+ (in its graphics bank), and of the picture tables of an
+// animation (see utils/dpc-picture-tables.js).
+const DATA_NAME = /\b(player(?:color)?L\d+_\d+|PF\d?_data\d+|pfcolorlabel\d+|playfieldcolor\w+|backgroundcolor\w+|_dpcpic_[gc]_\w+)\b/g;
+
+const dataLineBytes = (line) => {
+  const match = DATA_LINE.exec(line.replace(/;.*/, ''));
+  if (!match) return null;
+  const items = match[1].trim();
+  if (/^hex$/i.test(line.trim().split(/\s+/)[0])) return items.replace(/\s+/g, '').length / 2;
+  const count = items.split(',').filter((item) => item.trim()).length;
+  return /word|dc\.w/i.test(line) ? count * 2 : count;
+};
+
+// The assembly's lines, where each label is defined, and an index to find a unit's labels quickly.
+const indexAssembly = (asm) => {
+  const lines = String(asm || '').replace(/\r/g, '').split('\n');
+  const definitions = new Map();
+  lines.forEach((line, i) => {
+    if (/^\s/.test(line) || !line) return;
+    const match = LABEL_DEFINITION.exec(line);
+    if (match && !definitions.has(match[1])) definitions.set(match[1], {line: i, alias: match[2] || null});
+  });
+  return {lines, definitions};
+};
+
+// The data bytes after a label (to the first line that is not data).
+const dataBytesAfter = (lines, at) => {
+  let total = 0;
+  for (let i = at + 1; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim() || /^\s*;/.test(line)) continue;
+    const bytes = dataLineBytes(line);
+    if (bytes === null) break;
+    total += bytes;
+  }
+  return total;
+};
+
+// (A label of code written in a bank has the scope "0." in front of it in the symbol table.)
+const addressOf = (symbolmap, name) => [`0.${name}`, name, `.${name}`].map((key) => symbolmap[key]).find((address) => address !== undefined);
+
+/**
+ * The bytes of a relocatable graphics unit of a build (an animation of a player, a background): from its _reloc_entry label to its _reloc_end label,
+ * and the data its code names that is kept elsewhere (the DPC+ graphics bank). Null when the build has no such unit.
+ * @param {{lines: !Array<string>, definitions: !Map}} index From indexAssembly.
+ * @param {!Object<string, number>} symbolmap
+ * @param {string} key
+ * @return {?number}
+ */
+const unitBytes = (index, symbolmap, key) => {
+  // (A DPC+ background loaded in the subroutine of the backgrounds has the labels _bytes_s and _bytes_e instead.)
+  const [first, last] = addressOf(symbolmap, `${key}_reloc_entry`) !== undefined ? ['_reloc_entry', '_reloc_end'] : ['_bytes_s', '_bytes_e'];
+  const start = addressOf(symbolmap, `${key}${first}`);
+  const end = addressOf(symbolmap, `${key}${last}`);
+  if (start === undefined || end === undefined || end < start) return null;
+  let total = end - start;
+  const from = index.definitions.get(`${key}${first}`);
+  const to = index.definitions.get(`${key}${last}`);
+  if (!from || !to) return total;
+  const counted = new Set();
+  for (let i = from.line + 1; i < to.line; i++) {
+    for (const match of index.lines[i].replace(/;.*/, '').matchAll(DATA_NAME)) {
+      let name = match[1];
+      let definition = index.definitions.get(name);
+      // (A picture table's name is set to the data of its statement.)
+      if (definition && definition.alias) {
+        name = definition.alias;
+        definition = index.definitions.get(name);
+      }
+      if (!definition || counted.has(name) || (definition.line > from.line && definition.line < to.line)) continue;
+      counted.add(name);
+      total += dataBytesAfter(index.lines, definition.line);
+    }
+  }
+  return total;
+};
+
+/**
+ * The data bytes of a title graphic's text (its tables of pictures, row colors and ball), for the build to record.
+ * @param {string} code
+ * @return {number}
+ */
+export const titleDataBytes = (code) => String(code || '').split('\n').reduce((total, line) => total + (dataLineBytes(line) || 0), 0);
+
+const measured = ref({sprites: {}, backgrounds: {}, title: {}});
+
+// What the last good build measured: {sprites: {id: {bytes, fingerprint}}, backgrounds: {...}, title: {"screen:card": {...}}}.
+export const useMeasuredGraphicBytes = () => measured;
+
+/**
+ * Records what a good build measured.
+ * @param {{asm: string, symbolmap: !Object<string, number>, config: !Object, animations: !Array<!Object>, backgrounds: !Array<!Object>,
+ *   titleScreens: !Array<!Object>, titleCardBytes: !Object<string, number>, playerCount: number}} build
+ */
+export const setMeasuredGraphicBytes = ({asm, symbolmap, config, animations, backgrounds, titleScreens, titleCardBytes, playerCount}) => {
+  const index = indexAssembly(asm);
+  const sprites = {};
+  (animations || []).forEach((animation, i) => {
+    // Every player that shows the animation has its copy: the bytes of all of them.
+    let bytes = null;
+    let copies = 0;
+    for (let n = 0; n < playerCount; n++) {
+      const size = unitBytes(index, symbolmap, `player${n}animation${i}`);
+      if (size !== null) {
+        bytes = (bytes || 0) + size;
+        copies++;
+      }
+    }
+    sprites[animation.id] = {bytes, copies, fingerprint: graphicFingerprint(animation, config)};
+  });
+  const backgroundSizes = {};
+  (backgrounds || []).forEach((background) => {
+    backgroundSizes[background.id] = {bytes: unitBytes(index, symbolmap, `background${background.id}`),
+      fingerprint: graphicFingerprint(background, config)};
+  });
+  const title = {};
+  (titleScreens || []).forEach((screen) => (screen.cards || []).forEach((card) => {
+    const key = `${screen.id}:${card.id}`;
+    const bytes = titleCardBytes && titleCardBytes[key] !== undefined ? titleCardBytes[key] : null;
+    title[key] = {bytes, dataOnly: true, fingerprint: graphicFingerprint(card, config)};
+  }));
+  measured.value = {sprites, backgrounds: backgroundSizes, title};
+};
+
+/**
+ * What to show to the right of a graphic's ID: the number the last build measured while the graphic is as it was then, else the estimate.
+ * @param {?{bytes: ?number, fingerprint: number}} entry What the build measured for the graphic.
+ * @param {*} graphic The graphic now.
+ * @param {!Object} config
+ * @param {?number} estimate
+ * @return {?{text: string, title: string}} Null when there is nothing to show.
+ */
+export const graphicBytesLabel = (entry, graphic, config, estimate) => {
+  if (entry && entry.fingerprint === graphicFingerprint(graphic, config)) {
+    if (entry.bytes === null) {
+      return {text: 'not in ROM', title: 'The last build did not put this graphic in the ROM: no block shows it'};
+    }
+    if (entry.dataOnly) {
+      return {text: `${entry.bytes} bytes`,
+        title: 'The ROM bytes of this graphic\'s data in the last build (a picture that an earlier graphic has too is kept once, with that one)'};
+    }
+    return {text: `${entry.bytes} bytes`, title: 'The ROM bytes of this graphic in the last build, with the code that shows it' +
+      (entry.copies > 1 ? ` (${entry.copies} players show it, each with its copy)` : '')};
+  }
+  if (estimate === null || estimate === undefined) return null;
+  return {text: `≈${Math.round(estimate)} bytes`,
+    title: 'About how many ROM bytes this graphic takes, worked out from the picture (an animation: for one player that shows it); ' +
+      'a build measures it exactly'};
+};

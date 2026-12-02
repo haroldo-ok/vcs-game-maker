@@ -13,7 +13,8 @@ import Vue from 'vue';
 import VueCompositionApi, {ref} from '@vue/composition-api';
 
 import Blockly from 'blockly';
-import {cycleScoreOn, fixFracIncs, flattenBanks, isPxe, pfBuffersOf, pfIsWide} from '../utils/pxe';
+import {cycleScoreOn, fixFracIncs, flattenBanks, isPxe, pfBuffersOf, pfIsWide, playerCount} from '../utils/pxe';
+import {setMeasuredGraphicBytes} from '../utils/graphic-bytes';
 import {legalizeForPxe} from '../utils/pxe-legalize';
 import {preprocessBatariBasic, compileBatariBasicToAsm, assembleBatariBasic, getIncludeIdentifiers} from './bb-compiler';
 
@@ -1894,6 +1895,8 @@ const compileAndAssemble = async (code, siblingFiles, {squish, showScore}) => {
   retargetPoolPointers(compiled, config);
   appendCompileLog('Assembling ROM...', 'stage');
   const compiledResult = await assembleBatariBasic(compiled.mainAsm, compiled.workDir, log);
+  // (The assembly the bytes of each graphic are measured from, see utils/graphic-bytes.js.)
+  compiledResult.mainAsm = compiled.mainAsm;
   if (BlocklyBB.offsetArmUsed || BlocklyBB.pfBoxArm || BlocklyBB.dpcAudioArm || BlocklyBB.pfTilesArm) patchArmProgramAddress(compiledResult);
   return compiledResult;
 };
@@ -2292,6 +2295,16 @@ const buildRomInner = async () => {
         capacity);
       // Where each variable lives, for the emulator's debug info.
       setDebugVariables(collectDebugVariables(variableUsage, compiledResult.symbolmap));
+      // The bytes of each graphic, shown beside its ID on the Sprites, Playfield and Title tabs (see utils/graphic-bytes.js).
+      try {
+        setMeasuredGraphicBytes({asm: compiledResult.mainAsm, symbolmap: compiledResult.symbolmap, config,
+          animations: processPlayerAnimationsStorageDefaults(usePlayerAnimationsStorage()).animations || [],
+          backgrounds: processBackgroundStorageDefaults(useBackgroundsStorage()).backgrounds || [],
+          titleScreens: (useTitleScreenStorage().value || {}).screens || [],
+          titleCardBytes: BlocklyBB.titleCardDataBytes || {}, playerCount: playerCount(config)});
+      } catch (e) {
+        console.error('Failed to measure the bytes of the graphics', e);
+      }
       setDebugTitleLoop(BlocklyBB.titleScreenDrawUsed ? BlocklyBB.titleKernelLoopWatch || null : null);
       // Remembers THIS build's  final layout as the next build's
       // first-attempt hint (see seedRelocationBanksFromLastSuccess's
