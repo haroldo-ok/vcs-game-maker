@@ -19,6 +19,7 @@ import (
 	"debug/elf"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -117,6 +118,9 @@ type elfMemory struct {
 	sectionNames   []string
 	sectionsByName map[string]*elfSection
 
+	// a sorted copy of the sections field
+	sectionsSorted []*elfSection
+
 	// .bbpxe section if available
 	pxe pxe
 
@@ -170,6 +174,9 @@ type elfMemory struct {
 
 	// most recent yield from the coprocessor
 	yield coprocessor.CoProcYield
+
+	// count of cycles accumulated
+	cycles float32
 
 	// byte stream support
 	stream stream
@@ -255,6 +262,12 @@ func (mem *elfMemory) Snapshot() *elfMemory {
 		m.sectionsByName[mem.sections[i].name] = m.sections[i]
 	}
 
+	// at this point the section field is invalid and pointing to the sections
+	// in the original instance of elfMemory. the copied sections will be restored
+	// in Plumb() as appropriate. to indicate that the field is invalid we set it to
+	// zero length
+	m.sectionsSorted = m.sectionsSorted[:0]
+
 	// sram is likely to have changed
 	m.sram = mem.sram.Snapshot()
 
@@ -274,6 +287,15 @@ func (mem *elfMemory) Snapshot() *elfMemory {
 func (mem *elfMemory) Plumb(env *environment.Environment, arm elfMemoryARM) {
 	mem.env = env
 	mem.arm = arm
+	mem.sortSections()
+}
+
+// create sorted copy of the sections slice (ascending order)
+func (mem *elfMemory) sortSections() {
+	mem.sectionsSorted = slices.Clone(mem.sections)
+	slices.SortFunc(mem.sectionsSorted, func(a, b *elfSection) int {
+		return int(a.origin) - int(b.origin)
+	})
 }
 
 func (mem *elfMemory) decode(ef *elf.File) error {
@@ -344,6 +366,9 @@ func (mem *elfMemory) decode(ef *elf.File) error {
 			logger.Logf(mem.env, "ELF", "PXE section found")
 		}
 	}
+
+	// create sorted copy of the sections slice (ascending order)
+	mem.sortSections()
 
 	// sort section names
 	sort.Strings(mem.sectionNames)
@@ -865,10 +890,15 @@ func (mem *elfMemory) MapAddress(addr uint32, write bool, executing bool) (*[]by
 			// note that we must also adjust the address by the strongArmOrigin
 			// value because strongArmFunctions is a sparse array and not a map
 			if f := mem.strongArmFunctions[addr-mem.strongArmOrigin-1]; f != nil {
+				const estimatedCycleOverhead = 150
 				if f.support {
+					if mem.stream.active {
+						mem.cycles += estimatedCycleOverhead
+					}
 					mem.runStrongArmFunction(f.function)
 				} else {
 					if mem.stream.active {
+						mem.cycles += estimatedCycleOverhead
 						mem.setStrongArmFunction(f.function)
 						for mem.strongarm.running.function != nil {
 							mem.strongarm.running.function(mem)
@@ -902,10 +932,11 @@ func (mem *elfMemory) mapAddress(addr uint32, write bool) (*[]byte, uint32) {
 		return mem.sram.Data(), mem.sramOrigin
 	}
 
-	for _, s := range mem.sections {
-		if s.isEmpty() || !s.inMemory() {
-			continue // for loop
-		}
+	// binary search sections for address
+	lo, hi := 0, len(mem.sectionsSorted)-1
+	for lo <= hi {
+		m := lo + (hi-lo)/2
+		s := mem.sectionsSorted[m]
 
 		// special condition for executable sections to handle instances when
 		// the address being mapped is at the very beginning of the memory block
@@ -914,7 +945,11 @@ func (mem *elfMemory) mapAddress(addr uint32, write bool) (*[]byte, uint32) {
 			adjust = 1
 		}
 
-		if addr >= s.origin-adjust && addr <= s.memtop {
+		if addr < s.origin-adjust {
+			hi = m - 1
+		} else if addr > s.memtop {
+			lo = m + 1
+		} else {
 			if write && s.readOnly() {
 				mem.lastMappedAddress = addr
 				mem.lastMappedExecutable = false

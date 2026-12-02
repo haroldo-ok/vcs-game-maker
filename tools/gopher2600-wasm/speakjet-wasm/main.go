@@ -14,14 +14,17 @@ import (
 	"github.com/jetsetilly/speakjet"
 )
 
-// the volume gain, as in gopher2600's SpeakJet engine
-const gain = 1.8
+// the volume gain: the default of gopher2600's SpeakJet gain preference (peripherals.atarivox.speakjet.gain)
+const gain = 2.0
 
 func main() {
 	chip := speakjet.NewSpeakJet()
 	chip.Gain = gain
 
 	api := js.Global().Get("Object").New()
+
+	// the samples a second render makes (speakjet.SampleRate)
+	api.Set("sampleRate", speakjet.SampleRate)
 
 	// write(code, data) -> bool: a command into the chip's input buffer (false: the buffer was full and it was lost)
 	api.Set("write", js.FuncOf(func(this js.Value, args []js.Value) any {
@@ -43,11 +46,14 @@ func main() {
 		return nil
 	}))
 
-	// render(count) -> Uint8Array of count float32 samples (8192 a second, -1 to 1), as bytes
+	// render(count) -> Uint8Array of count float32 samples (sampleRate a second, held to -1 to 1 as gopher2600's engine does), as bytes
 	api.Set("render", js.FuncOf(func(this js.Value, args []js.Value) any {
 		count := args[0].Int()
 		buf := make([]float32, count)
 		chip.Render(buf)
+		for i, v := range buf {
+			buf[i] = max(-1, min(1, v))
+		}
 		out := js.Global().Get("Uint8Array").New(count * 4)
 		if count > 0 {
 			js.CopyBytesToJS(out, unsafe.Slice((*byte)(unsafe.Pointer(&buf[0])), count*4))

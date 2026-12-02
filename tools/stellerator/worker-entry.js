@@ -161,6 +161,8 @@ const createBoard = async () => {
     await restoreSavedData(CartridgePXE.keyOf(state.rom));
     cartridge = new CartridgePXE(state.rom, {tvSpec: state.pal60 ? 'PAL60' : state.tvSpec === 'PAL' ? 'PAL' : 'NTSC'});
     await cartridge.init();
+    // A frame whose game code takes longer than a cartridge gives it goes to the page, for the build log.
+    cartridge.onOverrun = (message) => post({type: 'pxeOverrun', message});
   } else {
     // (The type is given for a DPC+ ROM: see cartridgeTypeOf.)
     cartridge = await new CartridgeFactory().createCartridge(state.rom, cartridgeTypeOf(state.rom));

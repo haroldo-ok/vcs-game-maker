@@ -20,9 +20,9 @@ consistency.
 
 ## Local changes to the vendored gopher2600
 
-`vendor/` is gopher2600 from its main branch (commit 295b9e1, 2026-10-25; the last release, v0.57.2, has no
-AtariVox speech engine) with five local patches, kept in `patches/` so they can be reapplied after a re-vendor
-(`git apply -p3 patches/*.patch` from this directory; `go mod vendor` brings back the unpatched files):
+`vendor/` is gopher2600 from its master branch (commit ec5b70d, 2026-11-28, taken 2026-11-30; before it 295b9e1,
+2026-10-24; the last release, v0.57.2, has no AtariVox speech engine), with the SpeakJet module v0.5.7, and five local patches, kept in `patches/` so they can be reapplied after a re-vendor
+(`git apply -p1 tools/gopher2600-wasm/patches/*.patch` from the root of the repository; run from this directory git skips the paths without a word; `go mod vendor` brings back the unpatched files):
 
 - `0001-vcs-step-no-closure-allocation.patch`: `VCS.Step()` built a new closure for
   every CPU instruction, which escaped to the heap (about 6,700 allocations per frame)
@@ -61,7 +61,7 @@ git clone --depth 1 https://github.com/jetsetilly/gopher2600.git /tmp/gopher2600
 
 go mod tidy
 go mod vendor
-git apply patches/*.patch   # the local changes described above
+(cd ../.. && git apply -p1 tools/gopher2600-wasm/patches/*.patch)   # the local changes described above (from the repository root, see above)
 # revert the replace line's path back to a placeholder if desired - it's
 # never dereferenced by normal -mod=vendor builds, see go.mod's comment
 
@@ -77,7 +77,9 @@ cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" ../../public/js/wasm_exec.js
 `default.pgo` is a CPU profile Go uses automatically (`-pgo=auto` is its default) to inline and
 de-virtualize the hot per-clock code. It made a frame about 11% faster (11.9 ms to 10.6 ms in the
 browser, alternating runs of a brick-breaker ROM; 8% on a title-screen ROM). The profile covers a
-title screen, a reference ROM and a game played with scripted joystick input. Regenerate it after a gopher2600 update or a change to
+title screen, a reference ROM and a game played with scripted joystick input. It was made again for the 2026-11-30 update
+from 15 of the app's ROMs (standard, Superchip, DPC+, PXE and music projects, 2500 frames each); the frames in WASM took the
+same time as with the old core and profile. Regenerate it after a gopher2600 update or a change to
 the frame loop in `main.go` by running ROMs natively under pprof, then rebuild:
 
 ```bash
@@ -128,7 +130,8 @@ frames per second at any monitor refresh rate (50 for PAL).
 `main.go` can plug an AtariVox (a speech synthesizer on the right controller port) in place of the
 Player 2 joystick or keypad: `setAtariVox(true)`, set from the Emulator settings dialog. gopher2600's
 SpeakJet chip emulation (the `speakjet` module, vendored) makes the speech as an auxiliary audio source
-at a sample rate of 8192 Hz; `webAudioMixer` collects it and `g2kPostAuxAudio` hands it to the page,
+at a sample rate of 48000 Hz (`speakjet.SampleRate`; 8192 Hz before SpeakJet 0.5), at the volume gain of
+gopher2600's preference (2.0 by default); `webAudioMixer` collects it and `g2kPostAuxAudio` hands it to the page,
 which plays it beside the console's sound. Only a ROM that sends the AtariVox serial data makes speech.
 
 Attaching a cartridge puts the default controllers back in both ports, so `attachRom` plugs the AtariVox in again afterwards
@@ -138,7 +141,9 @@ Speech blocks (see `public/index.html`).
 The 6502.ts emulator has no AtariVox, so its worker (`tools/stellerator/atarivox.js`) decodes the serial line from the program's
 writes to SWCHA and SWACNT (with the CPU cycle of each) and reads READY back on bit 1 of SWCHA; the chip itself is
 `speakjet-wasm/`, the same vendored synthesizer as a small module (`public/js/speakjet.wasm`, 2 MB, loaded the first time an
-AtariVox is plugged in). Build it with
+AtariVox is plugged in). It gives its sample rate as `sampleRate` (the worker renders that many samples a second of emulated
+time), uses the same gain (2.0) and holds the samples to -1 to 1 as gopher2600's engine does. `tests/emulator/voxcheck.cjs`
+runs a ROM on 6502.ts with it and prints what the chip was sent and how much speech it made. Build it with
 `GOOS=js GOARCH=wasm go build -mod=vendor -ldflags="-s -w" -o ../../public/js/speakjet.wasm ./speakjet-wasm`.
 
 `atarivox-test/` runs a ROM natively with an AtariVox plugged in and prints the bytes the SpeakJet chip was sent and how much
@@ -148,7 +153,9 @@ audio it made, to check the code the Speech blocks generate on either kernel (`g
 
 gopher2600's `gui/sdlaudio/aux.go` is a reserved device name on Windows, so a plain `git clone` fails
 to check out. Check out everything except `gui/` (`git sparse-checkout`, patterns `/*` and `!/gui/`),
-the core does not need it. The module needs Go 1.27.2 or newer (`GOTOOLCHAIN=go1.27.2` downloads it).
+the core does not need it. A clone whose index already lists `gui/` refuses the checkout even then; `git -c core.protectNTFS=false
+archive <commit> | tar -x --exclude=gui -C <dir>` gives the tree without it (the 2026-11-30 update was vendored that way, from
+`C:/tmp/g2600new`). The module needs Go 1.27.4 or newer (`GOTOOLCHAIN=go1.27.4` downloads it).
 
 Requires a Go toolchain (this was built with Go 1.27) - only for whoever
 rebuilds this artifact, not for the app's normal `npm install`/`npm run build`.

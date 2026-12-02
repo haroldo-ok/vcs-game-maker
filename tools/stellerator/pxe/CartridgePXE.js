@@ -27,6 +27,13 @@ const MAX_IDLE_BUDGETS = 10;
 
 const TV_SYSTEM = {NTSC: 0, PAL: 1, PAL60: 2};
 const ARM_CLOCK_HZ = 70000000;
+// The ARM time of the program's work while the 6507 is in the routine in RAM (the game code of a frame), as gopher2600 measures it since
+// 2026-11 (its elf cartridge runs the ARM again only once the cycles of its last run have gone by; a run longer than the routine leaves the
+// 6507 reading the cartridge while the ARM is still busy, and the game crashes, as it would on a cartridge). thumbulator counts
+// instructions, not cycles: 1.75 cycles an instruction is what gopher2600's cycles came to against these counts on the 69 PXE test
+// projects (1.72 to 1.76). The instructions are counted in runs of COUNT_CHUNK (a run that stops early counts half of one).
+const ARM_CYCLES_PER_INSTRUCTION = 1.75;
+const COUNT_CHUNK = 256;
 
 // What each bus library call puts on the bus of the 6507: the bytes of the instruction it makes the 6507 execute (functions of the arguments r0 to
 // r3), and where the next instruction goes: 'then' says the 6507 goes back to $1000 (jump) or leaves for the routine in RAM (overblank), and
@@ -166,7 +173,7 @@ class CartridgePXE extends AbstractCartridge {
       }
     }
     // The routine in RAM waits for the byte at the last address of the cartridge to become 0, which the program does by calling vcsEndOverblank.
-    if (offset === OFFSET_MASK && this._overblank && !this._bytes.has(offset)) this._runArm(() => this._bytes.has(offset));
+    if (offset === OFFSET_MASK && this._overblank && !this._bytes.has(offset)) this._runOverblank(() => this._bytes.has(offset));
     if (!this._bytes.has(offset) && offset === this._next) this._runArm(() => this._bytes.has(offset));
     let byte = this._latched;
     if (this._bytes.has(offset)) {
@@ -242,6 +249,47 @@ class CartridgePXE extends AbstractCartridge {
     this._thumb.writeRegister(15, entry);
   }
 
+  // The run that ends the routine in RAM (the game code of a frame): its instructions are counted, and a run that takes longer than the
+  // routine gave it is reported once (onOverrun, else the console) - see ARM_CYCLES_PER_INSTRUCTION. The game goes on as before.
+  _runOverblank(done) {
+    const start = this._overblankStart;
+    this._counted = 0;
+    this._counting = start !== null && start !== undefined;
+    this._runArm(done);
+    this._counting = false;
+    if (start !== null && start !== undefined && !this._overrunReported) {
+      const now = this._cpuTimeProvider();
+      const allowed = (now - start) * ARM_CLOCK_HZ;
+      const used = this._counted * ARM_CYCLES_PER_INSTRUCTION;
+      if (used > allowed) {
+        this._overrunReported = true;
+        const message = `PXE: about ${now.toFixed(1)} seconds after the start, the game code of one frame took about ` +
+          `${Math.round(used / allowed * 10) / 10} times the time a cartridge gives it (${Math.round(used / 1000)}K of ${Math.round(allowed / 1000)}K ` +
+          'ARM cycles). On a real cartridge the game would crash there (the gopher2600 emulator crashes it too); the preview goes on. ' +
+          'Doing less in one frame avoids it: a big Run once, playfield drawing or gravity spread over several frames.';
+        if (this.onOverrun) this.onOverrun(message);
+        else console.warn(message);
+      }
+    }
+  }
+
+  // thumbulator's run, counting the instructions while _counting (in runs of COUNT_CHUNK).
+  _run(budget) {
+    if (!this._counting) return this._thumb.run(budget);
+    let left = budget;
+    for (;;) {
+      const step = Math.min(COUNT_CHUNK, left);
+      const result = this._thumb.run(step);
+      if (result !== 0) {
+        this._counted += step >> 1;
+        return result;
+      }
+      this._counted += step;
+      left -= step;
+      if (left <= 0) return 0;
+    }
+  }
+
   // Runs the ARM program until done(): it has put the byte the 6507 is reading in the address space (or it has ended).
   _runArm(done) {
     if (this._ended) return;
@@ -256,7 +304,7 @@ class CartridgePXE extends AbstractCartridge {
       this._pendingFinish();
     }
     this._pendingFinish = null;
-    let result = this._thumb.run(RUN_BUDGET);
+    let result = this._run(RUN_BUDGET);
     let idleBudgets = 0;
     for (;;) {
       if (result === 2 || result === 3) {
@@ -266,7 +314,7 @@ class CartridgePXE extends AbstractCartridge {
           return;
         }
         if (done() || this._pendingFinish) return;
-        result = this._thumb.run(RUN_BUDGET);
+        result = this._run(RUN_BUDGET);
       } else if (result === 0) {
         // A program that runs for ages without calling the bus library would freeze the emulator: it is stopped.
         if (++idleBudgets > MAX_IDLE_BUDGETS) {
@@ -281,7 +329,7 @@ class CartridgePXE extends AbstractCartridge {
           this._ended = true;
           return;
         }
-        result = this._thumb.run(RUN_BUDGET);
+        result = this._run(RUN_BUDGET);
       } else {
         this._ended = true;
         if (result !== 20) this._fault(`the program stopped with code ${result}`);
@@ -300,7 +348,10 @@ class CartridgePXE extends AbstractCartridge {
     if (call.then === 'jump' || call.then === 'overblank') {
       this._lastOfJump = (this._next + call.bytes.length - 1) & OFFSET_MASK;
       this._next = 0;
-      if (call.then === 'overblank') this._overblank = true;
+      if (call.then === 'overblank') {
+        this._overblank = true;
+        this._overblankStart = this._cpuTimeProvider ? this._cpuTimeProvider() : null;
+      }
     } else {
       this._next = (this._next + call.bytes.length + (call.skip || 0)) & OFFSET_MASK;
     }

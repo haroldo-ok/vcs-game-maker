@@ -804,7 +804,7 @@
 </template>
 
 <script>
-import {clearCompileLog, useColorblindModeStorage, useCompileLog, useConfigurationStorage, useDarkModeStorage, useDesaturateBlocklyColorsStorage, useErrorBannerHighlight, useErrorStorage,
+import {appendCompileLogOnce, clearCompileLog, useColorblindModeStorage, useCompileLog, useConfigurationStorage, useDarkModeStorage, useDesaturateBlocklyColorsStorage, useErrorBannerHighlight, useErrorStorage,
   useAdaptiveFrameSkipStorage, useHideDescriptionTextStorage, useHideToolbarLabelsStorage, useHideSidebarStorage, useHideTopToolbarStorage, useShowStartupTipsStorage, useCheckForUpdatesStorage, useSkippedUpdateStorage, useStellaPathStorage, useSoundEffectsStorage,
   markSkipLoadLastProjectCheckOnce} from './hooks/project';
 import {buildRom, cancelBuild, useRomCapacity, useRomOutdated, useHasCompiledRom, useCompiledRomBytes,
@@ -1005,6 +1005,7 @@ export default {
     window.addEventListener('resize', this.handleWindowResize);
     window.addEventListener('gopher2600-ready', this.handleGopher2600Ready);
     window.addEventListener('emulator-debug', this.handleEmulatorDebug);
+    window.addEventListener('emulator-pxe-overrun', this.handlePxeOverrun);
     this.sendDebugWatch();
     this.emulatorWatchdogTimer = window.setInterval(this.checkEmulatorCanvas, EMULATOR_WATCHDOG_INTERVAL);
   },
@@ -1017,6 +1018,7 @@ export default {
     window.removeEventListener('resize', this.handleWindowResize);
     window.removeEventListener('gopher2600-ready', this.handleGopher2600Ready);
     window.removeEventListener('emulator-debug', this.handleEmulatorDebug);
+    window.removeEventListener('emulator-pxe-overrun', this.handlePxeOverrun);
     if (this.emulatorResizeObserver) {
       this.emulatorResizeObserver.disconnect();
       this.emulatorResizeObserver = null;
@@ -1500,6 +1502,11 @@ export default {
     },
     handleEmulatorDebug(event) {
       if (this.emulatorSettings.debugOverlay) this.debugInfo = event.detail;
+    },
+    // The 6502.ts emulator found a PXE frame whose game code takes longer than a cartridge gives it (tools/stellerator/pxe/CartridgePXE.js):
+    // a line in the build log, once.
+    handlePxeOverrun(event) {
+      if (event.detail) appendCompileLogOnce(String(event.detail), 'warning');
     },
     attachEmulator() {
       const container = document.getElementById('gopher2600-target-container');

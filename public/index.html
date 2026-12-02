@@ -331,6 +331,10 @@
           case 'debug':
             window.dispatchEvent(new CustomEvent('emulator-debug', {detail: message}));
             break;
+          case 'pxeOverrun':
+            // (6502.ts only: a PXE frame's game code is longer than a cartridge allows; App.vue puts it in the build log)
+            window.dispatchEvent(new CustomEvent('emulator-pxe-overrun', {detail: message.message}));
+            break;
           case 'tickDone':
             gopher2600TicksInFlight = Math.max(0, gopher2600TicksInFlight - 1);
             break;

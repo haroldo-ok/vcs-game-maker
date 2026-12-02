@@ -233,17 +233,13 @@ func newAceMemory(env *environment.Environment, data []byte, armPrefs *preferenc
 
 	if len(data) < 128000-sramOverhead {
 		sramSize = 128000
-	} else if len(data) < 256000-sramOverhead {
-		sramSize = 256000
-	} else if len(data) < 512000-sramOverhead {
-		sramSize = 512000
 	} else {
-		sramSize = sramOverhead
+		sramSize = 256000
 	}
 
 	mem.sram = make([]byte, sramSize)
 	mem.sramOrigin = mem.model.Regions["SRAM"].Origin
-	mem.sramMemtop = mem.sramOrigin + uint32(len(mem.sram)) - 1
+	mem.sramMemtop = mem.sramOrigin + uint32(len(mem.sram)-1)
 
 	// stack is part of sram but we keep it in a separate block
 	const sramStackSize = 0x800

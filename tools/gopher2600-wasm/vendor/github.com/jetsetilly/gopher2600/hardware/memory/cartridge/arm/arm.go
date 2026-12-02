@@ -49,16 +49,10 @@ const (
 	NumCoreRegisters
 )
 
-// the maximum number of cycles allowed in a single ARM program execution.
-// no idea if this value is sufficient.
-//
-// 03/02/2022 - raised to 1000000 to accomodate CDFJBoulderDash development
-// 17/09/2022 - raised to 1500000 for marcoj's RPG game
-const cycleLimit = 1500000
-
-// the maximum number of instructions to execute. like cycleLimit but for when
-// running in immediate mode
-const instructionsLimit = 1300000
+// the maximum number of cycles per Mhz of clock. in other words, 'clockLimitBase * clock speed' is
+// the cycle limit for the processor. also used as the base value for the iteration limit that's
+// used when running in immediate mode
+const limitBase = 20000
 
 // stepFunction variations are a result of different ARM architectures
 type stepFunction func(opcode uint16, memIdx int) bool
@@ -230,8 +224,9 @@ type ARM struct {
 	// state of the ARM. saveable and restorable
 	state *ARMState
 
-	// updated on every call to run()
-	abortOnMemoryFault bool
+	// copies preference values. updated on every call to run()
+	abortOnMemoryFault    bool
+	executableMemoryCheck bool
 
 	// the speed at which the arm is running at and the required stretching for
 	// access to flash memory. speed is in MHz. Access latency of Flash memory is
@@ -265,6 +260,13 @@ type ARM struct {
 	// little gain and honestly, if we're worrying about the cycle limit the
 	// ARM program is running out of spec in any case
 	cycleRegulator float32
+
+	// the value limitBase multiplied by the clock speed
+	cycleLimit float32
+
+	// like cycleLimit but for iterations when running in immediate mode. in reality this is just
+	// the cycleLimit converted to an integer so that we're not dealing with floats in immediate mode
+	iterationsLimit int
 
 	// collection of functionMap instances. indexed by programMemoryOffset to
 	// retrieve a functionMap
@@ -488,6 +490,10 @@ func (arm *ARM) updatePrefs() {
 	// update clock value from preferences
 	arm.Clk = float32(arm.env.Prefs.Cartridge.ARM.Clock.Get().(float64))
 
+	// update cycle limit value and base it on clock speed
+	arm.cycleLimit = arm.Clk * limitBase
+	arm.iterationsLimit = int(arm.cycleLimit)
+
 	// update clkLen entries
 	for _, r := range arm.mmap.Regions {
 		id := arm.mmap.RegionID(r.Origin)
@@ -531,6 +537,7 @@ func (arm *ARM) updatePrefs() {
 	}
 
 	arm.abortOnMemoryFault = arm.env.Prefs.Cartridge.ARM.AbortOnMemoryFault.Get().(bool)
+	arm.executableMemoryCheck = arm.env.Prefs.Cartridge.ARM.ExecutableMemoryCheck.Get().(bool)
 }
 
 func (arm *ARM) String() string {
@@ -701,6 +708,9 @@ func (arm *ARM) Run() (coprocessor.CoProcYield, float32) {
 		}()
 	}
 
+	// update early to make sure any change in preferences are used
+	arm.updatePrefs()
+
 	// only reset registers if the previous yield was one that indicated the end
 	// of the program execution
 	switch arm.state.yield.Type {
@@ -710,9 +720,7 @@ func (arm *ARM) Run() (coprocessor.CoProcYield, float32) {
 	case coprocessor.YieldSyncWithVCS:
 	}
 
-	// always reset cyclesTotal. always resetting regards of previous yield type allows
-	// malfunctioning programs to actually run and possibly generate informative errors other than
-	// an exceeded cycles message
+	// always reset cyclesTotal
 	arm.state.cyclesTotal = 0
 
 	// arm.state.prefetchCycle reset in resetRegisters() function. we don't want to change
@@ -817,7 +825,7 @@ func (arm *ARM) checkProgramMemory(force bool) {
 		return
 	}
 
-	if !arm.mem.IsExecutable(addr) {
+	if arm.executableMemoryCheck && !arm.mem.IsExecutable(addr) {
 		arm.memoryFault("program memory not executable", faults.ProgramMemory, addr)
 		arm.state.programMemory = nil
 		return
@@ -846,8 +854,6 @@ func (arm *ARM) run() float32 {
 			arm.state.yield.Error = fmt.Errorf("PC at %08x: %s", arm.state.executingPC, r)
 		}
 	}()
-
-	arm.updatePrefs()
 
 	// number of iterations. only used when in immediate mode
 	var iterations int
@@ -1014,12 +1020,12 @@ func (arm *ARM) run() float32 {
 			}
 
 			// limit the number of cycles used by the ARM program
-			if arm.state.cyclesTotal >= cycleLimit {
+			if arm.state.cyclesTotal >= arm.cycleLimit {
 				arm.state.yield.Type = coprocessor.YieldCycleLimit
 			}
 		} else {
 			iterations++
-			if iterations > instructionsLimit {
+			if iterations > arm.iterationsLimit {
 				arm.state.yield.Type = coprocessor.YieldCycleLimit
 			}
 		}

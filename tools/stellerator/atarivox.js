@@ -10,7 +10,8 @@
 // tools/gopher2600-wasm/speakjet-wasm (the same synthesizer gopher2600 uses), loaded the first time an AtariVox is plugged in.
 
 const CYCLES_PER_BIT = 62;
-const SAMPLE_RATE = 8192;
+// The chip's rate (speakjet.SampleRate, 48000 since SpeakJet 0.5), used only before it has loaded.
+const DEFAULT_SAMPLE_RATE = 48000;
 // The control codes that take a second byte.
 const DOUBLE_CODES = new Set([20, 21, 22, 23, 24, 25, 26, 28, 29, 30]);
 const LOAD_ERROR = 'the AtariVox speech chip did not load';
@@ -270,7 +271,7 @@ const createAtariVox = () => {
     // The speech for `milliseconds` of emulated time, as the Float32Array the page plays, or null while the chip is silent.
     render: (milliseconds) => {
       if (!vox.chip) return null;
-      vox.fraction += (SAMPLE_RATE * milliseconds) / 1000;
+      vox.fraction += (vox.chip.sampleRate * milliseconds) / 1000;
       const count = Math.floor(vox.fraction);
       vox.fraction -= count;
       if (count <= 0) return null;
@@ -281,7 +282,10 @@ const createAtariVox = () => {
       vox.quiet = !speaking;
       return new Float32Array(bytes.buffer, bytes.byteOffset, count);
     },
-    sampleRate: SAMPLE_RATE,
+    // The samples a second of what render() gives (the chip's rate; render() gives nothing before the chip has loaded).
+    get sampleRate() {
+      return vox.chip ? vox.chip.sampleRate : DEFAULT_SAMPLE_RATE;
+    },
   };
 };
 
