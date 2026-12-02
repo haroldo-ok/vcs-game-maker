@@ -69,6 +69,42 @@ export const dpcPlusScoreLayoutCode = (keys, flagsName, bits) => {
 // The name of a layout's asm file in the ROM (the one score layout has no file of batari's: it is made from the kernel, see below).
 export const scoreLayoutFileOf = (layout) => (layout === 'normal' ? 'scorenormal.asm' : SCORE_LAYOUTS[layout].file);
 
+// The score bars and lives (pfscore1 and pfscore2) with a two score layout: the layouts' loops have no time for the PF1 writes, so the bars are drawn on
+// a separate line below the scores, after a blank line: the Score tab's "Score bars line" (2, 4 or 8 scanlines, default 4). The kernels draw it when
+// "const scorebarlines" is set (only with score bar blocks and a two score layout in the ROM, see generateConfiguration in bbasic.js). The lines are taken
+// from the overscan: on standard the overscan timer is set before the score, so the game has their time less; on DPC+ the timer at exit is lowered by them.
+export const SCORE_BAR_LINE_CHOICES = [2, 4, 8];
+export const scoreBarLinesOf = (config) => (SCORE_BAR_LINE_CHOICES.includes(Number(config.scoreBarLines)) ? Number(config.scoreBarLines) : 4);
+
+// A two score minikernel of the standard kernel (batari's file) with the bar line after its clearing (the STA NUSIZ1 after the digit loop): a blank line, then
+// the bar lines. The 3+3 clears late in its last line of digits, which is ended first; the 4+2 and 5+1 clear early in the line after it, which is the blank
+// line. Each bar line has the left bar in PF1 by cycle 6 (9 after the first) and the right one at cycle 44 (47), where the one score's loop writes them (see
+// loop2 in std_kernel.asm).
+export const withScoreBarLines = (text, layout) => {
+  const lines = text.split(/\r?\n/);
+  const loopEnd = lines.findIndex((line) => /^\s*bpl\s+loop2\b/.test(line));
+  const at = lines.findIndex((line, i) => i > loopEnd && /^\s*STA\s+NUSIZ1\b/i.test(line));
+  if (loopEnd < 0 || at < 0) throw new Error('the score minikernel has no STA NUSIZ1 after its digit loop');
+  lines.splice(at + 1, 0,
+      ' ifconst scorebarlines',
+      '; vcs-game-maker: the score bars on separate lines below the two scores (see withScoreBarLines in generators/bbasic/score-layout.js).',
+      ...(layout === '3+3' ? [' sta WSYNC'] : []),
+      ' sta WSYNC',
+      ' ldx #scorebarlines',
+      'scorebarline',
+      ' lda pfscore1',
+      ' sta PF1',
+      ' sleep 32',
+      ' lda pfscore2',
+      ' sta PF1',
+      ' dex',
+      ' sta WSYNC',
+      ' bne scorebarline',
+      ' stx PF1',
+      ' endif');
+  return lines.join('\n');
+};
+
 // The standard kernel's score code (between ifnconst noscore and its endif) as a routine named minikernel, for the one score layout in a ROM that
 // leaves that code out (noscore) because it switches layouts. The kernel's text is used as it is, so the score has what that code has (score bars, fade,
 // the 5 digit switch). The routine ends with rts where the kernel's code falls through.

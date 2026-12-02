@@ -1323,7 +1323,7 @@ ${body}
   // needs to be dimmed at all when the project's  Score Bar blocks have
   // separately turned pfscore on (score.js sets the PFSCORE_ENABLE_KEY
   // definitions_ entry that Blockly.BBasic.finish() snapshots into
-  // pfscoreEnabledForTextMinikernel, since definitions_ itself is already
+  // pfscoreEnabled, since definitions_ itself is already
   // gone by the time generateSystemDims() runs) - text12a.asm already falls
   // back to reusing pfscore1's  storage for TextDataPtr otherwise, so
   // dimming it ourselves in that case would just double-define the symbol.
@@ -1351,7 +1351,7 @@ ${body}
     const textRow2ActiveComment = showVariableComments ?
       '  ; whether the currently shown message also draws a wrapped second line' : '';
     const textIndexDim = `\n dim TextIndex = ${fixedFreeVariable(config, 44, Blockly.BBasic.dpcPlusSpriteMax)}${textIndexComment}`;
-    const textDataPtrDim = this.pfscoreEnabledForTextMinikernel ?
+    const textDataPtrDim = this.pfscoreEnabled ?
       `\n dim TextDataPtr = ${fixedFreeVariable(config, 46, Blockly.BBasic.dpcPlusSpriteMax)}${textDataPtrComment}` : '';
     const textRow2ActiveDim = this.needsTextRow2ActiveDim() ?
       `\n dim TextRow2Active = ${fixedFreeVariable(config, 45, Blockly.BBasic.dpcPlusSpriteMax)}${textRow2ActiveComment}` : '';

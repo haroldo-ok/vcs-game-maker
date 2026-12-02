@@ -26,7 +26,7 @@ import {patchArmProgramAddress, fillArmProgram, armProgramOf, ARM_PROGRAM_BANK_R
 import {getDpcPlusNoScoreSiblingFiles} from '../utils/dpc-noscore';
 import {getDpcPlusSquishSiblingFiles} from '../utils/dpc-squish';
 import {getDpcPlusAudioSiblingFiles} from '../generators/bbasic/dpcplus-audio';
-import {scoreLayoutFileOf, scoreNormalMinikernelFrom, withScoreLayoutBkColor, withScoreLayoutLabels} from '../generators/bbasic/score-layout';
+import {scoreLayoutFileOf, scoreNormalMinikernelFrom, withScoreBarLines, withScoreLayoutBkColor, withScoreLayoutLabels} from '../generators/bbasic/score-layout';
 import {getExtendedScoreGraphics, getTextMinikernelSiblingFiles, getDpcPlusTextMinikernelSiblingFiles, textLineColorsOf, withTextLineColors12b,
   dpcPlusTextScreenLines} from '../generators/bbasic/text-minikernel-files';
 import {getTitleScreenSiblingFiles} from '../generators/bbasic/titlescreen-files';
@@ -1817,7 +1817,7 @@ const addScoreLayoutFiles = async (siblingFiles, generator) => {
     const file = scoreLayoutFileOf(key);
     let text = key === 'normal' ?
       scoreNormalMinikernelFrom(await fetch('bb19/includes/std_kernel.asm').then((response) => response.text())) :
-      await fetch(`bb19/score-minikernel/${file}`).then((response) => response.text());
+      withScoreBarLines(await fetch(`bb19/score-minikernel/${file}`).then((response) => response.text()), key);
     if (keys.length > 1) text = withScoreLayoutLabels(text, key);
     siblingFiles[file] = withScoreLayoutBkColor(text, generator);
   }

@@ -391,10 +391,28 @@ exit
         lda #2
      endif ; qtcontroller
      STA VBLANK
+     ifconst scorebarlines
+     ; vcs-game-maker: the score bars' line below a two score layout (dpcscorebars) and the two blank lines with it are taken from the overscan too, in
+     ; counts of 64 cycles, so the timer runs out a little earlier or later in its line than without them; the frame keeps its length while that is within
+     ; the line the timer ran out in. NTSC: rounded down (up to 60 cycles later keeps it, 16 earlier does not). PAL, whose longer overscan timer runs
+     ; out at another point of the line: up to 32 cycles either way keeps it (48 does not), so rounded up when rounding down is more than 32 cycles
+     ; late. (Measured with every height and padding: 262.7 and 311.6 lines a frame, as the one score.)
+SCOREBARCYCLES = (scorepaddinglines+scorebarlines+2)*76
+     if DPC_TV_OVERSCAN > 0
+     if (SCOREBARCYCLES & 63) > 32
+     lda #OVERSCAN_LINES+DPC_TV_OVERSCAN-((SCOREBARCYCLES+63)/64)
+     else
+     lda #OVERSCAN_LINES+DPC_TV_OVERSCAN-(SCOREBARCYCLES/64)
+     endif
+     else
+     lda #OVERSCAN_LINES+DPC_TV_OVERSCAN-(SCOREBARCYCLES/64)
+     endif
+     else
      ifconst scorepaddinglines
      lda #OVERSCAN_LINES+DPC_TV_OVERSCAN-(scorepaddinglines*76/64)
      else
      lda #OVERSCAN_LINES+DPC_TV_OVERSCAN
+     endif
      endif
      sta TIM64T
      sec
@@ -1214,6 +1232,15 @@ scoreloopbpl
      STx VDELP1;do we need these
      STx NUSIZ0
      STx NUSIZ1
+     ; vcs-game-maker: with the score bars' line of the two score layouts (dpcscorebars) in the ROM, the one score has as many blank lines (its bars
+     ; are beside its digits), so the frame is as long whatever layout shows.
+     ifconst scorebarlines
+     ldx #scorebarlines+2
+scorebarblank
+     sta WSYNC
+     dex
+     bne scorebarblank
+     endif
      endif ; dpcscorenonormal
 scorekernelpad
 
@@ -1240,6 +1267,32 @@ scorekernelpad
 ; (A wait of 12 cycles in three bytes: JSR dpcsrts.)
 dpcsrts
      rts
+     ; vcs-game-maker: the score bars and lives (pfscore1, pfscore2) of a two score layout, which has no time for them beside its digits: a blank line,
+     ; then scorebarlines lines (the Score tab's "Score bars line") with the left bar in PF1 by cycle 6 (9 after the first) and the right one at cycle
+     ; 52 (55), where the one score's loop writes them. Called on the line after the last line of digits (the 3+3 ends that line first: its digits
+     ; end a line later than the others', so the 4+2 and 5+1 end one more blank line after the bars, and every layout adds scorebarlines+2 lines).
+     ifconst scorebarlines
+dpcscorebars
+     ldx #scorebarlines
+     sta WSYNC
+dpcscorebarsline
+     lda pfscore1
+     sta PF1
+     ; (40 cycles in 7 bytes, not 20 of SLEEP: the bank of the kernel is full with several layouts. Y is free after the score.)
+     ldy #7
+dpcscorebarswait
+     dey
+     bne dpcscorebarswait
+     nop
+     nop
+     lda pfscore2
+     sta PF1
+     dex
+     sta WSYNC
+     bne dpcscorebarsline
+     stx PF1
+     rts
+     endif
      ifconst dpcscoreuse33
 DPCS33START = *
 DPCS33LOOP = DPCS33START + (dpcs33loop - dpcscore33)
@@ -1322,6 +1375,10 @@ dpcs33bpl
      stx VDELP1              ; 3  (53)
      stx NUSIZ0              ; 3  (56)
      stx NUSIZ1              ; 3  (59)
+     ifconst scorebarlines
+     sta WSYNC
+     jsr dpcscorebars
+     endif
      ifconst scorepaddinglines
          if scorepaddinglines >= 1
              sta WSYNC
@@ -1415,6 +1472,10 @@ dpcs42bpl
      stx VDELP1              ; 3  (12)
      stx NUSIZ0              ; 3  (15)
      stx NUSIZ1              ; 3  (18)
+     ifconst scorebarlines
+     jsr dpcscorebars
+     sta WSYNC
+     endif
      jmp scorekernelpad
      endif
      ifconst dpcscoreuse51
@@ -1500,6 +1561,10 @@ dpcs51bpl
      stx VDELP1              ; 3  (12)
      stx NUSIZ0              ; 3  (15)
      stx NUSIZ1              ; 3  (18)
+     ifconst scorebarlines
+     jsr dpcscorebars
+     sta WSYNC
+     endif
      jmp scorekernelpad
      endif
      endif ; dpcscorelayout

@@ -32,6 +32,15 @@
           class="score-padding-field"
         />
         <v-select
+          v-if="!scoreLayoutUnavailable"
+          v-model="scoreBarLines"
+          :items="scoreBarLineItems"
+          label="Score bars line"
+          title="With a two score layout the score bars and lives (the Score bar blocks) are drawn on a separate line below the scores, after a blank line: how many scanlines tall. Its lines and the blank one are taken from the time the game has each frame (about 76 cycles a line). Not used with the one score layout, whose bars are beside the digits."
+          hide-details
+          class="score-padding-field"
+        />
+        <v-select
           v-model="scorePaddingLines"
           :items="[0, 1, 2]"
           label="Add score padding"
@@ -199,7 +208,7 @@
 </template>
 <script>
 import {cycleScoreOn as isCycleScoreOn, isPxe as isPxeConfig} from '../utils/pxe';
-import {SCORE_LAYOUTS, scoreLayoutOf} from '../generators/bbasic/score-layout';
+import {SCORE_BAR_LINE_CHOICES, SCORE_LAYOUTS, scoreBarLinesOf, scoreLayoutOf} from '../generators/bbasic/score-layout';
 import {computed, defineComponent, ref, watch} from '@vue/composition-api';
 
 import ColorSwatchPicker from '../components/ColorSwatchPicker.vue';
@@ -528,6 +537,16 @@ export default defineComponent({
         };
       },
     });
+    // The Score tab's "Score bars line": the height of the score bars' line below a two score layout (see scoreBarLinesOf in generators/bbasic/score-layout.js).
+    const scoreBarLineItems = SCORE_BAR_LINE_CHOICES.map((lines) => ({text: `${lines} scanlines`, value: lines}));
+    const scoreBarLines = computed({
+      get() {
+        return scoreBarLinesOf(configurationStorage.value || {});
+      },
+      set(value) {
+        configurationStorage.value = {...(configurationStorage.value || {}), scoreBarLines: value};
+      },
+    });
     const scorePaddingLines = computed({
       get() {
         try {
@@ -719,6 +738,8 @@ export default defineComponent({
       digitWidth,
       extraGlyphsEnabled,
       scorePaddingLines,
+      scoreBarLines,
+      scoreBarLineItems,
       scoreLayout,
       scoreLayoutOptions,
       scoreLayoutUnavailable,

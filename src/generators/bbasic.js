@@ -108,7 +108,7 @@ import spriteLock, {reserveLockDevVars, generateLockChecks} from './bbasic/sprit
 import {reservePfBoxDevVars, pfBoxSharingOf, generatePfHitChecks, boxModeLines} from './bbasic/pf-box-sub';
 import {reserveBoxDevVars, generateBoxChecks, pairKey, isPlayerName, boxHitFamilies} from './bbasic/sprite-box-width';
 import {planFlagPool, flagPoolVar, flagPoolBit, flagPoolPhaseMasks, flagPoolPhaseConflict, setFlagPhaseSource} from './bbasic/flag-pool';
-import {SCORE_LAYOUTS, SCORE_LAYOUT_FLAGS_FAMILY, dpcPlusScoreLayoutCode} from './bbasic/score-layout';
+import {SCORE_LAYOUTS, SCORE_LAYOUT_FLAGS_FAMILY, dpcPlusScoreLayoutCode, scoreBarLinesOf} from './bbasic/score-layout';
 import {rainbowRangeIsConstant, rainbowRangeOf, rainbowTableItems, sameRainbowRange, RAINBOW_PLAYFIELD_ROWS} from './bbasic/rainbow-range';
 import {placeKernelTables} from '../utils/bank-tables';
 import {collisionWhenFamilies, reserveCollisionWhenDevVars} from './bbasic/collision-when';
@@ -5277,11 +5277,11 @@ Blockly.BBasic.finish = function(code) {
   // used just above in this same function.
   const definitions = Object.values(this.definitions_);
 
-  // generateTextMinikernelDims() (called later, via generateSystemDims())
-  // needs to know whether Score Bar blocks turned pfscore on, but
+  // generateTextMinikernelDims() and the score bars' line of generateConfiguration()
+  // need to know whether Score Bar blocks turned pfscore on, but
   // definitions_ itself is gone by then - Blockly.Generator's  finish()
   // (called right below) deletes it.
-  this.pfscoreEnabledForTextMinikernel = !!this.definitions_['pfscore_enable'];
+  this.pfscoreEnabled = !!this.definitions_['pfscore_enable'];
 
   // Call Blockly.Generator's finish.
   code = Object.getPrototypeOf(this).finish.call(this, code);
@@ -7503,7 +7503,10 @@ Blockly.BBasic.generateConfiguration = function() {
   const scorePaddingConfigurationCode = `const scorepaddinglines = ${config.scorePaddingLines || 0}` +
     // The Score tab's 5 digits option: the standard and DPC+ kernels leave the leftmost digit of the score blank.
     // (Not with a two score layout, which has all six places: see dpcscorelayout in DPCplus_kernel.asm.)
-    (scoreDigitsOf(config) === 5 && !this.scoreLayoutKeys().length ? '\n const score5digits = 1' : '');
+    (scoreDigitsOf(config) === 5 && !this.scoreLayoutKeys().length ? '\n const score5digits = 1' : '') +
+    // The score bars on a separate line below a two score layout (see scoreBarLinesOf in generators/bbasic/score-layout.js).
+    (this.pfscoreEnabled && !this.isTextMinikernelActive() && this.scoreLayoutKeys().some((key) => key !== 'normal') ?
+      `\n const scorebarlines = ${scoreBarLinesOf(config)}` : '');
   // The bundled compiler ignores this and gets its digits swapped in directly
   // instead, but it keeps the generated source correct for real batari Basic.
   // Custom digits live in the compiler's include, so there is no directive that
