@@ -1898,13 +1898,9 @@ const compileAndAssemble = async (code, siblingFiles, {squish, showScore}) => {
   return compiledResult;
 };
 
-const buildRomInner = async () => {
-  lastBuildFailedForFit = false;
-  // (The names the kernels' assembly uses: the variables the spill may take from var0 to var8 must not be among them, see spillInternalVariables.)
-  BlocklyBB.kernelIdentifiers = await getIncludeIdentifiers().catch(() => null);
-  const errorStorage = useErrorStorage();
-  const configurationStorage = useConfigurationStorage();
-  const relocatedThisBuild = [];
+// What the bank search has learned in a build (the room in each bank, the sizes of the units, the choices the generator was told to make), set back
+// at the start of a build and when the layout of the last good build did not fit (the search then starts again as a build without it would).
+const resetBankSearchState = () => {
   titleBankLastResort = false;
   lastSpaceLeft = {};
   knownFree = {};
@@ -1915,13 +1911,23 @@ const buildRomInner = async () => {
   overStreak = 0;
   sizeScale = INITIAL_SIZE_SCALE;
   pendingAdds = {};
-  // How many bytes over a bank the Titlescreen Kernel was when it was moved by itself (0 when it never overflowed one).
-  let titleOverBytes = 0;
   BlocklyBB.displayRamExcludedSeed = null;
   BlocklyBB.pfBoxArmOff = false;
   BlocklyBB.pfTilesArmOff = false;
   // (The data tables the main bank reads stay there until it does not fit: see planFarDataTables in generators/bbasic.js.)
   BlocklyBB.dataTablesFirstBankOut = false;
+};
+
+const buildRomInner = async () => {
+  lastBuildFailedForFit = false;
+  // (The names the kernels' assembly uses: the variables the spill may take from var0 to var8 must not be among them, see spillInternalVariables.)
+  BlocklyBB.kernelIdentifiers = await getIncludeIdentifiers().catch(() => null);
+  const errorStorage = useErrorStorage();
+  const configurationStorage = useConfigurationStorage();
+  const relocatedThisBuild = [];
+  resetBankSearchState();
+  // How many bytes over a bank the Titlescreen Kernel was when it was moved by itself (0 when it never overflowed one).
+  let titleOverBytes = 0;
   // The units the log has said no bank has room for (see planLayoutFromMeasurement's tooBig).
   const tooBigReported = new Set();
 
@@ -1959,12 +1965,13 @@ const buildRomInner = async () => {
   // banks.js's  comment for why that was tried and reverted), but the
   // last SUCCESSFUL build's  layout is kept in memory for this session as
   // a first-attempt hint (seedRelocationBanksFromLastSuccess, below) -
-  // abandoned immediately, via the exact same resetRelocationBanks() this
-  // always called, the moment that first attempt doesn't compile clean (see
-  // the catch block below), so every attempt from #2 onward behaves
-  // identically to how this has always worked.
+  // abandoned the moment that first attempt doesn't compile clean (see the
+  // catch block below): the search then starts again from bank 1 with
+  // nothing learned from it and its full number of attempts, as a build
+  // without the hint does, so a build of the same project comes out the
+  // same whatever was built before it.
   resetRelocationBanks();
-  const seededFromLastSuccess = seedRelocationBanksFromLastSuccess(
+  let seededFromLastSuccess = seedRelocationBanksFromLastSuccess(
       bankSizeKeyFor(configurationStorage.value || {}));
   clearCompileLog();
   if (BlocklyBB.titleShareSetup) {
@@ -2315,15 +2322,22 @@ const buildRomInner = async () => {
         appendCompileLog(`Total build time: ${Math.round(performance.now() - buildStartedAt)}ms.`, 'stage');
         return true;
       }
+      // The seeded first attempt (see seedRelocationBanksFromLastSuccess
+      // above) didn't pan out: the search starts again from bank 1 as if it
+      // had never been tried. (Planning the next move from its overflow, as
+      // was done before, applied moves measured on the seeded layout to the
+      // emptied one, and left the search one attempt short: the same project
+      // could build or not depending on what was built before it.)
+      if (attempt === 0 && seededFromLastSuccess) {
+        resetRelocationBanks();
+        resetBankSearchState();
+        seededFromLastSuccess = false;
+        attempt = -1;
+        appendCompileLog('The last successful bank layout does not fit this build: planning the banks from the start.');
+        continue;
+      }
       lastCode = code;
       lastFailure = e;
-      // The seeded first attempt (see seedRelocationBanksFromLastSuccess
-      // above) didn't pan out - abandon it completely rather than patching
-      // further on top of it, so every attempt from here on behaves
-      // identically to how this retry loop has always worked (see this
-      // block's  git history/comments below), starting from true
-      // scratch exactly like a never-seeded build's  first failure would.
-      if (attempt === 0 && seededFromLastSuccess) resetRelocationBanks();
       const maxBanks = BANK_COUNT_BY_ROMSIZE[bankSizeKeyFor(config)];
       if (isOverflowError(e) && maxBanks && !isDpcPlusGraphicsOverflow(e)) {
         // Diagnostic-only for now (see bb-compiler.js's  comment on
