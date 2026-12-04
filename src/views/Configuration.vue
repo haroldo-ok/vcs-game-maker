@@ -17,11 +17,10 @@
       </div>
       <div v-if="!isSectionCollapsed('kernel')" class="option-section-content">
         <v-select
-          v-model="configurationState.kernel"
-          @change="handleChangeConfiguration"
+          v-model="kernelChoice"
           :items="kernelOptions"
           label="Kernel"
-          hint="DPC+ uses an ARM co-processor instead of the standard kernel's tricks (Superchip, per-row playfield colors, no_blank_lines). More options appear once selected."
+          hint="DPC+ uses an ARM co-processor instead of the standard kernel's tricks (Superchip, per-row playfield colors, no_blank_lines). PXE (alpha) runs the game on the ARM: up to 17 players and wider playfields, but not every block works on it yet. More options appear once selected."
           persistent-hint
         />
         <v-checkbox
@@ -570,7 +569,6 @@ const DEFAULT_CONFIGURATION = {
   enableOptimizationSpeed: false,
   enableFastMath: false,
   enableFireCoprocessor: false,
-  separatePoolAnimations: false,
   enableHarmonyCartFix: true,
   enableInlineRand: true,
   enableRand16: true,
@@ -592,12 +590,13 @@ const DEFAULT_CONFIGURATION = {
   previewShowNames: true,
 };
 
-// Standard/DPC+ dropdown items for the new Kernel select - a plain, static
-// list (not a computed) since it doesn't depend on any other config value,
-// unlike romSizeOptions below.
+// The Kernel select's items - a plain, static list (not a computed) since it
+// doesn't depend on any other config value, unlike romSizeOptions below.
+// PXE is kept as kernel 'dpcplus' with pxe on (see kernelChoice).
 const KERNEL_OPTIONS = [
   {text: 'Standard', value: 'standard'},
   {text: 'DPC+ (beta 1.2)', value: 'dpcplus'},
+  {text: 'PXE (alpha 0.1)', value: 'pxe'},
 ];
 
 export default defineComponent({
@@ -972,8 +971,9 @@ export default defineComponent({
     // preferences kept in their  separate storage (see loadLastProject's
     // comment above for why those live apart from configurationState).
     const handleResetToDefaults = () => {
+      // (Through the Kernel select, so PXE is left the same way: its backgrounds back to 32 columns.)
+      kernelChoice.value = DEFAULT_CONFIGURATION.kernel;
       const state = configurationState.value;
-      state.kernel = DEFAULT_CONFIGURATION.kernel;
       state.dpcPlusRowScanlines = DEFAULT_CONFIGURATION.dpcPlusRowScanlines;
       state.dpcPlusSpriteMax = DEFAULT_CONFIGURATION.dpcPlusSpriteMax;
       state.enableDpcPlusPfColors = DEFAULT_CONFIGURATION.enableDpcPlusPfColors;
@@ -991,7 +991,6 @@ export default defineComponent({
       state.enableOptimizationSpeed = DEFAULT_CONFIGURATION.enableOptimizationSpeed;
       state.enableFastMath = DEFAULT_CONFIGURATION.enableFastMath;
       state.enableFireCoprocessor = DEFAULT_CONFIGURATION.enableFireCoprocessor;
-      state.separatePoolAnimations = DEFAULT_CONFIGURATION.separatePoolAnimations;
       state.enableHarmonyCartFix = DEFAULT_CONFIGURATION.enableHarmonyCartFix;
       state.enableInlineRand = DEFAULT_CONFIGURATION.enableInlineRand;
       state.enableRand16 = DEFAULT_CONFIGURATION.enableRand16;
@@ -1014,6 +1013,20 @@ export default defineComponent({
       hideToolbarLabels.value = false;
       projectAutoIncrementVersion.value = false;
     };
+
+    // The Kernel select: PXE is the DPC+ kernel with pxe on. Leaving PXE puts the backgrounds back to 32 columns, the width
+    // of the other kernels (as picking 32 under Playfield width does).
+    const kernelChoice = computed({
+      get: () => (configurationState.value.pxe && configurationState.value.kernel === 'dpcplus' ? 'pxe' : configurationState.value.kernel),
+      set: (choice) => {
+        const state = configurationState.value;
+        if (state.pxe && choice !== 'pxe' && pfWidthOf(state) !== PF_WIDTHS[0]) handlePxePfWidthChange(PF_WIDTHS[0]);
+        state.kernel = choice === 'pxe' ? 'dpcplus' : choice;
+        state.pxe = choice === 'pxe';
+        configurationState.value = state;
+        handleChangeConfiguration();
+      },
+    });
 
     const pxePfWidthOptions = PF_WIDTHS.map((width) => ({
       text: width === 32 ? '32 columns (centered, like DPC+)' : width === 40 ? '40 columns (the whole screen)' :
@@ -1047,7 +1060,7 @@ export default defineComponent({
       romSizeIsBankswitched,
       player0RainbowColorsActive,
       kernelIsDpcPlus,
-      kernelOptions: KERNEL_OPTIONS,
+      kernelOptions: KERNEL_OPTIONS, kernelChoice,
       enableMissile0BlankLines,
       loadLastProject, showStartupTips, checkForUpdates, undoLimit, MIN_UNDO_LIMIT, MAX_UNDO_LIMIT,
       muteBlocklySounds, adaptiveFrameSkip, emulatorSettings, previewShowNames, hideSidebar, hideTopToolbar, darkMode, desaturateBlocklyColors, colorblindMode,

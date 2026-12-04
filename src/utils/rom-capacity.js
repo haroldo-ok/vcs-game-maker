@@ -69,6 +69,25 @@ const computeDpcPlusCapacity = (bin, symbolmap, primaryBankIndex, stdout) => {
   };
 };
 
+// A PXE ROM is the kernel's ARM code, then one 6502 space (marked "PXE-ROM" at its start, ROM_START) whose game code runs from $1080 up to
+// the vectors at $FFFC, then more ARM code. That space is one bank: its room is the run of $FF bytes before the vectors.
+const PXE_CODE_START = 0x1080;
+const PXE_VECTORS = 0xfffc;
+const PXE_MARK = [...'PXE-ROM'].map((c) => c.charCodeAt(0));
+const findPxeRomStart = (bin) => {
+  for (let i = 0; i + PXE_MARK.length <= bin.length; i++) {
+    if (PXE_MARK.every((byte, j) => bin[i + j] === byte)) return i;
+  }
+  return -1;
+};
+const computePxeCapacity = (bin, symbolmap) => {
+  const romStart = symbolmap['ROM_START'] != null ? symbolmap['ROM_START'] : findPxeRomStart(bin);
+  if (romStart < 0 || romStart + PXE_VECTORS > bin.length) return null;
+  const usableBytes = PXE_VECTORS - PXE_CODE_START;
+  const bank = {freeBytes: countTrailingFree(bin, romStart + PXE_CODE_START, usableBytes), usableBytes};
+  return {bank1: bank, perBank: [bank], total: {freeBytes: bank.freeBytes, usableBytes}};
+};
+
 // bank1: free space in the single bank that always holds the project's main
 // per-frame body (see generators/bbasic.js's RELOCATABLE_EVENT_NAMES) - the
 // number that matters for "is my unrelocatable content getting tight". Keyed
@@ -82,8 +101,9 @@ const computeDpcPlusCapacity = (bin, symbolmap, primaryBankIndex, stdout) => {
 // total: the same measurement summed across every bank the compiled binary
 // actually has - grows with ROM size, reflecting genuine total capacity
 // (including banks the automatic allocator hasn't put anything in yet).
-export const computeRomCapacity = ({output, symbolmap, stdout}, primaryBankIndex, isDpcPlus) => {
+export const computeRomCapacity = ({output, symbolmap, stdout}, primaryBankIndex, isDpcPlus, pxe = false) => {
   const bin = output;
+  if (pxe) return computePxeCapacity(bin, symbolmap);
   if (isDpcPlus) return computeDpcPlusCapacity(bin, symbolmap, primaryBankIndex, stdout);
   const scoretable = symbolmap['scoretable'];
   if (scoretable == null) return null;

@@ -1,6 +1,6 @@
 # PXE plan: where each item stands
 
-Source: `PLAN.txt`, steps 17–39 and the list P1–P22. Nothing here is committed or pushed, and PXE is still not offered in Options.
+Source: `PLAN.txt`, steps 17–39 and the list P1–P22. Nothing here is committed or pushed, and PXE is offered in Options as "PXE (alpha 0.1)" (2026-12-02).
 
 **Key:** ✅ done and tested in the emulator · 🟡 partly done · ⬜ not started · ⏸ held back on purpose
 
@@ -45,7 +45,7 @@ Source: `PLAN.txt`, steps 17–39 and the list P1–P22. Nothing here is committ
 | # | Item | Why |
 |---|------|-----|
 | P9 | Four paddles | You said to skip the paddle blocks |
-| P21 | "PXE (beta)" in Options, project conversion | Not offered until every block works |
+| P21 | "PXE (alpha 0.1)" in Options, project conversion | ✅ In the Kernel list (2026-12-02, asked: alpha 0.1); not every block works yet |
 | P22 | Title screens, Text blocks, secondary score font | Need the author's mini kernel or the simple48 mode; the secondary score font needs a PXE score-font pointer from the author |
 
 ---

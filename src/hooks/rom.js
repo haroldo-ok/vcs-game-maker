@@ -515,7 +515,7 @@ const titleScreenOverflowHint = (e) => {
   let isEstimate = false;
   if (e && e.partialSymbolmap) {
     try {
-      const capacity = computeRomCapacity({output: e.partialOutput, symbolmap: e.partialSymbolmap}, 0, bankSizeKeyFor(config) === 'dpcplus');
+      const capacity = computeRomCapacity({output: e.partialOutput, symbolmap: e.partialSymbolmap}, 0, bankSizeKeyFor(config) === 'dpcplus', isPxe(config));
       const bankCapacity = capacity && capacity.perBank[bank - 1];
       if (bankCapacity) {
         usedBytes = bankCapacity.usableBytes - bankCapacity.freeBytes;
@@ -2245,7 +2245,7 @@ const buildRomInner = async () => {
         byId: Object.fromEntries([...tilemap.numbers.entries()].map(([id, index]) => [id, tilemap.maps[index]])),
       } : null;
       const bankSizeKey = bankSizeKeyFor(config);
-      const capacity = computeRomCapacity(compiledResult, bankSizeKey === 'dpcplus' ? 1 : 0, bankSizeKey === 'dpcplus');
+      const capacity = computeRomCapacity(compiledResult, bankSizeKey === 'dpcplus' ? 1 : 0, bankSizeKey === 'dpcplus', isPxe(config));
       const maxBanks = BANK_COUNT_BY_ROMSIZE[bankSizeKey];
       // Safety net for the "third overflow shape" isOverflowError's
       // comment documents (Superchip + a pfres above 12 + a bankswitched ROM
@@ -2369,7 +2369,7 @@ const buildRomInner = async () => {
         if (e.partialSymbolmap) {
           try {
             const partialCapacity = computeRomCapacity({output: e.partialOutput, symbolmap: e.partialSymbolmap},
-                bankSizeKeyFor(config) === 'dpcplus' ? 1 : 0, bankSizeKeyFor(config) === 'dpcplus');
+                bankSizeKeyFor(config) === 'dpcplus' ? 1 : 0, bankSizeKeyFor(config) === 'dpcplus', isPxe(config));
             appendCompileLog(partialCapacity ?
               `[diagnostic] Partial capacity on overflow - bank 1 free: ${partialCapacity.bank1.freeBytes}b, ` +
               `per-bank free: ${partialCapacity.perBank.map((b) => b.freeBytes).join(', ')}` :

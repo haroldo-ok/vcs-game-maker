@@ -59,10 +59,18 @@
           </v-list-item-content>
         </v-list-item>
 
+        <v-list-item @click="openInNewTab('https://forums.atariage.com/topic/381582-pxe-pronounced-pixie-new-elf-based-bb-kernel/')">
+          <v-list-item-content>
+            <v-list-item-title>PXE Kernel (Alpha)</v-list-item-title>
+            <v-list-item-subtitle>Adapted from ZackAttack's PXE kernel (Phantom Logic), part of batari Basic 1.9</v-list-item-subtitle>
+            <v-list-item-subtitle>forums.atariage.com</v-list-item-subtitle>
+          </v-list-item-content>
+        </v-list-item>
+
         <v-list-item @click="openInNewTab('https://forums.atariage.com/topic/169819-the-titlescreen-kernel/')">
           <v-list-item-content>
             <v-list-item-title>Titlescreen Kernel</v-list-item-title>
-            <v-list-item-subtitle>By RevEng</v-list-item-subtitle>
+            <v-list-item-subtitle>Adapted from RevEng's Titlescreen Kernel</v-list-item-subtitle>
             <v-list-item-subtitle>forums.atariage.com</v-list-item-subtitle>
           </v-list-item-content>
         </v-list-item>

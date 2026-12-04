@@ -9508,22 +9508,16 @@ Blockly.BBasic.generateWidePartnerSync = function() {
   return lines.length ? lines.join('\n') + '\n' : '';
 };
 
-// The sprites of the Sprite pools that can share one copy of their animation code: the pool sprites that are exchanged with the same first sprite, when every sprite of
-// the group needs the same animations, colors and fades (a pool's blocks are the same for all of its sprites, so this is the usual case) and none of them has a wide
+// The virtual sprites that can share one copy of their animation code: those that play the same animations with the same colors and fades and have no wide
 // partner. A Map from the name of a sprite to {role: 'first' | 'other', firstName}. Not for PXE, whose pointer slots are laid out differently.
 Blockly.BBasic.poolAnimationGroups = function(playerAnimationsStorage) {
   const sharing = new Map();
   const config = useConfigurationStorage().value || {};
   if (config.kernel !== 'dpcplus' || isPxe(config)) return sharing;
-  // ROM option "Separate animation code for each pool sprite": the sprites of a pool do not share (each has code and tables for itself: no exchange through the
-  // temp bytes, no call into the shared code, about 150 cycles less a step, for its bytes). The other virtual sprites still share.
-  const pooled = new Set(config.separatePoolAnimations ? (this.poolSwapPairs || []).flatMap(({first, second}) => [first, second]) : []);
-  const byFirst = new Map();
-  (this.poolSwapPairs || []).forEach(({first, second}) => {
-    if (first < 2 || pooled.size) return;
-    if (!byFirst.has(first)) byFirst.set(first, new Set());
-    byFirst.get(first).add(second);
-  });
+  // The sprites of a Sprite pool do not share: each has code and tables for itself (no exchange through the temp bytes, no call into the shared code, about
+  // 150 cycles less a step, for its bytes; a little faster on Bricks, 2026-12-02). (A saved separatePoolAnimations setting is not read: it was always on
+  // from then, the checkbox was never shown.)
+  const pooled = new Set((this.poolSwapPairs || []).flatMap(({first, second}) => [first, second]));
   const partners = new Set([...Object.keys(this.widePartners || {}), ...Object.values(this.widePartners || {})]);
   const used = this.usedPlayerAnimations || {};
   const signature = (name) => JSON.stringify([
@@ -9533,16 +9527,7 @@ Blockly.BBasic.poolAnimationGroups = function(playerAnimationsStorage) {
     this.useAnimationRowColors(name), this.colorOverridePlayers.has(name), hasHiddenFlag(Blockly, name),
     !!(this.animSkipPlayers && this.animSkipPlayers.has(name)), this.animSkipConst.get(name) === undefined ? null : this.animSkipConst.get(name),
   ]);
-  byFirst.forEach((others, first) => {
-    const names = [`player${first}`, ...[...others].map((n) => `player${n}`)];
-    if (!(this.dpcPlusExtraPlayers || []).includes(first) || names.some((name) => partners.has(name))) return;
-    if (!others.size || [...others].some((n) => !(this.dpcPlusExtraPlayers || []).includes(n))) return;
-    const first0 = signature(names[0]);
-    if (names.some((name) => signature(name) !== first0)) return;
-    sharing.set(names[0], {role: 'first', firstName: names[0]});
-    names.slice(1).forEach((name) => sharing.set(name, {role: 'other', firstName: names[0]}));
-  });
-  // The other virtual sprites (Players 2 to 9) that play the same animations with the same settings, in a pool or not, share the code the same way: it is
+  // The other virtual sprites (Players 2 to 9) that play the same animations with the same settings share the code: it is
   // made once, for the first of them, and each of the others runs it with its state in the temp bytes (see generateAnimations), so the animation code, its
   // picture tables and the color tables are not repeated for each of them.
   const bySignature = new Map();
