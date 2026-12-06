@@ -11,6 +11,7 @@ import Vue from 'vue';
 import VueCompositionApi, {ref} from '@vue/composition-api';
 import {isWideAnimation} from './wide-sprite';
 import {isSingleHeight} from './sprite-lines';
+import {isPxe, pfBuffersOf} from './pxe';
 
 Vue.use(VueCompositionApi);
 
@@ -19,10 +20,12 @@ Vue.use(VueCompositionApi);
 const ANIMATION_CODE = {standard: {one: 54, several: 90, perPicture: 4}, dpc: {one: 120, several: 170, perPicture: 5}};
 const BACKGROUND_CODE = 20;
 const DEFAULT_ROW_COLOR = 0x0E;
+const DEFAULT_BK_ROW_COLOR = 0x00;
 
 const rowsKey = (rows) => JSON.stringify(rows || []);
 const hasColor = (colors) => (colors || []).some((color) => color !== null && color !== undefined && color !== DEFAULT_ROW_COLOR);
-const notStandard = (config) => (config || {}).kernel === 'dpcplus' || (config || {}).kernel === 'pxe';
+// (DPC+ and PXE: PXE is kept as the dpcplus kernel with pxe on.)
+const notStandard = (config) => (config || {}).kernel === 'dpcplus';
 
 /**
  * About how many ROM bytes an animation of the Sprites tab takes for one player that shows it.
@@ -53,20 +56,35 @@ export const estimateAnimationBytes = (animation, config, animations = [animatio
 };
 
 /**
- * About how many ROM bytes a background of the Playfield tab takes: 4 bytes a row (32 columns), a byte a row for each kind of row color it has.
+ * About how many ROM bytes a background of the Playfield tab takes: a byte a row for each 8 columns of the playfield (4 at 32 columns, more on
+ * PXE's wider ones), a byte a row for each kind of row color it has.
  * @param {!Object} background
+ * @param {!Object} config The project's configuration.
  * @return {number}
  */
-export const estimateBackgroundBytes = (background) => {
+export const estimateBackgroundBytes = (background, config) => {
   const rows = ((background && background.pixels) || []).length;
   if (!rows) return 0;
   const colorBytes = (list) => (hasColor(list) ? list.length || rows : 0);
-  return rows * 4 + colorBytes(background.rowColors) + colorBytes(background.bkRowColors) + BACKGROUND_CODE;
+  return rows * pfBuffersOf(config) + colorBytes(background.rowColors) + colorBytes(background.bkRowColors) + BACKGROUND_CODE;
 };
 
-// A short number for what a graphic is, to tell whether it changed since the build measured it.
+// A short number for what a graphic is, to tell whether it changed since the build measured it (or the kernel did: DPC+ and PXE apart, and
+// PXE's playfield width).
+// Not what the build does not put in the ROM: the name, the preview's width, and a row color list of only the default color (the Sprites and
+// Playfield tabs fill one in when they show a graphic saved without it, which is not a change).
+const FINGERPRINT_SKIPPED = new Set(['name', 'previewWidthScale']);
+const DEFAULT_LIST_COLORS = {rowColors: DEFAULT_ROW_COLOR, bkRowColors: DEFAULT_BK_ROW_COLOR};
+const fingerprintValue = (key, value) => {
+  if (FINGERPRINT_SKIPPED.has(key)) return undefined;
+  if (key in DEFAULT_LIST_COLORS && Array.isArray(value) && value.every((color) => color === null || color === undefined || color === DEFAULT_LIST_COLORS[key])) {
+    return undefined;
+  }
+  return value;
+};
+
 export const graphicFingerprint = (value, config) => {
-  const text = JSON.stringify(value) + '|' + ((config || {}).kernel || 'standard');
+  const text = JSON.stringify(value, fingerprintValue) + '|' + ((config || {}).kernel || 'standard') + (isPxe(config) ? '|pxe' + pfBuffersOf(config) : '');
   let hash = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
     hash ^= text.charCodeAt(i);
@@ -79,9 +97,11 @@ export const graphicFingerprint = (value, config) => {
 
 const DATA_LINE = /^\s*(?:\.byte|byte|dc\.b|\.word|word|dc\.w|hex)\s+(.*)$/i;
 const LABEL_DEFINITION = /^\.?([A-Za-z_]\w*)\s*(?:=\s*\.?([A-Za-z_]\w*))?\s*(?:;.*)?$/;
-// The names of the data batari Basic keeps apart from the statements that use it on DPC+ (in its graphics bank), and of the picture tables of an
-// animation (see utils/dpc-picture-tables.js).
-const DATA_NAME = /\b(player(?:color)?L\d+_\d+|PF\d?_data\d+|pfcolorlabel\d+|playfieldcolor\w+|backgroundcolor\w+|_dpcpic_[gc]_\w+)\b/g;
+// The names of the data batari Basic keeps apart from the statements that use it on DPC+ (in its graphics bank), of the picture tables of an
+// animation (see utils/dpc-picture-tables.js), and of a background kept as tiles or runs: its description, its map or its runs (see
+// generators/bbasic/pf-tiles.js; not the tiles, which all the backgrounds share).
+const DATA_NAME = new RegExp('\\b(player(?:color)?L\\d+_\\d+|PF\\d?_data\\d+|pfcolorlabel\\d+|playfieldcolor\\w+|backgroundcolor\\w+|_dpcpic_[gc]_\\w+|' +
+  '_pftile_desc\\d+|_pftile_map\\d+|_pfrun_desc\\d+|_pfrun_data\\d+)\\b', 'g');
 
 const dataLineBytes = (line) => {
   const match = DATA_LINE.exec(line.replace(/;.*/, ''));
@@ -104,21 +124,61 @@ const indexAssembly = (asm) => {
   return {lines, definitions};
 };
 
-// The data bytes after a label (to the first line that is not data).
-const dataBytesAfter = (lines, at) => {
+// The data lines after a label (to the first line that is not data): their numbers and their bytes.
+const dataLinesAfter = (lines, at) => {
+  const found = [];
   let total = 0;
   for (let i = at + 1; i < lines.length; i++) {
     const line = lines[i];
     if (!line.trim() || /^\s*;/.test(line)) continue;
     const bytes = dataLineBytes(line);
     if (bytes === null) break;
+    found.push(i);
     total += bytes;
   }
-  return total;
+  return {found, total};
 };
 
 // (A label of code written in a bank has the scope "0." in front of it in the symbol table.)
 const addressOf = (symbolmap, name) => [`0.${name}`, name, `.${name}`].map((key) => symbolmap[key]).find((address) => address !== undefined);
+
+// The bytes between two labels of the symbol table, 0 without them.
+const spanBytes = (symbolmap, first, last) => {
+  const start = addressOf(symbolmap, first);
+  const end = addressOf(symbolmap, last);
+  return start === undefined || end === undefined || end < start ? 0 : end - start;
+};
+
+// The bytes between a unit's two labels and the data its code names that is kept elsewhere; null without the labels.
+const labeledBytes = (index, symbolmap, key, first, last) => {
+  const start = addressOf(symbolmap, `${key}${first}`);
+  const end = addressOf(symbolmap, `${key}${last}`);
+  if (start === undefined || end === undefined || end < start) return null;
+  let total = end - start;
+  const from = index.definitions.get(`${key}${first}`);
+  const to = index.definitions.get(`${key}${last}`);
+  if (!from || !to) return total;
+  const counted = new Set();
+  // (The lines of the unit, then the data lines of each data it names: a background's description names its map or its runs.)
+  const pending = Array.from({length: to.line - from.line - 1}, (_, i) => from.line + 1 + i);
+  while (pending.length) {
+    for (const match of index.lines[pending.shift()].replace(/;.*/, '').matchAll(DATA_NAME)) {
+      let name = match[1];
+      let definition = index.definitions.get(name);
+      // (A picture table's name is set to the data of its statement.)
+      if (definition && definition.alias) {
+        name = definition.alias;
+        definition = index.definitions.get(name);
+      }
+      if (!definition || counted.has(name) || (definition.line > from.line && definition.line < to.line)) continue;
+      counted.add(name);
+      const {found, total: bytes} = dataLinesAfter(index.lines, definition.line);
+      total += bytes;
+      pending.push(...found);
+    }
+  }
+  return total;
+};
 
 /**
  * The bytes of a relocatable graphics unit of a build (an animation of a player, a background): from its _reloc_entry label to its _reloc_end label,
@@ -129,31 +189,11 @@ const addressOf = (symbolmap, name) => [`0.${name}`, name, `.${name}`].map((key)
  * @return {?number}
  */
 const unitBytes = (index, symbolmap, key) => {
-  // (A DPC+ background loaded in the subroutine of the backgrounds has the labels _bytes_s and _bytes_e instead.)
-  const [first, last] = addressOf(symbolmap, `${key}_reloc_entry`) !== undefined ? ['_reloc_entry', '_reloc_end'] : ['_bytes_s', '_bytes_e'];
-  const start = addressOf(symbolmap, `${key}${first}`);
-  const end = addressOf(symbolmap, `${key}${last}`);
-  if (start === undefined || end === undefined || end < start) return null;
-  let total = end - start;
-  const from = index.definitions.get(`${key}${first}`);
-  const to = index.definitions.get(`${key}${last}`);
-  if (!from || !to) return total;
-  const counted = new Set();
-  for (let i = from.line + 1; i < to.line; i++) {
-    for (const match of index.lines[i].replace(/;.*/, '').matchAll(DATA_NAME)) {
-      let name = match[1];
-      let definition = index.definitions.get(name);
-      // (A picture table's name is set to the data of its statement.)
-      if (definition && definition.alias) {
-        name = definition.alias;
-        definition = index.definitions.get(name);
-      }
-      if (!definition || counted.has(name) || (definition.line > from.line && definition.line < to.line)) continue;
-      counted.add(name);
-      total += dataBytesAfter(index.lines, definition.line);
-    }
-  }
-  return total;
+  // (A DPC+ background loaded in the subroutine of the backgrounds has the labels _bytes_s and _bytes_e instead, and so do the rows of a
+  // background in the standard kernel's scroll subroutine, whose unit is then empty: the bytes of both.)
+  const parts = [['_reloc_entry', '_reloc_end'], ['_bytes_s', '_bytes_e']].map(([first, last]) => labeledBytes(index, symbolmap, key, first, last))
+      .filter((bytes) => bytes !== null);
+  return parts.length ? parts.reduce((total, bytes) => total + bytes, 0) : null;
 };
 
 /**
@@ -171,9 +211,13 @@ export const useMeasuredGraphicBytes = () => measured;
 /**
  * Records what a good build measured.
  * @param {{asm: string, symbolmap: !Object<string, number>, config: !Object, animations: !Array<!Object>, backgrounds: !Array<!Object>,
- *   titleScreens: !Array<!Object>, titleCardBytes: !Object<string, number>, playerCount: number}} build
+ *   titleScreens: !Array<!Object>, titleCardBytes: !Object<string, number>, titlePlayerBytes: !Object<number, number>,
+ *   titleBallKeys: !Object<string, string>, playerCount: number}} build
+ *   (titlePlayerBytes: the bytes the title's Player sprites cards keep for each animation, by its place in the list; titleBallKeys: the
+ *   kernel copy of each title graphic with the ball, by its card.)
  */
-export const setMeasuredGraphicBytes = ({asm, symbolmap, config, animations, backgrounds, titleScreens, titleCardBytes, playerCount}) => {
+export const setMeasuredGraphicBytes = ({asm, symbolmap, config, animations, backgrounds, titleScreens, titleCardBytes, titlePlayerBytes, titleBallKeys,
+  playerCount}) => {
   const index = indexAssembly(asm);
   const sprites = {};
   (animations || []).forEach((animation, i) => {
@@ -187,7 +231,10 @@ export const setMeasuredGraphicBytes = ({asm, symbolmap, config, animations, bac
         copies++;
       }
     }
-    sprites[animation.id] = {bytes, copies, fingerprint: graphicFingerprint(animation, config)};
+    // (And the copy a Player sprites card of the title screen keeps: an animation only the title shows is in the ROM too.)
+    const title = (titlePlayerBytes || {})[i];
+    if (title) bytes = (bytes || 0) + title;
+    sprites[animation.id] = {bytes, copies, title: !!title, fingerprint: graphicFingerprint(animation, config)};
   });
   const backgroundSizes = {};
   (backgrounds || []).forEach((background) => {
@@ -197,8 +244,15 @@ export const setMeasuredGraphicBytes = ({asm, symbolmap, config, animations, bac
   const title = {};
   (titleScreens || []).forEach((screen) => (screen.cards || []).forEach((card) => {
     const key = `${screen.id}:${card.id}`;
-    const bytes = titleCardBytes && titleCardBytes[key] !== undefined ? titleCardBytes[key] : null;
-    title[key] = {bytes, dataOnly: true, fingerprint: graphicFingerprint(card, config)};
+    let bytes = titleCardBytes && titleCardBytes[key] !== undefined ? titleCardBytes[key] : null;
+    // (A graphic with the ball: and the ball's code in its kernel copy, its setup and its loop, see 48x2_N_kernel.asm. A graphic that uses
+    // the tables of an earlier one has no loop: it uses that one's.)
+    const ballKey = (titleBallKeys || {})[key];
+    if (bytes !== null && ballKey) {
+      bytes += spanBytes(symbolmap, `pf${ballKey}_ball_setup`, `pf${ballKey}_ball_setup_end`) +
+        spanBytes(symbolmap, `pf${ballKey}_ball_next`, `pf${ballKey}_ball_end`);
+    }
+    title[key] = {bytes, dataOnly: true, ball: !!ballKey, fingerprint: graphicFingerprint(card, config)};
   }));
   measured.value = {sprites, backgrounds: backgroundSizes, title};
 };
@@ -218,10 +272,13 @@ export const graphicBytesLabel = (entry, graphic, config, estimate) => {
     }
     if (entry.dataOnly) {
       return {text: `${entry.bytes} bytes`,
-        title: 'The ROM bytes of this graphic\'s data in the last build (a picture that an earlier graphic has too is kept once, with that one)'};
+        title: 'The ROM bytes of this graphic\'s data in the last build' +
+          (entry.ball ? ', with the code of its ball (its setup, and its loop unless an earlier graphic has the same tables)' : '') +
+          ' (a picture that an earlier graphic has too is kept once, with that one)'};
     }
     return {text: `${entry.bytes} bytes`, title: 'The ROM bytes of this graphic in the last build, with the code that shows it' +
-      (entry.copies > 1 ? ` (${entry.copies} players show it, each with its copy)` : '')};
+      (entry.copies > 1 ? ` (${entry.copies} players show it, each with its copy)` : '') +
+      (entry.title ? (entry.copies ? ', and its copy on the title screen\'s Player sprites card' : ': its copy on the title screen\'s Player sprites card') : '')};
   }
   if (estimate === null || estimate === undefined) return null;
   return {text: `≈${Math.round(estimate)} bytes`,

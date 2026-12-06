@@ -11,7 +11,7 @@ import {MAX_KERNEL_COPIES_PER_TYPE,
   titleCardUniformAllowed, isUniformColorList,
   titleCardColorVarName, TITLE_BG_COLOR_VAR_NAME, titleCardBoxColorVarName, titleCardBoxPf1VarName,
   titleCardBoxPf2VarName, titlePlayerIndexVarName, titlePlayerFrameVarName, titleFrameBox, titleCardFadeTargetVarName, titleCardFadeTimerVarName,
-  titleCardFadePaceVarName, titleCardTypeInfo, titleFrameBallLines, titleCardHasBall, titleCardBallPlaces, titleCardBallXVarName,
+  titleCardFadePaceVarName, titleCardTypeInfo, titleFrameBallLines, titleCardHasBall, titleCardBallPlaces, titleCardBallXVarName, titleCardBallVaries,
 } from '../../blocks/titlescreen';
 import {useTitleScreenStorage, usePlayerAnimationsStorage,
   useConfigurationStorage, appendCompileLog} from '../../hooks/project';
@@ -221,6 +221,8 @@ const buildCardDataAsm = (card, key, typeInfo, ref, Blockly, pageColor) => {
     }
   }
 
+  // (The graphic whose row color table this one reads, for a ball loop that another graphic can use: see the ball's tables below.)
+  let colorTableOwner = null;
   if (hasRowColors) {
     // The color list is read bottom-to-top by the kernel (see e.g.
     // 48x2_1_image.asm's "in reverse order" comment) - reversed here
@@ -236,6 +238,7 @@ const buildCardDataAsm = (card, key, typeInfo, ref, Blockly, pageColor) => {
     const colorSignature = JSON.stringify([colorSplit, colorsPerPage, frameHeight, uniformLists, singleUniform,
       (colorSplit ? uniqueColors : uniqueFrames).map((frame) => frame.colorRows)]);
     const colorOwner = colorTables.get(colorSignature);
+    colorTableOwner = colorOwner || key;
     if (colorOwner) {
       lines.push(`bmp_${key}_colors = bmp_${colorOwner}_colors`);
     } else {
@@ -360,13 +363,7 @@ const buildCardDataAsm = (card, key, typeInfo, ref, Blockly, pageColor) => {
 
   if (hasBall) {
     Blockly.BBasic.titleBallUsed = true;
-    // (Read with (player0pointer),y in the loop, which takes a cycle more across a page: the table is kept in one.)
-    lines.push(
-        `   if >. != >[.+bmp_${key}_height]`,
-        '\talign 256',
-        '   endif',
-        `bmp_${key}_ball`,
-    );
+    (Blockly.BBasic.titleBallKeys || (Blockly.BBasic.titleBallKeys = {}))[ref] = key;
     // (The tables, each in one page: the loop reads them with absolute addresses and a cycle more across a page would move the picture.) The
     // moves into the even rows (ballhm2) only when a frame has one (the ball moves before every row, see titleFrameBallLines; without them the loop
     // keeps the free time it had), the ball's color (ballc) when a frame gives rows a ball color: a row on a single color graphic, two rows at a time on one
@@ -377,14 +374,34 @@ const buildCardDataAsm = (card, key, typeInfo, ref, Blockly, pageColor) => {
       frame.ballColors.some((color) => color !== undefined && color !== null));
     if (evenMoves) lines.push(`bmp_${key}_ballmoves = 1`);
     if (rowColors) lines.push(`bmp_${key}_ballcolors = 1`);
-    [['ballen', 'en'], ['ballw', 'w'], ['ballhm', 'hm'], ...(evenMoves ? [['ballhm2', 'hm2']] : []), ...(rowColors ? [['ballc', 'c']] : [])].forEach(([name, field]) => lines.push(
-        `   if >. != >[.+bmp_${key}_height]`,
-        '\talign 256',
-        '   endif',
-        `bmp_${key}_${name}`,
-        ...[...pictureFrames.flatMap((frame) => frame.ballRows)].reverse().map((row) => `\tBYTE ${row[field]}`),
-        '',
-    ));
+    const tableNames = [['ballen', 'en'], ['ballw', 'w'], ['ballhm', 'hm'], ...(evenMoves ? [['ballhm2', 'hm2']] : []), ...(rowColors ? [['ballc', 'c']] : [])];
+    // A graphic that reads the same tables as an earlier one with the ball (its pictures, its row colors and the ball's rows) uses that one's
+    // tables and its loop (bmp_<key>_ballshared, see 48x2_N_kernel.asm): its kernel copy keeps only its setup.
+    const ballTables = Blockly.BBasic.titleBallTables || (Blockly.BBasic.titleBallTables = new Map());
+    const ballSignature = JSON.stringify([pictureOwner || key, typeInfo.singleColor ? null : colorTableOwner, evenMoves, rowColors,
+      allRows.map((row) => [row.en, row.w, row.hm, row.hm2, row.c])]);
+    const ballOwner = ballTables.get(ballSignature);
+    if (ballOwner) {
+      lines.push(`bmp_${key}_ball = 1`, `bmp_${key}_ballshared = 1`, `bmp_${key}_ballloop = pf${ballOwner}_ball_loop`,
+          ...tableNames.map(([name]) => `bmp_${key}_${name} = bmp_${ballOwner}_${name}`));
+    } else {
+      ballTables.set(ballSignature, key);
+      // (Read with (player0pointer),y in the loop, which takes a cycle more across a page: the table is kept in one.)
+      lines.push(
+          `   if >. != >[.+bmp_${key}_height]`,
+          '\talign 256',
+          '   endif',
+          `bmp_${key}_ball`,
+      );
+      tableNames.forEach(([name, field]) => lines.push(
+          `   if >. != >[.+bmp_${key}_height]`,
+          '\talign 256',
+          '   endif',
+          `bmp_${key}_${name}`,
+          ...[...allRows].reverse().map((row) => `\tBYTE ${row[field]}`),
+          '',
+      ));
+    }
     // The column it is placed at for the frame's top row: a RAM byte that the animation sets when its frames differ, else a byte in the ROM.
     const place = titleCardBallPlaces(card)[0];
     if ((Blockly.BBasic.titleBallVaryRefs || new Set()).has(ref)) {
@@ -428,8 +445,12 @@ const buildCardDataAsm = (card, key, typeInfo, ref, Blockly, pageColor) => {
 // The ball's x for the kernel's placing of it (draw_bmp_48x2_XB) from its column in the picture (0 to 47): the screen pixel of the picture's
 // first column, less what the placing adds (measured in the emulator).
 const TITLE_BALL_X_BIAS = 59;
-// About the size of the ball's loop in a graphic's kernel copy (pf48x2_N_ball_loop) and its setup.
-const TITLE_BALL_LOOP_BYTES = 330;
+// The ball's code in a graphic's kernel copy (48x2_N_kernel.asm), as builds measure it: its setup (pf48x2_N_ball_setup: 45 bytes; 6 more with a
+// frame index, 5 more with ball colors, 1 less with its column in RAM) and its loop (pf48x2_N_ball_next to _ball_end: 256; 1 more with the moves
+// into every row; 4 more with ball colors on a single color graphic, 4 more with row colors and 5 with both).
+const titleBallCodeBytes = ({index, ballColors, moves, singleColor, columnInRam}) =>
+  45 + (index ? 6 : 0) + (ballColors ? 5 : 0) - (columnInRam ? 1 : 0) +
+  256 + (moves ? 1 : 0) + (singleColor ? (ballColors ? 4 : 0) : (ballColors ? 5 : 4));
 const titleBallXByte = (column) => Math.max(0, Math.min(159, TITLE_BALL_X_BIAS + column));
 
 
@@ -611,6 +632,7 @@ const buildPlayerDataAsm = (card, Blockly, pageId) => {
     const picture = `bmp_player${playerIndex}_${pageId}`;
     const colors = `bmp_color_player${playerIndex}_${pageId}`;
     setup.push(`\tlda #${height - 1}`, `\tsta player${playerIndex}height`);
+    const dataStart = lines.length;
     lines.push(picture);
     frames.forEach((rows) => {
       [...rows].reverse().forEach((row) => lines.push(`\tBYTE ${toBinaryByte(packRowToBytes(row.pixels, 1)[0])}`));
@@ -630,6 +652,14 @@ const buildPlayerDataAsm = (card, Blockly, pageId) => {
         lines.push(`\tBYTE ${toColorHexByte(hasRowColors ? row.color : fallbackColor)}`));
     });
     lines.push('');
+    // The bytes the card keeps for the animation, by its place in the list, for the size shown beside its ID on the Sprites tab (see
+    // utils/graphic-bytes.js).
+    const animationIndex = playerIndex === 0 ? card.player0Animation : card.player1Animation;
+    if (animationIndex !== undefined && animationIndex !== null && animationIndex !== '') {
+      const bytes = lines.slice(dataStart).filter((line) => /^\tBYTE /.test(line)).length;
+      const byIndex = Blockly.BBasic.titlePlayerAnimationBytes || (Blockly.BBasic.titlePlayerAnimationBytes = {});
+      byIndex[Number(animationIndex)] = (byIndex[Number(animationIndex)] || 0) + bytes;
+    }
   });
   // (A jump, not a call: see player_kernel.asm. The numbers set here are not touched by the positioning of the sprites there.)
   setup.push(...pointerLines, `\tjmp draw_player_go_k${kernelLines}`, '');
@@ -694,33 +724,57 @@ export const titleCardGraphicBytes = (card, ref, seen = {pictures: new Set(), co
   const typeInfo = titleCardTypeInfo(card);
   if (!typeInfo) return null;
   let bytes = 0;
-  const {frameHeight, paddedFrames} = padTitleCardFrames(card, typeInfo);
+  const {frames, frameHeight, paddedFrames} = padTitleCardFrames(card, typeInfo);
   const split = titleCardColorSplit(card, ref);
   const distinct = (list) => [...new Set(list)];
   // A graphic whose rows are stored per frame (no row colors, or its colors not split off) keeps a frame once when its
-  // picture and its row colors are the same; a split one keeps each picture once, and each row color list once.
-  const stored = distinct(paddedFrames.map(({pixelRows, colorRows}) =>
-    JSON.stringify(split || !typeInfo.hasRowColors ? [pixelRows] : [pixelRows, colorRows])));
-  const pictures = distinct(paddedFrames.map(({pixelRows}) => JSON.stringify(pixelRows)));
+  // picture and its row colors are the same; a split one keeps each picture once, and each row color list once. With the ball, a frame's
+  // picture is stored again for other ball rows (see buildCardDataAsm).
+  const hasBall = titleCardHasBall(card);
+  const ballRowsOf = (index) => (hasBall ? JSON.stringify(((titleFrameBallLines(frames[index], frameHeight, 0, !typeInfo.singleColor) || {}).rows || [])
+      .map((row) => [row.en, row.w, row.hm, row.hm2, row.c])) : '');
+  const stored = distinct(paddedFrames.map(({pixelRows, colorRows}, index) =>
+    JSON.stringify(split || !typeInfo.hasRowColors ? [pixelRows, ballRowsOf(index)] : [pixelRows, colorRows, ballRowsOf(index)])));
+  const pictures = distinct(paddedFrames.map(({pixelRows}, index) => JSON.stringify([pixelRows, ballRowsOf(index)])));
   const pictureCount = split || !typeInfo.hasRowColors ? pictures.length : stored.length;
   const pictureSignature = JSON.stringify([typeInfo.blockCount, split ? 1 : 0, split || !typeInfo.hasRowColors ? pictures : stored]);
   if (!seen.pictures.has(pictureSignature)) {
     seen.pictures.add(pictureSignature);
     bytes += pictureCount * frameHeight * typeInfo.blockCount;
   }
-  // (The ball's three tables, a byte each for each row stored, its column, and its loop in the kernel copy: see buildCardDataAsm.)
-  if (titleCardHasBall(card)) bytes += 3 * pictureCount * frameHeight + 1 + TITLE_BALL_LOOP_BYTES;
+  // (The ball's tables, a byte each for each row stored: three, one more with moves into every row and one with ball colors; its column, a
+  // byte in the ROM when it is the same in every frame; and its code in the kernel copy. See buildCardDataAsm.)
+  if (hasBall) {
+    const moves = frames.some((frame) => ((titleFrameBallLines(frame, frameHeight, 0, !typeInfo.singleColor) || {}).rows || [])
+        .some((row) => row.hm2 !== 0));
+    const ballColors = (card.frames || []).some((frame) => Array.isArray(frame.ballColors) &&
+      frame.ballColors.some((color) => color !== undefined && color !== null));
+    const scrollWindow = Number(card.scrollWindow) || 0;
+    const index = (scrollWindow > 0 && scrollWindow < frameHeight) || frames.length > 1;
+    const columnInRam = titleCardBallVaries(card);
+    bytes += (3 + (moves ? 1 : 0) + (ballColors ? 1 : 0)) * pictureCount * frameHeight + (columnInRam ? 0 : 1) +
+      titleBallCodeBytes({index, ballColors, moves, singleColor: !!typeInfo.singleColor, columnInRam});
+  }
   if (typeInfo.hasRowColors) {
     const colorLists = distinct(paddedFrames.map(({colorRows}) => JSON.stringify(colorRows)));
     const colorCount = split ? colorLists.length : stored.length;
     const colorSignature = JSON.stringify([split, frameHeight, split ? colorLists : stored]);
     if (!seen.colors.has(colorSignature)) {
       seen.colors.add(colorSignature);
-      bytes += colorCount * frameHeight;
+      // (A byte before the table; with the lists stacked a page at a time, a byte before each page, and each page as many lists as fit.)
+      if (split === 'page') {
+        const perPage = Math.max(1, Math.floor(255 / frameHeight));
+        bytes += Math.ceil(colorCount / perPage) * (1 + perPage * frameHeight);
+      } else {
+        bytes += colorCount * frameHeight + 1;
+      }
     }
   } else {
     bytes += 1;
   }
+  // (A 48 pixel wide graphic: the first frame's PF1, PF2 and background color, three bytes, unless the build shares the setup of the 48x2
+  // graphics to fit the title screen's bank.)
+  if (typeInfo.width === 48) bytes += 3;
   return bytes;
 };
 
@@ -783,12 +837,17 @@ const assignKernelSlots = (screens, Blockly) => {
   const dataBlocks = [];
   // The data bytes of each graphic, by "screenId:cardId", for the size shown beside its ID on the Title tab (see utils/graphic-bytes.js).
   Blockly.BBasic.titleCardDataBytes = {};
+  // The bytes the Player sprites cards keep for each animation, by its place in the list (see buildPlayerDataAsm).
+  Blockly.BBasic.titlePlayerAnimationBytes = {};
   // Which graphic stores each distinct picture (see buildCardDataAsm).
   // The 48x2 graphics that use the shared setup: the ones with a plain box (see 48x2_S_kernel.asm).
   Blockly.BBasic.titleShareKeys = new Set();
   Blockly.BBasic.titleUniformUsed = false;
   Blockly.BBasic.titleBallUsed = false;
   Blockly.BBasic.titlePictureTables = new Map();
+  Blockly.BBasic.titleBallTables = new Map();
+  // The kernel copy of each graphic with the ball, by its card ("screen:card"), for the bytes of its ball code (see setMeasuredGraphicBytes).
+  Blockly.BBasic.titleBallKeys = {};
   Blockly.BBasic.titleColorTables = new Map();
   Blockly.BBasic.titleTwoToneKeys = new Map();
   // One entry per screen: {id, backgroundColor, layoutMacroName, layoutLines}.

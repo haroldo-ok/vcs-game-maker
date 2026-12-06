@@ -4499,6 +4499,10 @@ Blockly.BBasic.init = function(workspace) {
   // page in the project (see registerTitleScreenSubroutine's  comment
   // in generators/bbasic/titlescreen.js for why this can't be one
   // subroutine per page).
+  // (The title graphics' bytes for the sizes beside their IDs: none when no page is drawn, not the last build's.)
+  this.titleCardDataBytes = {};
+  this.titlePlayerAnimationBytes = {};
+  this.titleBallKeys = {};
   if (this.titleScreenDrawUsed) {
     registerTitleScreenSubroutine(Blockly, {selectedIdVarName: this.titleScreenSelectedIdVarName});
   }
@@ -9108,7 +9112,9 @@ Blockly.BBasic.generateBackgroundScrollPatch = function(backgrounds, visibleRows
   // it, atomically, by construction.
   Blockly.BBasic.subroutines[BACKGROUND_SCROLL_PATCH_SUBROUTINE_NAME] =
     copyRoutine + '\n return\n\n' + lookupTables + '\n\n' +
-    (tiles ? standardScrollTileDataLines(tiles).join('\n') : backgrounds.map(({pixels}) => buildTable(pixels)).join('\n\n'));
+    (tiles ? standardScrollTileDataLines(tiles, backgrounds.map(({id}) => id)).join('\n') :
+      // (Labels at both ends of each background's rows, for the bytes shown beside its ID, see utils/graphic-bytes.js.)
+      backgrounds.map(({id, pixels}) => `@background${id}_bytes_s\n${buildTable(pixels)}\n@background${id}_bytes_e`).join('\n\n'));
 };
 
 // The standard kernel's tiles of the backgrounds (planStandardTilemap): 8 pixels wide, or 4 when the Tiles section's tiles are (Playfield to tiles

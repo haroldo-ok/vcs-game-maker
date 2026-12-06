@@ -170,16 +170,20 @@ bmp_48x2_5_pointersetup
         sta PF2
 
  ifconst bmp_48x2_5_ball
-	; The ball behind the picture (see draw_bmp_48x2_XB): its place, the ball's line and position48; then the index of the top row (as the
-	; pictures' pointers: the height less one, less the frame's offset), the end of the rows, the first rows' width and the loop.
-	; The top row's ENABL, set on the line before it (draw_bmp_48x2_XB), and its fourth and third columns, which the loop reads from
-	; scorepointers (see pf48x2_5_ball_loop). (Read here, before the lines that are timed: on the line after position48 they put the graphic
-	; a line lower.)
+	; The ball behind the picture (see draw_bmp_48x2_XB): its place, the ball's line and position48; then the end of the rows, the first rows'
+	; width and the loop. The index of the top row (as the pictures' pointers: the height less one, less the frame's offset) goes to aux2 first
+	; (position48 and draw_bmp_48x2_XB_place leave it as it is). The top row's ENABL, set on the line before it (draw_bmp_48x2_XB), and its
+	; fourth column, which the loop reads from scorepointers (see pf48x2_5_ball_loop). (Read here, before the lines that are timed: on the line
+	; after position48 they put the graphic a line lower.)
+	; vcs-game-maker (2026-12-06): the labels pf48x2_5_ball_setup and _setup_end, for the bytes shown beside the graphic's ID; the index worked
+	; out once; the loop of an earlier graphic with the same tables when bmp_48x2_5_ballshared is set (its address in bmp_48x2_5_ballloop).
+pf48x2_5_ball_setup
 	lda #<(bmp_48x2_5_height-1)
   ifconst bmp_48x2_5_index
 	sec
 	sbc bmp_48x2_5_index
   endif
+	sta aux2
 	tay
 	lda bmp_48x2_5_ballen,y
 	sta stack2
@@ -192,13 +196,7 @@ bmp_48x2_5_pointersetup
 	lda bmp_48x2_5_ballx
 	sta missile0y
 	jsr draw_bmp_48x2_XB_place
-	lda #<(bmp_48x2_5_height-1)
-  ifconst bmp_48x2_5_index
-	sec
-	sbc bmp_48x2_5_index
-  endif
-	sta aux2
-	tay
+	ldy aux2
 	lda bmp_48x2_5_ballw,y
 	sta CTRLPF
 	lda #<(bmp_48x2_5_height-bmp_48x2_5_window-1)
@@ -207,11 +205,18 @@ bmp_48x2_5_pointersetup
 	sbc bmp_48x2_5_index
   endif
 	sta missile0y
+  ifconst bmp_48x2_5_ballshared
+	lda #<bmp_48x2_5_ballloop
+	sta aux5
+	lda #>bmp_48x2_5_ballloop
+  else
 	lda #<pf48x2_5_ball_loop
 	sta aux5
 	lda #>pf48x2_5_ball_loop
+  endif
 	sta aux5+1
 	jmp draw_bmp_48x2_XB
+pf48x2_5_ball_setup_end
  else
  	jmp draw_bmp_48x2_X
  endif
@@ -249,6 +254,11 @@ bmp_48x2_5_values
 ; line of the pass's second row, so the line before the pass's first row falls into the loop; draw_bmp_48x2_XB jumps to it a cycle sooner).
 ; The move into the next pass's first row is bmp_48x2_5_ballhm2 into HMBL, its HMOVE at the end of the line before that row. The copies
 ; that end the loop (lastA and lastB) are after it, in range of their branches.
+; vcs-game-maker (2026-12-06): one copy of the last row's second line: lastA puts its fourth column (scorepointers) in scorepointers+1 and
+; goes on to lastB's line (in the 13 cycles lastB sleeps before it, so the line is drawn at the same cycles); the jmp of pf48x2_5_ball_end,
+; which nothing jumped to, is out and the label marks the end of the loop. A graphic with bmp_48x2_5_ballshared has no loop here: it uses
+; the loop of the earlier graphic whose tables it shares (bmp_48x2_5_ballloop, see the card's setup).
+ ifnconst bmp_48x2_5_ballshared
 pf48x2_5_ball_next
 	; Its second line, then the line before the next pass's first row: its color, its ball color, the move into it and its ENABL.
 	lda bmp_48x2_5_00+1,y		;4
@@ -391,25 +401,16 @@ pf48x2_5_ball_loop
 pf48x2_5_ball_lastA
 	iny				;2 (the row's index: the next one can be 255, past the table at +1)
 	sta WSYNC			;3
-	sleep 13
-	lda bmp_48x2_5_00,y		;4
-	sta GRP0			;3
-	lda bmp_48x2_5_01,y		;4
-	sta GRP1			;3
-	lda bmp_48x2_5_02,y		;4
-	sta GRP0			;3
-	lda bmp_48x2_5_03,y		;4
-	ldy scorepointers		;3 (X still has the sixth column)
-	sta GRP1			;3
-	sty GRP0			;3
-	stx GRP1			;3
-	sty GRP0			;3
-	jmp pf48x2_XB_done
+	lda scorepointers		;3 (the row's fourth column, which lastB's line reads from scorepointers+1)
+	sta scorepointers+1		;3
+	sleep 4
+	jmp pf48x2_5_ball_lastline	;3 (13 cycles, as lastB's sleep)
 
 pf48x2_5_ball_lastB
 	iny				;2 (the row's index)
 	sta WSYNC			;3
 	sleep 13
+pf48x2_5_ball_lastline
 	lda bmp_48x2_5_00,y		;4
 	sta GRP0			;3
 	lda bmp_48x2_5_01,y		;4
@@ -425,5 +426,5 @@ pf48x2_5_ball_lastB
 	jmp pf48x2_XB_done
 
 pf48x2_5_ball_end
-	jmp pf48x2_XB_done
+ endif
  endif

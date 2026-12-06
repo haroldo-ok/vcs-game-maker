@@ -2301,7 +2301,8 @@ const buildRomInner = async () => {
           animations: processPlayerAnimationsStorageDefaults(usePlayerAnimationsStorage()).animations || [],
           backgrounds: processBackgroundStorageDefaults(useBackgroundsStorage()).backgrounds || [],
           titleScreens: (useTitleScreenStorage().value || {}).screens || [],
-          titleCardBytes: BlocklyBB.titleCardDataBytes || {}, playerCount: playerCount(config)});
+          titleCardBytes: BlocklyBB.titleCardDataBytes || {}, titlePlayerBytes: BlocklyBB.titlePlayerAnimationBytes || {}, titleBallKeys: BlocklyBB.titleBallKeys || {},
+          playerCount: playerCount(config)});
       } catch (e) {
         console.error('Failed to measure the bytes of the graphics', e);
       }

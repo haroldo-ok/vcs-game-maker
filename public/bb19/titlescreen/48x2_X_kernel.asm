@@ -237,7 +237,8 @@ pf48x2_U_loop
  ifconst title_ball_48x2
 ; A 48x2 graphic with the ball behind it (painted on the Title tab's canvas, see titleFrameBallLines in blocks/titlescreen.js). The ball has the
 ; playfield's color (COLUPF: the color of the box behind the picture) and is behind the players, so it shows where the picture's pixels are off.
-; Its loop is in the graphic's kernel copy (pf48x2_N_ball_loop in 48x2_N_kernel.asm): it reads its tables with absolute addresses, which leaves
+; Its loop is in the graphic's kernel copy (pf48x2_N_ball_loop in 48x2_N_kernel.asm; vcs-game-maker 2026-12-06: or in the copy of an earlier
+; graphic with the same tables, bmp_48x2_N_ballshared): it reads its tables with absolute addresses, which leaves
 ; the time to turn the ball on or off for each row and to set its width and move it (an HMOVE, at most 7 pixels left or 8 right) for every two
 ; rows. Those are set on the line before the row, so the ball is on the rows' lines (the loop reads the fourth column of the picture a line
 ; early to have the time for it; the top row's ENABL is in stack2, see the card's setup). The HMOVE is at the end of a line (cycle 76)

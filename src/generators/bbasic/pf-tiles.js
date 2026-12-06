@@ -355,7 +355,8 @@ export const standardScrollTileRowLines = (plan, writeBase) => {
     'rts',
   ];
 };
-export const standardScrollTileDataLines = (plan) => {
+// ids: the backgrounds' IDs, in the order of the maps (labels at both ends of each map, for the bytes shown beside its ID, see utils/graphic-bytes.js).
+export const standardScrollTileDataLines = (plan, ids = []) => {
   const byteLines = (values) => {
     const out = [];
     for (let i = 0; i < values.length; i += 16) out.push(`.byte ${values.slice(i, i + 16).join(',')}`);
@@ -365,7 +366,8 @@ export const standardScrollTileDataLines = (plan) => {
     'asm',
     '@bgtile_planes',
     ...byteLines(Array.from({length: plan.height}, (_, k) => plan.tiles.map((tile) => tile[k])).flat()),
-    ...plan.maps.flatMap(({map}, index) => [`@bgtile_map${index}`, ...byteLines(map)]),
+    ...plan.maps.flatMap(({map}, index) => (ids[index] === undefined ? [`@bgtile_map${index}`, ...byteLines(map)] :
+      [`@background${ids[index]}_bytes_s`, `@bgtile_map${index}`, ...byteLines(map), `@background${ids[index]}_bytes_e`])),
     '@end',
   ];
 };

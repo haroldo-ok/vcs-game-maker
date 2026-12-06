@@ -849,7 +849,7 @@ export default defineComponent({
     const configurationStorage = useConfigurationStorage();
     // The ROM bytes beside each background's ID (see utils/graphic-bytes.js).
     const measuredGraphicBytes = useMeasuredGraphicBytes();
-    const backgroundBytesEstimate = (background) => estimateBackgroundBytes(background);
+    const backgroundBytesEstimate = (background) => estimateBackgroundBytes(background, configurationStorage.value || {});
     const zoom = useEditorZoom('background');
     // How many pixels across the playfield is (40 on PXE when the project asks for the whole screen).
     const pfWidth = computed(() => pfWidthOf(configurationStorage.value));
@@ -1994,8 +1994,13 @@ export default defineComponent({
 /* (No margin under it: the line it ends with is as far above the first card as the cards are from the sides, 16 pixels, as under the toolbar.)
    Pinned under the toolbar when the tab scrolls, as the toolbar is under the folders (--tiles-sticky-top: their heights), with the tab's color
    behind it (App.vue has the dark and subdued ones); its tiles scroll inside it past a third of the window, so the cards stay in view. */
+/* (Across the tab's 16px of padding on both sides, as the folders and the toolbar: a selected card's outline, 2 pixels outside the card, showed
+   beside the section in that padding when the card scrolled under it.) */
 .tiles-section {
   margin-top: 8px;
+  margin-left: -16px;
+  margin-right: -16px;
+  padding: 0 16px;
   position: sticky;
   top: var(--tiles-sticky-top, 0px);
   z-index: 1;
