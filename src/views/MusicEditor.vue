@@ -87,8 +87,8 @@
             icon
             small
             :title="activeSong().loop ?
-              'Loop this song\'s preview playback until stopped (on)' :
-              'Loop this song\'s preview playback until stopped (off)'"
+              'Loop the song until stopped (on) - the same switch as the Sequencer\'s' :
+              'Loop the song until stopped (off) - the same switch as the Sequencer\'s'"
             :class="['music-flat-icon-btn', 'music-icon-btn-size', {'music-icon-btn-active': activeSong().loop}]"
             @click="() => handleToggleLoopSong(activeSong())"
           >
@@ -97,7 +97,7 @@
           <v-btn
             icon
             small
-            title="Stop playback (Space)"
+            title="Stop the song or pattern playing (Space)"
             class="music-flat-icon-btn music-icon-btn-size"
             @click="handleStop"
           >
@@ -106,7 +106,7 @@
           <v-btn
             icon
             small
-            :title="playingSongId === activeSong().id ? 'Playing...' : 'Play the full pattern sequence (Space)'"
+            :title="playingSongId === activeSong().id ? 'Playing...' : 'Play the song: every lane of the Sequencer (Space)'"
             :class="['music-flat-icon-btn', 'music-icon-btn-size',
               {'music-icon-btn-active': playingSongId === activeSong().id}]"
             @click="() => handlePlaySong(activeSong())"
@@ -285,7 +285,7 @@
                           <v-btn
                             icon
                             small
-                            :title="song.loop ? 'Loop the song preview until stopped (on)' : 'Loop the song preview until stopped (off)'"
+                            :title="song.loop ? 'Loop the song until stopped (on)' : 'Loop the song until stopped (off)'"
                             :class="['music-flat-icon-btn', 'music-icon-btn-size', {'music-icon-btn-active': song.loop}]"
                             @click="() => handleToggleLoopSong(song)"
                           >
@@ -294,7 +294,7 @@
                           <v-btn
                             icon
                             small
-                            title="Stop playback (Space)"
+                            title="Stop the song or pattern playing (Space)"
                             class="music-flat-icon-btn music-icon-btn-size"
                             @click="handleStop"
                           >
@@ -303,7 +303,7 @@
                           <v-btn
                             icon
                             small
-                            :title="playingSongId === song.id ? 'Playing...' : 'Play the song: the clips of every lane (Space)'"
+                            :title="playingSongId === song.id ? 'Playing...' : 'Play the song: every lane of the Sequencer (Space)'"
                             :class="['music-flat-icon-btn', 'music-icon-btn-size', {'music-icon-btn-active': playingSongId === song.id}]"
                             @click="() => handlePlaySong(song)"
                           >
@@ -810,8 +810,8 @@
                               icon
                               small
                               :title="song.patternPreviewLoop ?
-                                'Loop pattern preview playback until stopped (on) - applies to every pattern in this song' :
-                                'Loop pattern preview playback until stopped (off) - applies to every pattern in this song'"
+                                'Loop the pattern until stopped (on) - for every pattern of this song' :
+                                'Loop the pattern until stopped (off) - for every pattern of this song'"
                               :class="['music-flat-icon-btn', 'music-icon-btn-size',
                                 {'music-icon-btn-active': song.patternPreviewLoop}]"
                               @click="() => handleToggleLoopPattern(song)"
@@ -821,7 +821,7 @@
                             <v-btn
                               icon
                               small
-                              title="Stop playback (Shift+Space)"
+                              title="Stop the song or pattern playing (Shift+Space)"
                               class="music-flat-icon-btn music-icon-btn-size"
                               @click="handleStop"
                             >
@@ -830,7 +830,7 @@
                             <v-btn
                               icon
                               small
-                              :title="playingPatternId === activePattern(song).id ? 'Playing...' : 'Play this pattern (Shift+Space)'"
+                              :title="playingPatternId === activePattern(song).id ? 'Playing...' : 'Play only this pattern, every instrument of it (Shift+Space)'"
                               :class="['music-flat-icon-btn', 'music-icon-btn-size',
                                 {'music-icon-btn-active': playingPatternId === activePattern(song).id}]"
                               @click="() => handlePlayPattern(song, activePattern(song))"
@@ -848,6 +848,7 @@
                         @mousedown.prevent="startPianoRollResizeTop"
                       />
                       <div
+                        v-scroll-to-middle-c
                         class="piano-roll-scroll"
                         :data-slices="refreshSliceGrid()"
                         :style="{maxHeight: `${pianoRollHeight}px`}"
@@ -979,7 +980,7 @@
                                 @mousedown="(event) => handleVolumeBarPointerDown(note, activePattern(song), event)"
                               />
                               <input
-                                v-if="noteStartStep(note) === stepIndex - 1"
+                                v-if="noteStartStep(note) === stepIndex - 1 && volumeNumberFits(note, activePattern(song))"
                                 type="number"
                                 class="piano-roll-volume-value"
                                 :value="noteVolumePercent(note, activePattern(song))"
@@ -1203,8 +1204,40 @@ const emptyTrack = (id, soundEffectId, channel = LANE_CHANNEL) => ({
   notes: [],
 });
 
+// Scrolls a piano roll so middle C (C4, or the shown row nearest to it) is in the middle of its view. The roll opened at its top row (B8),
+// far above the notes of most songs.
+const MIDDLE_C = 60;
+const scrollRollToMiddleC = (scroller) => {
+  const rows = currentSharedNoteRows();
+  const rowElements = scroller.querySelectorAll('.piano-roll-row');
+  let nearest = null;
+  let nearestDistance = Infinity;
+  rows.forEach((row, index) => {
+    const element = rowElements[index];
+    if (typeof row.midi !== 'number' || !element || !element.offsetParent) return;
+    const distance = Math.abs(row.midi - MIDDLE_C);
+    if (distance < nearestDistance) {
+      nearest = element;
+      nearestDistance = distance;
+    }
+  });
+  if (!nearest) return;
+  const header = scroller.querySelector('.piano-roll-step-header');
+  const headerHeight = header ? header.offsetHeight : 0;
+  const top = nearest.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
+  scroller.scrollTop = Math.max(0, top - headerHeight - (scroller.clientHeight - headerHeight - nearest.offsetHeight) / 2);
+};
+
 export default defineComponent({
   components: {ConfirmDeleteMenu, DimControls},
+  directives: {
+    // On the piano roll's scrolling box: each time one is put in the page (the Pattern Editor opened, another song shown).
+    scrollToMiddleC: {
+      inserted(el) {
+        requestAnimationFrame(() => scrollRollToMiddleC(el));
+      },
+    },
+  },
   setup() {
     const songsStorage = useSongsStorage();
     const darkModeStorage = useDarkModeStorage();
@@ -1410,6 +1443,7 @@ export default defineComponent({
     // crashed it once memory ran out.
     const newRenderCache = () => ({
       soundEffectsById: null, instrumentColors: new WeakMap(), cellNotes: new WeakMap(), blockedRanges: new Map(),
+      volumeNotes: new WeakMap(), activeNotes: new WeakMap(), otherVolumeBars: new WeakMap(),
     });
     let renderCache = newRenderCache();
     onBeforeUpdate(() => {
@@ -3440,13 +3474,23 @@ export default defineComponent({
     // notesInCell's  identical reasoning for the main grid above) - each
     // needs its  bar/handle here too, since volume is set per NOTE, not
     // per step.
+    // (The volume row asks this twice for each of its steps: the active track's notes are put by the steps they overlap once a render, see
+    // renderCache, instead of every step going through all of them.)
     const volumeBarNotesAt = (pattern, step) => {
-      const activeTrack = activeTrackFor(pattern);
-      if (!activeTrack) return [];
-      const stepStartUnits = step * LENGTH_UNITS_PER_STEP;
-      const stepEndUnits = stepStartUnits + LENGTH_UNITS_PER_STEP;
-      return (activeTrack.notes || []).filter((note) =>
-        note.step < stepEndUnits && note.step + note.length > stepStartUnits);
+      let byStep = renderCache.volumeNotes.get(pattern);
+      if (!byStep) {
+        byStep = new Map();
+        const activeTrack = activeTrackFor(pattern);
+        (activeTrack ? activeTrack.notes || [] : []).forEach((note) => {
+          for (let at = noteStartStep(note); at < noteEndStepExclusive(note); at++) {
+            const list = byStep.get(at);
+            if (list) list.push(note);
+            else byStep.set(at, [note]);
+          }
+        });
+        renderCache.volumeNotes.set(pattern, byStep);
+      }
+      return byStep.get(step) || NO_NOTES;
     };
 
     // This step's  left border seam should disappear only where a note
@@ -3493,11 +3537,23 @@ export default defineComponent({
     // notes sharing one step (see volumeBarNotesAt) render side by side
     // instead of overlapping - each one's  slice range gets its
     // slice of the column's width.
-    const noteStepSpanStyle = (note, step) => {
+    const noteStepSpan = (note, step) => {
       const stepStartUnits = step * LENGTH_UNITS_PER_STEP;
       const startPercent = Math.max(0, ((note.step - stepStartUnits) / LENGTH_UNITS_PER_STEP) * 100);
       const endPercent = Math.min(100, ((note.step + note.length - stepStartUnits) / LENGTH_UNITS_PER_STEP) * 100);
-      return {left: `${startPercent}%`, width: `${endPercent - startPercent}%`};
+      return {startPercent, widthPercent: endPercent - startPercent};
+    };
+    const noteStepSpanStyle = (note, step) => {
+      const {startPercent, widthPercent} = noteStepSpan(note, step);
+      return {left: `${startPercent}%`, width: `${widthPercent}%`};
+    };
+    // Whether a note's volume number fits in its bar on the step it starts on (the number is drawn there, as wide as that bar). Short notes,
+    // two or more in a step, had their numbers run into each other; zoomed in they show again.
+    const VOLUME_DIGIT_PX = 6.5;
+    const VOLUME_NUMBER_PADDING_PX = 3;
+    const volumeNumberFits = (note, pattern) => {
+      const barPx = (noteStepSpan(note, noteStartStep(note)).widthPercent / 100) * cellWidthPx();
+      return barPx >= String(noteVolumePercent(note, pattern)).length * VOLUME_DIGIT_PX + VOLUME_NUMBER_PADDING_PX;
     };
 
     // Bar height is this note's  volume as a percentage of the
@@ -3529,28 +3585,32 @@ export default defineComponent({
     // .piano-roll-cell-foreign's "still visible, just dimmed and
     // inert" treatment for a foreign note in the grid above, and (like
     // volumeBarNotesAt) can return more than one note for the same step.
+    // Built for every step at once, once per render (each step went through
+    // every note of every track).
     const otherTrackVolumeBars = (pattern, step) => {
-      const activeTrack = activeTrackFor(pattern);
-      const stepStartUnits = step * LENGTH_UNITS_PER_STEP;
-      const stepEndUnits = stepStartUnits + LENGTH_UNITS_PER_STEP;
-      const bars = [];
-      (pattern.tracks || []).forEach((track) => {
-        if (track === activeTrack) return;
-        const soundEffect = trackSoundEffect(track);
-        if (!soundEffect) return;
-        (track.notes || []).forEach((note) => {
-          if (note.step >= stepEndUnits || note.step + note.length <= stepStartUnits) return;
-          bars.push({
-            key: `${track.id}:${note.step}`,
-            style: {
-              height: `${Math.max(0, Math.min(100, notePercentOf(note, soundEffect)))}%`,
-              backgroundColor: instrumentColor(track),
-              ...noteStepSpanStyle(note, step),
-            },
+      let byStep = renderCache.otherVolumeBars.get(pattern);
+      if (!byStep) {
+        byStep = new Map();
+        const activeTrack = activeTrackFor(pattern);
+        (pattern.tracks || []).forEach((track) => {
+          if (track === activeTrack) return;
+          const soundEffect = trackSoundEffect(track);
+          if (!soundEffect) return;
+          (track.notes || []).forEach((note) => {
+            const height = `${Math.max(0, Math.min(100, notePercentOf(note, soundEffect)))}%`;
+            for (let at = noteStartStep(note); at < noteEndStepExclusive(note); at++) {
+              const bar = {
+                key: `${track.id}:${note.step}`,
+                style: {height, backgroundColor: instrumentColor(track), ...noteStepSpanStyle(note, at)},
+              };
+              const list = byStep.get(at);
+              if (list) list.push(bar); else byStep.set(at, [bar]);
+            }
           });
         });
-      });
-      return bars;
+        renderCache.otherVolumeBars.set(pattern, byStep);
+      }
+      return byStep.get(step) || NO_NOTES;
     };
 
     // A track is monophonic (one real hardware channel), so at most one note
@@ -3928,19 +3988,29 @@ export default defineComponent({
       return row.label;
     };
 
-    // Every ACTIVE TRACK note whose last occupied step is this one - a
-    // step can hold several short notes at different slices (see
-    // notesInCell), and each needs its resize handle. This used to go
-    // through findDisplayedNote, which only ever returns the FIRST note in
-    // the cell - so only whichever note happened to be first (in practice,
-    // the earliest slice) ever got a handle at all; any other note sharing
-    // the same step was impossible to resize.
-    // The notes of the selected instrument that start in this cell and have words: the words are drawn there.
-    const activeTrackTextNotes = (pattern, row, step) => {
+    // The notes of the selected instrument by cell, once per render (like cellNotesIndex): "text" by the cell a note with
+    // words starts in, "tips" by the cell of its last step. Every cell asked both by going through all the notes of the
+    // track, which was most of the time of a render of a long pattern.
+    const activeNotesIndex = (pattern) => {
+      let index = renderCache.activeNotes.get(pattern);
+      if (index) return index;
+      index = {text: new Map(), tips: new Map()};
+      const add = (map, key, note) => {
+        const list = map.get(key);
+        if (list) list.push(note); else map.set(key, [note]);
+      };
       const activeTrack = activeTrackFor(pattern);
-      if (!activeTrack || isTrackHidden(pattern, activeTrack)) return [];
-      return (activeTrack.notes || []).filter((note) => plainNoteText(note.text) && note.midi === row.midi && Math.floor(note.step / LENGTH_UNITS_PER_STEP) === step);
+      if (activeTrack && !isTrackHidden(pattern, activeTrack)) {
+        (activeTrack.notes || []).forEach((note) => {
+          if (plainNoteText(note.text)) add(index.text, `${note.midi}:${Math.floor(note.step / LENGTH_UNITS_PER_STEP)}`, note);
+          add(index.tips, `${note.midi}:${noteEndStepExclusive(note) - 1}`, note);
+        });
+      }
+      renderCache.activeNotes.set(pattern, index);
+      return index;
     };
+    // The notes of the selected instrument that start in this cell and have words: the words are drawn there.
+    const activeTrackTextNotes = (pattern, row, step) => activeNotesIndex(pattern).text.get(`${row.midi}:${step}`) || NO_NOTES;
     // The text of a note as it is drawn on it: without the commands of the chip (written between < and >).
     const plainNoteText = (text) => String(text || '').replace(/<[^<>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 
@@ -4065,12 +4135,14 @@ export default defineComponent({
       if (target) sayNote({text: noteTextDraft.value, midi: target.note.midi}, target.soundEffect);
     };
 
-    const activeTrackNoteTips = (pattern, row, step) => {
-      const activeTrack = activeTrackFor(pattern);
-      if (!activeTrack || isTrackHidden(pattern, activeTrack)) return [];
-      return (activeTrack.notes || []).filter((note) =>
-        note.midi === row.midi && step === noteEndStepExclusive(note) - 1);
-    };
+    // Every ACTIVE TRACK note whose last occupied step is this one - a
+    // step can hold several short notes at different slices (see
+    // notesInCell), and each needs its resize handle. This used to go
+    // through findDisplayedNote, which only ever returns the FIRST note in
+    // the cell - so only whichever note happened to be first (in practice,
+    // the earliest slice) ever got a handle at all; any other note sharing
+    // the same step was impossible to resize.
+    const activeTrackNoteTips = (pattern, row, step) => activeNotesIndex(pattern).tips.get(`${row.midi}:${step}`) || NO_NOTES;
 
     // Where within a step (in LENGTH_UNITS_PER_STEP units, from that step's
     // start) a click landed, snapped to the current "Note duration snap"
@@ -5069,7 +5141,7 @@ export default defineComponent({
       isTrackSoloed, handleToggleTrackSolo,
       patternName, patternOptions, stepsFor,
       patternCellClasses, patternCellStyle, patternCellTitle, activeTrackNoteTips, noteEndFraction, noteAt,
-      volumeBarNotesAt, volumeCellIsContinuation, noteVolumePercent, volumeBarStyleFor, otherTrackVolumeBars,
+      volumeBarNotesAt, volumeCellIsContinuation, noteVolumePercent, volumeBarStyleFor, otherTrackVolumeBars, volumeNumberFits,
       noteStartStep,
       handleVolumeBarPointerDown, handleVolumePercentChange, handlePianoRollScroll,
       rulerCellStyle, handleSeekHover, handleSeekHoverLeave,

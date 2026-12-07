@@ -10780,7 +10780,8 @@ Blockly.BBasic.workspaceToCodeOnce = function(workspace) {
     code = this.generateOnce(workspace);
     if (this.pxeScratch) code = this.finishForPxe(code);
   }
-  // (Before variables go to the display memory, the DPC+ sound routine gives up its bytes that only save it work: see dpcAudioVars.)
+  // (Before variables go to the display memory, the DPC+ sound routine gives up its key variables and keeps the keys in the display data: see
+  // dpcAudioVars.)
   if (this.tooMany && this.dpcAudioPlan && !this.dpcAudKeysOff) {
     this.dpcAudKeysOff = true;
     return this.workspaceToCodeOnce(workspace);

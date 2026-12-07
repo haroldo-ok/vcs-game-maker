@@ -50,9 +50,9 @@ const CHIP_CLOCK = 20000;
 const SAME_PITCH_CENTS = 3;
 
 // The variables the routine reads (what AUDC0/AUDF0/AUDV0 and AUDC1/AUDF1/AUDV1 become), and with keys the one per voice that remembers
-// the waveform and volume the routine last saw (dpcAudKey: when no voice's has changed, the routine has nothing to do). The keys only save
-// work: a project whose variables do not fit without them is made without them (see workspaceToCodeOnce in generators/bbasic.js) before any
-// variable goes to the display memory.
+// the waveform and volume the routine last saw (dpcAudKey: when no voice's has changed, the routine has nothing to do). A project whose
+// variables do not fit with them is made without them (see workspaceToCodeOnce in generators/bbasic.js) before any variable goes to the
+// display memory: the routine then keeps the keys in the display data (see the routine below), a few cycles slower.
 export const dpcAudioVars = (channels, keys = true) => channels.flatMap((channel) => [`dpcAudc${channel}`, `dpcAudv${channel}`,
   ...(keys ? [`dpcAudKey${channel}`] : [])])
     // With more than one voice, the middle level the volume register holds when the picture is over (see midLevelLines) is worked
@@ -209,17 +209,24 @@ export const createDpcPlusAudioPlan = (config, channels = [0], keySeed = null) =
     // Nothing to do when no voice's waveform and volume have changed since the last frame (most frames): what the voices' RAM, the
     // waveform registers and the middle level hold stays. Each voice's are kept as one byte with the top bit set (the RAM starts at 0,
     // so the first frame always does the work), written when it changes; Y counts the changes.
-    // (Without the keys, which a project short of variables is made without, the work is done every frame.)
-    const keys = channels.every((channel) => names[`dpcAudKey${channel}`]);
-    if (keys) {
-      lines.push(' ldy #0');
-      channels.forEach((channel, position) => {
-        const key = names[`dpcAudKey${channel}`];
-        lines.push(` lda ${names[`dpcAudc${channel}`]}`, ' and #7', ' asl', ' asl', ' asl', ' asl', ` ora temp${4 + position}`, ' ora #$80',
-            ` cmp ${key}`, ` beq _dpcaudkept${channel}`, ` sta ${key}`, ' iny', `@_dpcaudkept${channel}`);
-      });
-      lines.push(' tya', ' bne _dpcaudchanged', ' jmp _dpcaudexit', '@_dpcaudchanged');
+    // A project short of variables is made without the key variables (see dpcAudioVars): its keys are the first bytes of the display data's
+    // SQUARE_WAVE_VOL5 waveform, which nothing plays (the voices play the three slots of VOICE_WAVE_SLOTS, only this routine sets the waveform
+    // registers, and the display data starts as the ROM has it: 0, so the first frame does the work there too). Data fetcher 6 reads them and
+    // 0 writes each one back (a store leaves the flags of the compare), about 35 cycles a frame more than variables, and about 200 fewer than
+    // working on every frame, which it did before. (Both fetchers are pointed elsewhere again before the routine reads anything else.)
+    const ramKeys = channels.every((channel) => names[`dpcAudKey${channel}`]);
+    const keySlot = '((SQUARE_WAVE_VOL5&$7f)*32)';
+    lines.push(' ldy #0');
+    if (!ramKeys) {
+      lines.push(` lda #<${keySlot}`, ' sta DF6LOW', ' sta DF0LOW', ` lda #>${keySlot}`, ' sta DF6HI', ' sta DF0HI');
     }
+    channels.forEach((channel, position) => {
+      const key = names[`dpcAudKey${channel}`];
+      lines.push(` lda ${names[`dpcAudc${channel}`]}`, ' and #7', ' asl', ' asl', ' asl', ' asl', ` ora temp${4 + position}`, ' ora #$80',
+          ...(ramKeys ? [` cmp ${key}`, ` beq _dpcaudkept${channel}`, ` sta ${key}`] : [' cmp DF6DATA', ' sta DF0WRITE', ` beq _dpcaudkept${channel}`]),
+          ' iny', `@_dpcaudkept${channel}`);
+    });
+    lines.push(' tya', ' bne _dpcaudchanged', ' jmp _dpcaudexit', '@_dpcaudchanged');
     if (channels.length > 1) {
       lines.push(' lda temp4', ' clc', ' adc temp5');
       if (channels.length > 2) lines.push(' adc temp6');
@@ -253,11 +260,10 @@ export const createDpcPlusAudioPlan = (config, channels = [0], keySeed = null) =
       if (channels.length > 2) lines.push(' adc temp6');
       lines.push(' lsr', ` sta ${names.dpcAudMid}`);
     }
-    // With more than one voice and the keys (so this runs only on the frames something changed), each voice calls one copy of the work
+    // With more than one voice (this runs only on the frames something changed, see the keys above), each voice calls one copy of the work
     // (_dpcaudvoice, after the routine's return) with its number in X and its waveform variable in Y, and stores the waveform register itself
     // with what it gives back (an indexed store would read the chip's register first): about 65 bytes less with two voices, 130 with three.
-    // Without the keys it runs every frame, and each voice has its code inline (a call costs about 20 cycles).
-    const shared = keys && channels.length > 1;
+    const shared = channels.length > 1;
     if (shared) {
       channels.forEach((channel, position) => {
         lines.push(` ldy ${names[`dpcAudc${channel}`]}`, ` ldx #${position}`, ' jsr _dpcaudvoice', ` sta WAVEFORM${VOICE_OF_CHANNEL[channel]}`);
