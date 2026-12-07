@@ -1747,8 +1747,8 @@ const generateTitlePlayerChecks = (Blockly) => {
 };
 
 export const TITLE_SCREEN_SUBROUTINE_NAME = '_titlescreen_system';
-// The line after each call of the title screen kernel where the playfield's row steps (DF0FRACINC to DF6FRACINC) are written again when the
-// game writes them only once, in its setup (see generatedDpcPlusColorPrimingOnce in generators/bbasic.js): the two-tone 48x2 graphic of DPC+
+// The line after each call of the title screen kernel where the playfield's row steps (DF0FRACINC to DF6FRACINC) are written again when they
+// are numbers (see generatedDpcPlusColorPrimingOnce in generators/bbasic.js): the two-tone 48x2 graphic of DPC+
 // sets the steps of all eight fractional fetchers for its lists (twoToneEntryLines), and the game's playfield was then drawn with those (Bricks
 // of Olympus 0-0-27: its rows a quarter as tall). Replaced by those lines, or by nothing, when the code is put together.
 export const TITLE_ROW_STEPS_MARK = ' rem _title_row_steps_again';

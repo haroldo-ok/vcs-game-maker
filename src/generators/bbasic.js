@@ -3646,6 +3646,19 @@ Blockly.BBasic.init = function(workspace) {
     }
   }
   this.dpcPlusScrollRows = this.dpcPlusScroll ? this.dpcPlusScroll.rows : 0;
+  // A Playfield transition on DPC+ and PXE (see background_transition and dpcPlusTransitionStepLines): each step of the scroll copies the thin rows of the
+  // background coming in from its rows in the ROM into the rows that have just come into view. It needs the tall scroll (the backgrounds in
+  // thin rows of the same height over the playfield memory); without it the block does nothing.
+  this.dpcPlusTransition = null;
+  if (config.kernel === 'dpcplus' && this.dpcPlusScroll &&
+      workspace.getAllBlocks(false).some((block) => block.type === 'background_transition' && block.isEnabled())) {
+    this.dpcPlusTransition = {};
+    reserveDevVar(backgroundTransitionVarName(), undefined,
+        'the background a Playfield transition is scrolling in (its place in the list + 1, + 128 when it comes in from the top; 0 = none)');
+    reserveDevVar(backgroundTransitionCountVarName(), undefined,
+        'how many thin rows of the background coming in are on the screen (255: all, the background is loaded next frame)');
+  }
+  Blockly.BBasic.dpcPlusTransition = this.dpcPlusTransition;
   // Backgrounds that set a pfres differ in row height and row count. What the code that works with the playfield
   // rows needs to know about the background showing is kept in variables that each background's load sets (only the ones a block of the
   // project needs): the row height the kernel is given every frame (see generateDpcPlusColorPriming), the divisor that turns a
@@ -5434,10 +5447,14 @@ Blockly.BBasic.finish = function(code) {
     ` if !${titleKernelLoopFlag()} then goto commongamelogicdraw\n${titleKernelSteps}\n${COMMON_GAME_LOGIC_RETURN_MARK}\ncommongamelogicdraw\n` : '';
   const generatedScoreFlashChecks = Blockly.BBasic.generateScoreFlashChecks();
   const generatedSpeechChecks = generateSpeechChecks(Blockly);
-  // The steps of the fractional data fetchers (DFxFRACINC) stay as they were written: the kernel writes only DF5 and DF7, the coprocessor none. When they are
-  // numbers (no variable picks them, no "Set DPC+ row height" block writes them while the game runs, not PXE) they are written once in the setup, before
-  // the System start event, instead of before every drawscreen (about 36 cycles a frame). (Not at fullgameloop: events may jump to the title or the game
-  // without passing it, as Bricks of Olympus's System start does.)
+  // The steps of the fractional data fetchers (DFxFRACINC) are written before every drawscreen. Writing a step is the only thing that sets a
+  // fetcher's fraction back to 0 (the kernel's pointer writes keep it), and a frame's reads are seldom a whole number of rows (177 playfield
+  // reads and 89 color reads with the score shown, 195 and 98 with it hidden), so with the steps written once the fraction went on from the
+  // frame before: the rows moved up to 3 lines from one frame to the next and the colors a line or two against them. When they are numbers
+  // (no variable picks them, no "Set DPC+ row height" block writes them while the game runs, not PXE) they are an asm block with a load for
+  // each value (28 cycles a frame for 64 and 128), and written in the setup too, before the System start event, for the frames drawn before
+  // the first commongamelogic. (Not at fullgameloop: events may jump to the title or the game without passing it, as Bricks of Olympus's
+  // System start does.)
   let generatedDpcPlusColorPriming = Blockly.BBasic.generateDpcPlusColorPriming();
   let generatedDpcPlusColorPrimingOnce = '';
   const primingConfig = useConfigurationStorage().value || {};
@@ -5445,7 +5462,13 @@ Blockly.BBasic.finish = function(code) {
   if (primingLines.length && primingLines.every((line) => /^ DF\dFRACINC = \d+$/.test(line)) && !isPxe(primingConfig) &&
       !this.dpcPlusRowHeightBlockUsed) {
     generatedDpcPlusColorPrimingOnce = generatedDpcPlusColorPriming;
-    generatedDpcPlusColorPriming = '';
+    const byValue = new Map();
+    primingLines.forEach((line) => {
+      const [, register, value] = line.match(/^ (DF\dFRACINC) = (\d+)$/);
+      byValue.set(value, [...(byValue.get(value) || []), register]);
+    });
+    generatedDpcPlusColorPriming = [' asm', ...[...byValue].flatMap(([value, registers]) =>
+      [` lda #${value}`, ...registers.map((register) => ` sta ${register}`)]), 'end'].join('\n') + '\n';
   }
   const generatedDpcPlusColorTables = Blockly.BBasic.generateDpcPlusColorTables();
   const generatedDpcPlusSpriteDefaults = Blockly.BBasic.generateDpcPlusSpriteDefaults();
@@ -5676,9 +5699,10 @@ Blockly.BBasic.finish = function(code) {
     }
     generated = lines.join('\n');
   }
-  // (After each title screen frame: the row steps the setup wrote, again, see TITLE_ROW_STEPS_MARK; nothing when they are written before
-  // every drawscreen. The whole line, at whatever indent normalizeIndents gave it: a part of the indent left would go on the next line.)
-  const rowStepsAgain = generatedDpcPlusColorPrimingOnce.trim() ? `${generatedDpcPlusColorPrimingOnce.replace(/\n+$/, '')}\n` : '';
+  // (After each title screen frame: the row steps again, see TITLE_ROW_STEPS_MARK, when they are numbers; nothing when they are not, as
+  // then they are worked out before every drawscreen. The whole line, at whatever indent normalizeIndents gave it: a part of the indent left
+  // would go on the next line.)
+  const rowStepsAgain = generatedDpcPlusColorPrimingOnce.trim() ? generatedDpcPlusColorPriming : '';
   generated = generated.replace(new RegExp(`^[ \\t]*${TITLE_ROW_STEPS_MARK.trim()}\\n`, 'gm'), () => rowStepsAgain);
   const withScrollFlags = standardPfscrollFlags(generated);
   return dpcAudioNames ? redirectSoundRegisters(withScrollFlags, dpcAudioNames) : withScrollFlags;
@@ -6979,16 +7003,180 @@ Blockly.BBasic.generateDpcPlusSpriteDefaults = function() {
 };
 
 // DPC+ only: which queues a pfscroll moves, as the text after its amount. The playfield columns are queues 0 to 3,
-// the playfield colors queue 4 and the background colors queue 6 (scrolling 0 to 6 would also take the unused 5).
+// the playfield colors queue 4 and the background colors queue 6. Never 0 to 6: queue 5 is the 256 bytes from NUSIZREFP, which run over
+// the score digits and the first 148 bytes of BKCOLS (DPCplusbB.h): 0 to 6 would turn the background colors twice (a row ahead of the
+// playfield after a step) and scramble the score data.
 // Colors only move when the scroll asks for them, and only the color tables in use.
 Blockly.BBasic.dpcPlusScrollQueues = function(config, pfColorsMove, bkColorsMove, colorsOnly) {
   const pfColors = !!pfColorsMove && dpcPlusPfColorsOn(config);
   const bkColors = !!bkColorsMove && !!config.enableDpcPlusBkColors;
   if (colorsOnly) return [...(pfColors ? [' 4 4'] : []), ...(bkColors ? [' 6 6'] : [])];
-  if (pfColors && bkColors) return [' 0 6'];
+  if (pfColors && bkColors) return [' 0 4', ' 6 6'];
   if (pfColors) return [' 0 4'];
   if (bkColors) return [' 0 3', ' 6 6'];
   return [' 0 3'];
+};
+
+// A Playfield transition on DPC+ (see dpcPlusTransition in init): what its scroll moves, the playfield columns and the color rows that scroll
+// with them (not the ones a Background scroll colors block moves by a separate position), as the text after a pfscroll's amount, and which of
+// them its copy of a row writes: p the playfield, c the playfield colors, b the background colors.
+Blockly.BBasic.dpcPlusTransitionParts = function(config) {
+  const scroll = this.dpcPlusScroll || {};
+  const colorOnly = this.dpcPlusColorOnlyScrollUsed || {};
+  const pfColors = !!scroll.pfColors && !colorOnly.pf && dpcPlusPfColorsOn(config);
+  const bkColors = !!scroll.bkColors && !colorOnly.bk && !!config.enableDpcPlusBkColors;
+  return {queueSets: this.dpcPlusScrollQueues(config, pfColors, bkColors, false), parts: `p${pfColors ? 'c' : ''}${bkColors ? 'b' : ''}`};
+};
+
+// The step of a Playfield transition on DPC+, after its pfscroll has moved the view temp1 thin rows (the way the transition goes): the thin rows
+// of the background coming in that are now in view are copied in from its rows in the ROM (the bottom rows of the view going Up, the top ones
+// going Down), and when the screen is full of them the background is loaded next frame (newbackground; its load puts the view at its last window
+// for Down, see generateBackgrounds). The copy (_bgtrcopy) has the coprocessor copy each part's rows (its function 1, as the playfield statement
+// does), in pieces where the rows go round the background's repeat; the ROM addresses are the background's statements' data, named by the
+// marker after them (see resolveDpcTransitionLabels in utils/dpc-tile.js).
+const DPC_TRANSITION_STEP_NAME = '_bgtrstep';
+Blockly.BBasic.dpcPlusTransitionStepLines = function(config) {
+  if (!this.subroutines[DPC_TRANSITION_STEP_NAME]) {
+    const resolve = (name) => this.nameDB_.getName(name, Blockly.Names.DEVELOPER_VARIABLE_TYPE);
+    const tr = resolve(backgroundTransitionVarName());
+    const count = resolve(backgroundTransitionCountVarName());
+    const backgrounds = this.getIncludedBackgrounds();
+    const scrolls = backgrounds.map((background) => this.dpcPlusScrollFor(background));
+    const {parts} = this.dpcPlusTransitionParts(config);
+    // (A background that wraps repeats every `rows` thin rows; one that does not is laid out once over the 255 rows.)
+    const period = (scroll) => (scroll.noWrap ? 255 : scroll.rows);
+    // The thin rows it fills: every one the kernel can show (see dpcPlusTransitionRows). Down ends with the top of the view at the background's
+    // limit, where its load puts it.
+    const filled = (scroll) => dpcPlusTransitionRows(scroll, config);
+    // (In the asm: an instruction is indented, a label is not; see asSubroutineBody.)
+    const pxe = isPxe(config);
+    const bytes = (name, values) => `${name} .byte ${values.join(', ')}`;
+    // A data address: on DPC+ its high byte with the bank in it, as the coprocessor's copy takes it (the rows of a background are in one bank, so a
+    // carry into it is the next page as it is in the address); on PXE the plain address.
+    const high = (label) => (pxe ? `>${label}` : `((>${label}) & $0F) | (((>${label}) / 2) & $70)`);
+    const labelBytes = (name, part, isHigh) => bytes(name, backgrounds.map((unused, index) => (isHigh ? high(dpcTransitionLabel(index, part)) :
+      `<${dpcTransitionLabel(index, part)}`)));
+    const ops = (...list) => list.map((op) => ` ${op}`);
+    // The source of a part's piece: its data from the first thin row on, into temp5 / temp6.
+    const source = (labelLo, labelHi) => ops('clc', `lda ${labelLo},x`, 'adc temp2', 'sta temp5', `lda ${labelHi},x`, 'adc #0', 'sta temp6');
+    // DPC+: each part's rows through the coprocessor's copy, to where fetcher 0 points. The playfield's four columns are one after the other in
+    // the data from the last fetcher's on (see pfsetup in DPCplus_kernel.asm).
+    const dpcColorCopy = (destination, labelLo, labelHi) => [...source(labelLo, labelHi),
+      ...ops('clc', `lda #<${destination}`, 'adc temp3', 'sta DF0LOW', `lda #(>${destination}) & $0F`, 'adc #0', 'sta DF0HI', 'jsr _bgtrcall')];
+    const dpcCopy = [
+      ...source('_bgtr_plo', '_bgtr_phi'), ...ops('ldy #3'),
+      '_bgtrcopy_column',
+      ...ops('clc', 'lda _bgtr_qlo,y', 'adc temp3', 'sta DF0LOW', 'lda _bgtr_qhi,y', 'adc #0', 'sta DF0HI', 'jsr _bgtrcall',
+          'clc', 'lda temp5', 'adc _bgtr_stored,x', 'sta temp5', 'lda temp6', 'adc #0', 'sta temp6', 'dey', 'bpl _bgtrcopy_column'),
+      ...(parts.includes('c') ? dpcColorCopy('PFCOLS', '_bgtr_clo', '_bgtr_chi') : []),
+      ...(parts.includes('b') ? dpcColorCopy('BKCOLS', '_bgtr_blo', '_bgtr_bhi') : []),
+    ];
+    // PXE: the playfield columns one at a time with pfsetup1 (PF_WRITE_INDEX the column, its PF_WRITE_OFFSET the row, as the load of a scrolling
+    // background has them, see utils/dpc-tile.js), the colors through the coprocessor's copy. Neither moves in the memory when it scrolls: the
+    // view of the columns starts at the scroll position (_dpcScrollOffset, kept with every pfscroll, see background_scroll), that of the colors
+    // at the row of their vertical scroll, so a piece goes there (the columns' writes go round the 256 rows, a copy of colors no further than
+    // their end). The software
+    // 6502 of PXE lacks some instructions: only loads and stores of the tables and the registers, the sums in the zero page (pxeA, pxeX and pxeT
+    // are the scratch bytes of utils/pxe-legalize.js).
+    const scratch = pxe ? this.pxeScratch : null;
+    const columns = pfBuffersOf(config);
+    const colorKinds = [['c', 'PFCOLS', 'PF_VER_SCROLL_LO_PFCOL', '_bgtr_clo', '_bgtr_chi'], ['b', 'BKCOLS', 'PF_VER_SCROLL_LO_BKCOL', '_bgtr_blo', '_bgtr_bhi']]
+        .filter(([part]) => parts.includes(part));
+    const pxeCopy = !pxe ? [] : [
+      ...colorKinds.flatMap(([part, , scroll]) => [
+        ...ops(`lda ${scroll}`, 'clc', 'adc temp3', 'eor #$ff', 'cmp temp1', `bcs _bgtrcopy_room${part}`, 'clc', 'adc #1', 'sta temp1'),
+        `_bgtrcopy_room${part}`]),
+      ...source('_bgtr_plo', '_bgtr_phi'),
+      ...ops('lda _bgtr_stored,x', `sta ${scratch.a}`, `stx ${scratch.x}`, 'lda #0', `sta ${scratch.t}`),
+      '_bgtrcopy_column',
+      ...ops(`lda ${scratch.t}`, 'sta PF_WRITE_INDEX', 'asl', 'asl', 'tax', `lda ${resolve('_dpcScrollOffset')}`, 'clc', 'adc temp3', 'sta PF_WRITE_OFFSET_0,x',
+          'lda temp5', 'ldx temp6', 'ldy temp1', 'jsr pfsetup1',
+          'clc', 'lda temp5', `adc ${scratch.a}`, 'sta temp5', 'lda temp6', 'adc #0', 'sta temp6',
+          `inc ${scratch.t}`, `lda ${scratch.t}`, `cmp #${columns}`, 'bcc _bgtrcopy_column',
+          'lda #0', 'sta PF_WRITE_INDEX', ...Array.from({length: columns}, (unused, column) => `sta PF_WRITE_OFFSET_${column}`), `ldx ${scratch.x}`),
+      ...colorKinds.flatMap(([, destination, scroll, labelLo, labelHi]) => [...source(labelLo, labelHi),
+        ...ops(`lda ${scroll}`, 'clc', 'adc temp3', 'clc', `adc #<${destination}`, 'sta DF0LOW', `lda #>${destination}`, 'adc #0', 'sta DF0HI',
+            'lda temp5', 'sta PARAMETER', 'lda temp6', 'sta PARAMETER', 'lda #0', 'sta PARAMETER', 'lda temp1', 'sta PARAMETER', 'lda #1', 'sta CALLFUNCTION')]),
+    ];
+    const lines = [
+      // temp1: the thin rows the view has just moved. temp6: the background coming in (its place in the list), temp5 its rows on the screen.
+      ` temp6 = ${tr} & 127`,
+      ' temp6 = temp6 - 1',
+      ' temp5 = _bgtr_window[temp6]',
+      ` if ${tr} >= 128 then goto _bgtrstep_down`,
+      // Up: its thin rows from the number already in, into the bottom of the view.
+      ` temp2 = ${count}`,
+      ' temp3 = temp5 - temp1',
+      ' goto _bgtrstep_copy',
+      '_bgtrstep_down',
+      // Down: the thin rows above the ones already in, from the bottom of its last window up, into the top of the view.
+      ` temp4 = ${count} + temp1`,
+      ' temp3 = _bgtr_end[temp6]',
+      ' temp2 = temp3 - temp4',
+      ' if temp4 > temp3 then temp2 = temp2 + _bgtr_period[temp6]',
+      ' temp3 = 0',
+      // (The first thin row within the background's repeat: a background shorter than the screen goes round it.)
+      '_bgtrstep_copy',
+      ' if temp2 < _bgtr_period[temp6] then goto _bgtrstep_in',
+      ' temp2 = temp2 - _bgtr_period[temp6]',
+      ' goto _bgtrstep_copy',
+      '_bgtrstep_in',
+      ' temp4 = temp1',
+      ` ${count} = ${count} + temp1`,
+      ' asm',
+      ' ldx temp6',
+      ' jsr _bgtrcopy',
+      'end',
+      ` temp6 = ${tr} & 127`,
+      ' temp6 = temp6 - 1',
+      ' temp5 = _bgtr_window[temp6]',
+      ` if ${count} < temp5 then goto _bgtrstep_done`,
+      ` ${count} = 255`,
+      ' newbackground = _bgtr_id[temp6]',
+      '_bgtrstep_done',
+      ' return',
+      ' data _bgtr_window',
+      `  ${scrolls.map(filled).join(', ')}`,
+      'end',
+      ' data _bgtr_end',
+      `  ${scrolls.map((scroll) => Math.min(255, scroll.limit + filled(scroll))).join(', ')}`,
+      'end',
+      ' data _bgtr_period',
+      `  ${scrolls.map(period).join(', ')}`,
+      'end',
+      ' data _bgtr_id',
+      `  ${backgrounds.map((background) => background.id).join(', ')}`,
+      'end',
+      ' asm',
+      // X: the background, temp2: its first thin row, temp3: the first row of the playfield memory, temp4: how many. temp1: the rows of a piece.
+      '_bgtrcopy',
+      ...ops('lda _bgtr_periodb,x', 'sec', 'sbc temp2', 'cmp temp4', 'bcc _bgtrcopy_piece', 'lda temp4'),
+      '_bgtrcopy_piece',
+      ...ops('sta temp1'),
+      ...(pxe ? pxeCopy : dpcCopy),
+      // The next piece from the start of the repeat.
+      ...ops('clc', 'lda temp2', 'adc temp1', 'sta temp5', 'lda _bgtr_periodb,x', 'sta temp6', 'lda temp5', 'cmp temp6', 'bcc _bgtrcopy_source', 'lda #0'),
+      '_bgtrcopy_source',
+      ...ops('sta temp2', 'clc', 'lda temp3', 'adc temp1', 'sta temp3', 'sec', 'lda temp4', 'sbc temp1', 'sta temp4', 'beq _bgtrcopy_end', 'jmp _bgtrcopy'),
+      // (A jump back: with the colors the loop is too long for a branch.)
+      '_bgtrcopy_end',
+      ...ops('rts'),
+      ...(pxe ? [] : [
+        // The coprocessor's copy of temp1 bytes from the ROM at temp5 / temp6 (the high byte with the bank in it) to where fetcher 0 points.
+        '_bgtrcall',
+        ...ops('lda temp5', 'sta PARAMETER', 'lda temp6', 'sta PARAMETER', 'lda #0', 'sta PARAMETER', 'lda temp1', 'sta PARAMETER', 'lda #1', 'sta CALLFUNCTION', 'rts'),
+        bytes('_bgtr_qlo', ['<PF1L', '<PF2L', '<PF1R', '<PF2R']),
+        bytes('_bgtr_qhi', ['(>PF1L) & $0F', '(>PF2L) & $0F', '(>PF1R) & $0F', '(>PF2R) & $0F'])]),
+      bytes('_bgtr_periodb', scrolls.map(period)),
+      bytes('_bgtr_stored', scrolls.map((scroll) => dpcPlusStoredRows(scroll))),
+      labelBytes('_bgtr_plo', 'p', false), labelBytes('_bgtr_phi', 'p', true),
+      ...(parts.includes('c') ? [labelBytes('_bgtr_clo', 'c', false), labelBytes('_bgtr_chi', 'c', true)] : []),
+      ...(parts.includes('b') ? [labelBytes('_bgtr_blo', 'b', false), labelBytes('_bgtr_bhi', 'b', true)] : []),
+      'end',
+    ];
+    this.subroutines[DPC_TRANSITION_STEP_NAME] = asSubroutineBody(lines.join('\n'));
+  }
+  return ` gosub ${DPC_TRANSITION_STEP_NAME}${this.bankJumpSuffix(this.getCurrentBank(), this.getSubroutineBank(DPC_TRANSITION_STEP_NAME))}`;
 };
 
 // DPC+ only: the one-entry solid color tables used while per-row colors are off, and the score colors. These
@@ -7817,6 +8005,10 @@ const DPC_PLUS_SCROLL_ROWS = 255;
 // How many lines of playfield the DPC+ kernel draws with the score showing (measured on the emulator), whatever pfres says; the
 // picture's last lines are only reached by a scroll that goes this far.
 const DPC_PLUS_SCREEN_LINES = 176;
+// The thin rows a Playfield transition fills (see dpcPlusTransitionStepLines): the kernel draws a few lines more than the scroll's window
+// (195 with the score hidden, measured on 6502.ts), and a row cut at the top of the screen leaves one more partly showing at the bottom.
+const dpcPlusTransitionRows = (scroll, config) =>
+  Math.min(255, Math.ceil(((config.showScore === false ? 192 : DPC_PLUS_SCREEN_LINES) + 4) / scroll.fine) + 1);
 // The ROM keeps only this many rows when it can (a whole number of repeats of the picture, at least this many so the copies that
 // fill the rest at load time stay few): the code in utils/dpc-tile.js has the coprocessor copy them over the rest of the 255 rows.
 const DPC_PLUS_MIN_STORED_ROWS = 64;
@@ -8173,7 +8365,27 @@ end`);
       [['pf', '_dpcColorScrollOffset'], ['bk', '_dpcBkColorScrollOffset']].filter(([kind]) => colorOnly[kind]).forEach(([, name]) =>
         payloadLines.push(` ${Blockly.BBasic.nameDB_.getName(name, Blockly.Names.DEVELOPER_VARIABLE_TYPE)} = 0`));
       // The view starts at the top of the playfield memory (the background repeated from there, see tileForDpcPlusScroll): row 0 at the top.
+      // On PXE a pfscroll moves the view of the columns, not the rows in the memory, and the load writes the rows from row 0 of the memory: the
+      // view goes back by the scroll position, and the colors' vertical scroll to 0 (their offsets start at 0 too, above).
+      if (isPxe(config)) {
+        const back = `_pxeviewback_${id}`;
+        payloadLines.push(` temp1 = 0 - ${offsetVar}`, ` if temp1 = 0 then goto ${back}`, ` pfscroll temp1 0 3`, back,
+            ' asm', ' lda #0', ' sta PF_VER_SCROLL_LO_PFCOL', ' sta PF_VER_SCROLL_LO_BKCOL', 'end');
+      }
       payloadLines.push(` ${offsetVar} = 0`);
+      // The end of a Playfield transition (see dpcPlusTransitionStepLines): one that came in from the top shows its last window, where its rows
+      // were left, and the transition is over. The marker names the data the transition copies this background's rows from.
+      if (this.dpcPlusTransition) {
+        const tr = Blockly.BBasic.nameDB_.getName(backgroundTransitionVarName(), Blockly.Names.DEVELOPER_VARIABLE_TYPE);
+        const count = Blockly.BBasic.nameDB_.getName(backgroundTransitionCountVarName(), Blockly.Names.DEVELOPER_VARIABLE_TYPE);
+        if (scrollOf.limit > 0) {
+          const skip = `_bgtrload_${id}`;
+          payloadLines.push(` if ${count} <> 255 then goto ${skip}`, ` if ${tr} < 128 then goto ${skip}`,
+              ...this.dpcPlusTransitionParts(config).queueSets.map((queues) => ` pfscroll ${scrollOf.limit}${queues}`), ` ${offsetVar} = ${scrollOf.limit}`, skip);
+        }
+        const parts = this.dpcPlusTransitionParts(config).parts.split('').filter((part) => part === 'p' || (part === 'c' ? pfcolorsBlock : bkcolorsBlock)).join('');
+        payloadLines.push(` ${tr} = 0`, ` ${count} = 0`, dpcTransitionMarker(index, parts));
+      }
     }
     // (What a scroll without the tall scroll has turned, for its position and Reset playfield scroll: the load starts the memory again.)
     if (this.dpcPlusPlainScrollCount) {
@@ -9150,6 +9362,11 @@ Blockly.BBasic.planBackgroundTilemap = function(backgrounds, config, withTileSet
   const armOff = !!this.pfTilesArmOff && config && config.kernel === 'dpcplus';
   const runsOn = !!config && config.kernel === 'dpcplus' && !!config.dpcPlusRuns && !armOff;
   if (armOff && !withTileSet) return null;
+  // (A Playfield transition copies the rows of a background from its "playfield:" data: the backgrounds are kept as rows.)
+  if (this.dpcPlusTransition && (config.dpcPlusTilemap || runsOn)) {
+    appendCompileLogOnce('The backgrounds are loaded as rows, not tiles or runs: a Playfield transition copies their rows.', 'info');
+    return null;
+  }
   if (!config || isPxe(config) || !(config.dpcPlusTilemap || runsOn) || this.backgroundScrollOverflowBackgrounds.length > 0) return null;
   if (config.kernel !== 'dpcplus') {
     // The standard kernel (see planStandardTilemap): the rows each background's load fills (as the "playfield:" statement), and the tiles only
@@ -10397,7 +10614,7 @@ import textMinikernel from './bbasic/text-minikernel';
 import titlescreen, {TITLE_SCREEN_SUBROUTINE_NAME, TITLE_FADE_CHECKS_NAME, TITLE_ROW_STEPS_MARK, isInsideTitleShowing} from './bbasic/titlescreen';
 import variables from './bbasic/variables';
 import {findGameplayOnlyNames} from '../utils/title-liveness';
-import {dpcTileMarker} from '../utils/dpc-tile';
+import {dpcTileMarker, dpcTransitionLabel, dpcTransitionMarker} from '../utils/dpc-tile';
 import {runOnceResetLines, runOnceKeepLines, runOnceClearLines, runOnceStartupLines} from '../utils/dpc-ram-flags';
 import {collectChipChannels, createDpcPlusAudioPlan, DPC_AUDIO_SUBROUTINE_NAME, dpcAudioVars, redirectSoundRegisters} from './bbasic/dpcplus-audio';
 

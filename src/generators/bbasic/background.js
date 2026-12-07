@@ -2590,6 +2590,24 @@ ${body}
       const counter = counterName ? Blockly.BBasic.nameDB_.getName(counterName, Blockly.Names.DEVELOPER_VARIABLE_TYPE) : null;
       const lines = divider > 1 && counter ? [` ${counter} = ${counter} + 1`, ` temp1 = ${counter} & ${divider - 1}`,
         ` if temp1 <> 0 then goto _dpcscroll_${uid}_done`] : [];
+      // A Playfield transition under way (see dpcPlusTransitionStepLines in generators/bbasic.js): only a scroll the way it comes in moves, by
+      // the playfield and the colors that scroll with it, and the rows of the background coming in are copied into the rows now in view; once
+      // they fill the screen (the count 255) nothing moves until the background has loaded, the next frame.
+      if (Blockly.BBasic.dpcPlusTransition && !colorsOnly) {
+        const resolve = (name) => Blockly.BBasic.nameDB_.getName(name, Blockly.Names.DEVELOPER_VARIABLE_TYPE);
+        const tr = resolve(backgroundTransitionVarName());
+        const count = resolve(backgroundTransitionCountVarName());
+        const normal = `_dpcscroll_${uid}_normal`;
+        // (The scroll position goes with the view, round the 256 rows: on PXE the rows coming in are written where the view is, see
+        // dpcPlusTransitionStepLines; the load at the end starts it again.)
+        const offset = resolve('_dpcScrollOffset');
+        lines.push(` if ${tr} = 0 then goto ${normal}`, ` if ${count} = 255 then goto _dpcscroll_${uid}_done`,
+            delta < 0 ? ` if ${tr} >= 128 then goto _dpcscroll_${uid}_done` : ` if ${tr} < 128 then goto _dpcscroll_${uid}_done`,
+            ...Blockly.BBasic.dpcPlusTransitionParts(dpcPlusConfig).queueSets.map((queues) => ` pfscroll ${value}${queues}`),
+            ` ${offset} = ${offset} + ${value}`,
+            ...nudgeSprites(stepRows * scroll.fine), ` temp1 = ${stepRows}`, Blockly.BBasic.dpcPlusTransitionStepLines(dpcPlusConfig),
+            ` goto _dpcscroll_${uid}_done`, `@ ${normal}`);
+      }
       sequences.forEach(({queueSets, offsetName, main}, sequenceIndex) => {
         const offset = Blockly.BBasic.nameDB_.getName(offsetName, Blockly.Names.DEVELOPER_VARIABLE_TYPE);
         const scrollLines = (amount) => queueSets.map((queues) => ` pfscroll ${amount}${queues}`);
@@ -2806,7 +2824,8 @@ ${body}
         nudgeSprites();
         lines.push(forward ? ` if playfieldpos <> ${rowHeight} then goto ${doneLabel}` : ` if playfieldpos <> 1 then goto ${doneLabel}`);
         Blockly.BBasic.backgroundScrollStepUsed = true;
-        lines.push(` temp5 = ${forward ? 252 : 253}`, gosubPatch, ` if temp6 = 0 then goto ${doneLabel}`);
+        const stepColorsLabel = `_bgscroll_${uid}_trcolors`;
+        lines.push(` temp5 = ${forward ? 252 : 253}`, gosubPatch, ` if temp6 = 0 then goto ${colorsOn ? stepColorsLabel : doneLabel}`);
         // The new background is showing: its row colors take over.
         if (colorsOn) {
           const colorBg = resolveVar(backgroundColorBgVarName());
@@ -2814,6 +2833,17 @@ ${body}
           const packing = Blockly.BBasic.backgroundScrollPacking;
           lines.push(` ${colorBg} = ${packing.packed ? `${rowVar} / ${packing.indexStep}` : resolveVar(backgroundScrollActiveVarName())}`,
               ` ${colorOffset} = ${rowVar} & ${rowMask}`, Blockly.BBasic.backgroundColorScrollApplyLines());
+          // Before that, each row-step: the kernel reads the row colors from one place in a table, so they cannot be right for the old rows
+          // and the new ones at once; they stay with the old rows (the old background's row now at the top: its top row when the transition
+          // started, plus the rows gone by going Up, less them going Down, round its rows), and the new rows show the colors of the rows
+          // that would have followed until the new background shows. (The count of rows gone by is the one the scroll patch just stepped;
+          // temp6 the old background's furthest row, then its number of rows.)
+          const trCount = resolveVar(backgroundTransitionCountVarName());
+          lines.push(` goto ${doneLabel}`, `@ ${stepColorsLabel}`, ' temp5 = 254', gosubPatch, ` temp6 = temp6 + ${visibleRows}`,
+              ` temp2 = ${rowVar} & ${rowMask}`,
+              ...(forward ? [` temp2 = temp2 + ${trCount}`, ' if temp2 >= temp6 then temp2 = temp2 - temp6'] :
+                [` if temp2 < ${trCount} then temp2 = temp2 + temp6`, ` temp2 = temp2 - ${trCount}`]),
+              ` ${colorOffset} = temp2`, Blockly.BBasic.backgroundColorScrollApplyLines());
         }
         lines.push(` goto ${doneLabel}`, `@ ${normalLabel}`);
       }
@@ -3047,7 +3077,17 @@ ${body}
   // Starts a Playfield transition: the Playfield scroll blocks then bring the chosen background in a row at a time (see background_scroll).
   Blockly.BBasic[`background_transition`] = function(block) {
     const config = (useConfigurationStorage() && useConfigurationStorage().value) || {};
-    if (config.kernel === 'dpcplus') return ' rem Playfield transitions are not available with the DPC+ kernel\n';
+    // DPC+ and PXE: the tall scroll brings the rows in (see dpcPlusTransitionStepLines in generators/bbasic.js).
+    if (config.kernel === 'dpcplus') {
+      if (!Blockly.BBasic.dpcPlusTransition) {
+        return ' rem Playfield transitions need backgrounds that scroll in thin rows (rows of the same height, a whole number of lines)\n';
+      }
+      const index = Blockly.BBasic.getIncludedBackgrounds().findIndex((background) => Number(background.id) === Number(block.getFieldValue('VAR')));
+      if (index < 0) return '';
+      const resolve = (name) => Blockly.BBasic.nameDB_.getName(name, Blockly.Names.DEVELOPER_VARIABLE_TYPE);
+      return ` ${resolve(backgroundTransitionVarName())} = ${index + 1 + (block.getFieldValue('DIRECTION') === 'down' ? 128 : 0)}\n` +
+        ` ${resolve(backgroundTransitionCountVarName())} = 0\n`;
+    }
     if (!Blockly.BBasic.backgroundTransitionUsed || !(Blockly.BBasic.backgroundScrollOverflowBackgrounds || []).length) return '';
     const resolveVar = (canonicalName) =>
       Blockly.BBasic.nameDB_.getName(canonicalName, Blockly.Names.DEVELOPER_VARIABLE_TYPE);

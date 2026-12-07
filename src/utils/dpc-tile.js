@@ -118,3 +118,31 @@ export const expandDpcPlusTiles = (asm, pxe = false, columns = 4) => {
   });
   return {asm: out.join('\n'), expanded};
 };
+
+// A Playfield transition on DPC+ (see dpcPlusTransitionStepLines in generators/bbasic.js) copies a background's rows from the data of its
+// "playfield:", "pfcolors:" and "bkcolors:" statements, whose labels the compiler numbers. The background's load leaves a marker after them,
+// "_bgtrdata_<place in the list>_<which of p, c and b it has>", and here each label it needs is set to the one of its statement:
+// _bgtrp_<place> (the playfield), _bgtrc_<place> (the playfield colors) and _bgtrb_<place> (the background colors).
+export const dpcTransitionLabel = (index, part) => `_bgtr${part}_${index}`;
+export const dpcTransitionMarker = (index, parts) => `_bgtrdata_${index}_${parts}`;
+
+const TRANSITION_MARKER_LINE = /^\.?_bgtrdata_(\d+)_([pcb]+)\s*$/;
+const TRANSITION_PATTERNS = {p: /LDA\s+#<(PF_data\d+)\s*$/i, c: /LDA\s+#<(playfieldcolorL\w+)\s*$/i, b: /LDA\s+#<(backgroundcolorL\w+)\s*$/i};
+
+// The assembly with the labels set after every marker; and how many markers found all of theirs.
+export const resolveDpcTransitionLabels = (asm) => {
+  const lines = asm.split('\n');
+  const out = [];
+  let resolved = 0;
+  lines.forEach((line, index) => {
+    out.push(line);
+    const match = TRANSITION_MARKER_LINE.exec(line.replace(/\r$/, ''));
+    if (!match) return;
+    const [, place, parts] = match;
+    const labels = parts.split('').map((part) => [part, lastLabel(lines, index, TRANSITION_PATTERNS[part])]);
+    if (labels.some(([, label]) => !label)) return;
+    labels.forEach(([part, label]) => out.push(`${dpcTransitionLabel(place, part)} = ${label}`));
+    resolved++;
+  });
+  return {asm: out.join('\n'), resolved};
+};

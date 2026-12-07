@@ -3,7 +3,7 @@
 import {superchipOn} from '../utils/superchip';
 import {shareIdenticalPlayerData} from '../utils/dpc-share-data';
 import {resolveDpcPictureTables, hasUnresolvedPictureTables, trimRedundantHeightLoads} from '../utils/dpc-picture-tables';
-import {expandDpcPlusTiles} from '../utils/dpc-tile';
+import {expandDpcPlusTiles, resolveDpcTransitionLabels} from '../utils/dpc-tile';
 import {moveTilesToDisplayData} from '../generators/bbasic/pf-tiles';
 import {compactRainbowRestore} from '../utils/dpc-rainbow-restore';
 import {retargetPoolAnimationPointers} from '../utils/pool-pointer-retarget';
@@ -234,6 +234,13 @@ const shareDpcPlusPlayerData = (compiled, config) => {
   const markers = (compiled.mainAsm.match(/^\.?_dpctile_\d+_\d+_\d+_[pcb]+\s*$/gm) || []).length;
   if (markers !== tiles.expanded) {
     appendCompileLog('A scrolling background could not have its repeated rows filled in: its data statements were not found.', 'error');
+  }
+  // A Playfield transition copies rows from the backgrounds' data statements: their labels, named after each background's load.
+  const transition = resolveDpcTransitionLabels(compiled.mainAsm);
+  compiled.mainAsm = transition.asm;
+  const transitionMarkers = (compiled.mainAsm.match(/^\.?_bgtrdata_\d+_[pcb]+\s*$/gm) || []).length;
+  if (transitionMarkers !== transition.resolved) {
+    appendCompileLog('A Playfield transition could not find the rows of a background: its data statements were not found.', 'error');
   }
   // The repeats the source cut out are names for the first copy's data; any other identical block is shared too.
   const aliases = aliasSharedPlayerData(compiled.mainAsm);

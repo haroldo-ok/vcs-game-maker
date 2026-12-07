@@ -1132,7 +1132,7 @@ Blockly.Blocks['background_transition'] = {
     this.setPreviousStatement(true, null);
     this.setNextStatement(true, null);
     this.setColour(BACKGROUND_COLOR);
-    this.setTooltip('Scrolls another background in one row at a time instead of swapping to it. Each "Playfield scroll" block moving the same way (Up or Down, 1x or 2x) brings in one more row; when its rows fill the screen it becomes the background showing. Scrolling the other way waits until the transition is over. Row colors change over when it completes. Standard kernel only. The backgrounds should be the same size.');
+    this.setTooltip('Scrolls another background in one row at a time instead of swapping to it. Each "Playfield scroll" block moving the same way (Up or Down, 1x or 2x) brings in one more row; when its rows fill the screen it becomes the background showing. Scrolling the other way waits until the transition is over. On the standard kernel the rows coming in take their row colors when it completes (the rows going out keep theirs); on DPC+ and PXE they come in with the rows. The backgrounds should be the same size.');
   },
 };
 
