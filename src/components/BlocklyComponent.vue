@@ -424,14 +424,15 @@ if (!Blockly.Variables.flyoutCategory.isExtraBlocksPatch) {
         '<block type="data_stream_write"><value name="VALUE"><shadow type="math_number"><field name="NUM">0</field></shadow></value></block>' +
         '</xml>',
     ).children;
-    // The add / subtract with a wrap blocks and the decimal counter blocks (blocks/bit.js) go after "change by", on the same variable (they are
+    // The add / subtract with a wrap or an overflow blocks and the decimal counter blocks (blocks/bit.js) go after "change by", on the same variable (they are
     // only there once there is one).
     const changeIndex = xmlList.findIndex((element) => element.tagName === 'block' && element.getAttribute('type') === 'math_change');
     const rest = xmlList.slice(1);
     if (changeIndex > 0) {
       const varField = [...xmlList[changeIndex].children].find((child) => child.tagName === 'field' && child.getAttribute('name') === 'VAR');
       const numberValue = '<value name="VALUE"><shadow type="math_number"><field name="NUM">1</field></shadow></value>';
-      const variableBlocks = [['carry_add', numberValue], ['carry_subtract', numberValue], ['decimal_set', ''], ['decimal_add', ''],
+      const variableBlocks = [['carry_add', numberValue], ['carry_subtract', numberValue], ['overflow_add', numberValue], ['overflow_subtract', numberValue],
+        ['decimal_set', ''], ['decimal_add', ''],
         ['decimal_subtract', ''], ['decimal_get', '']].map(([type, inner]) => {
         const element = Blockly.utils.xml.textToDom(`<block type="${type}">${inner}</block>`);
         if (varField) element.insertBefore(varField.cloneNode(true), element.firstChild);

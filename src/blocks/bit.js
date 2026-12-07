@@ -280,7 +280,8 @@ Blockly.Blocks['bitpair_set'] = {
 
 // Add to or subtract from a variable, and run the blocks inside when it wraps around: past 255 (the 6502's carry) or below 0 (its borrow).
 // The number is held to 0 to 255 as it is typed (eight 0s and 1s are the bits), as a byte can only change by that much.
-const carryBlock = (word, joiner, wraps, tooltip) => ({
+// The overflow blocks are the same with the variable read as -128 to 127 (the 6502's overflow flag), the number held to 0 to 127.
+const carryBlock = (word, joiner, wraps, tooltip, bits = 8) => ({
   init: function() {
     this.appendValueInput('VALUE')
         .setCheck('Number')
@@ -297,7 +298,7 @@ const carryBlock = (word, joiner, wraps, tooltip) => ({
     this.setTooltip(tooltip);
   },
   onchange: function() {
-    keepTypedBitField(this, 8);
+    keepTypedBitField(this, bits);
   },
 });
 
@@ -307,6 +308,14 @@ Blockly.Blocks['carry_add'] = carryBlock('add', 'to', 'if it wraps past 255',
 Blockly.Blocks['carry_subtract'] = carryBlock('subtract', 'from', 'if it wraps below 0',
     'Subtracts a number (0 to 255) from a variable. When it goes below 0 the variable wraps around (3 - 5 is 254) and the blocks inside run: ' +
     'the 6502\'s borrow (its carry flag clear). For counters and timers that borrow from another variable.');
+Blockly.Blocks['overflow_add'] = carryBlock('add', 'to', 'if it goes past 127',
+    'Adds a number (0 to 127) to a variable read as -128 to 127 (128 to 255 are -128 to -1). When the sum goes past 127 it comes out ' +
+    'negative (120 + 10 is -126) and the blocks inside run: the 6502\'s overflow flag. For speeds and offsets that go either way. ' +
+    'A worked out number is read as -128 to 127 too: adding a negative one runs the blocks when it goes below -128.', 7);
+Blockly.Blocks['overflow_subtract'] = carryBlock('subtract', 'from', 'if it goes below -128',
+    'Subtracts a number (0 to 127) from a variable read as -128 to 127 (128 to 255 are -128 to -1). When it goes below -128 it comes out ' +
+    'positive (-120 - 10 is 126) and the blocks inside run: the 6502\'s overflow flag. For speeds and offsets that go either way. ' +
+    'A worked out number is read as -128 to 127 too: subtracting a negative one runs the blocks when it goes past 127.', 7);
 
 // A decimal counter: a variable that counts 00 to 99 in two digits, as the score does (42 is kept as the digits 4 and 2), so it can be shown in two
 // score digits as it is. The numbers are fields of 0 to 99 (worked out at build time), as turning a worked out number into digits while the game

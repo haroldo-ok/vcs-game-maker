@@ -76,16 +76,21 @@ export default (Blockly) => {
   // after the change, not by reading the carry in asm: the same few cycles, and the variable can be anywhere batari Basic can reach it
   // (every kernel, Superchip, PXE). A plain number N: past 255 when the sum is below N, below 0 when the difference is above 255 - N. A worked
   // out one goes in temp1 (and, to subtract, the variable before in temp2).
-  const carryGenerator = (subtract) => function(block) {
+  // The overflow blocks (overflow_add) are the same with the variable read as -128 to 127, the number held to 0 to 127. A plain number N: past
+  // 127 when the sum is 128 to 127 + N, below -128 when the difference is 128 - N to 127 (two compares). A worked out one is read as -128 to
+  // 127 too, and the 6502's overflow rule is worked out: it is bit 7 of (before ^ after) & (number ^ after) for an add, of
+  // (before ^ number) & (before ^ after) for a subtract (temp1 and temp2).
+  const carryGenerator = (subtract, signed = false) => function(block) {
     const varName = Blockly.BBasic.nameDB_.getName(block.getFieldValue('VAR'), Blockly.VARIABLE_CATEGORY_NAME);
     const value = (Blockly.BBasic.valueToCode(block, 'VALUE', Blockly.BBasic.ORDER_ADDITION) || '0').trim();
     // (A value block's set up lines go before this block's code, not inside its body: see controls_if.)
     const preamble = Blockly.BBasic.pendingPreambleLines;
     Blockly.BBasic.pendingPreambleLines = [];
     const body = Blockly.BBasic.statementToCode(block, 'DO').trim();
+    const bits = signed ? 7 : 8;
     const target = block.getInputTargetBlock('VALUE');
-    const literal = target && target.type === 'math_number' ? bitFieldNumber(target.getFieldValue('NUM'), 8) :
-      (/^\d+$/.test(value) ? bitFieldNumber(value, 8) : null);
+    const literal = target && target.type === 'math_number' ? bitFieldNumber(target.getFieldValue('NUM'), bits) :
+      (/^\d+$/.test(value) ? bitFieldNumber(value, bits) : null);
     const sign = subtract ? '-' : '+';
     const lines = preamble.map((line) => `  ${line}`);
     if (literal === 0) return lines.join('\n') + (lines.length ? '\n' : '');
@@ -93,20 +98,32 @@ export default (Blockly) => {
       lines.push(`  ${varName} = ${varName} ${sign} ${literal}`);
     } else {
       lines.push(`  temp1 = ${value}`);
-      if (subtract && body) lines.push(`  temp2 = ${varName}`);
+      if ((subtract || signed) && body) lines.push(`  temp2 = ${varName}`);
       lines.push(`  ${varName} = ${varName} ${sign} temp1`);
     }
     if (body) {
-      const end = `_carry_${Blockly.BBasic.blockNumbers.next()}_end`;
-      const noWrap = literal !== null ?
-        (subtract ? `${varName} < ${256 - literal}` : `${varName} >= ${literal}`) :
-        (subtract ? `${varName} <= temp2` : `${varName} >= temp1`);
-      lines.push(`  if ${noWrap} then goto ${end}`, body, `@ ${end}`);
+      const end = `_${signed ? 'overflow' : 'carry'}_${Blockly.BBasic.blockNumbers.next()}_end`;
+      let noWrap;
+      if (!signed) {
+        noWrap = [literal !== null ?
+          (subtract ? `${varName} < ${256 - literal}` : `${varName} >= ${literal}`) :
+          (subtract ? `${varName} <= temp2` : `${varName} >= temp1`)];
+      } else if (literal !== null) {
+        noWrap = subtract ? [`${varName} >= 128`, `${varName} < ${128 - literal}`] : [`${varName} < 128`, `${varName} >= ${128 + literal}`];
+      } else {
+        lines.push(...(subtract ?
+          ['  temp1 = temp1 ^ temp2', `  temp2 = temp2 ^ ${varName}`] :
+          [`  temp2 = temp2 ^ ${varName}`, `  temp1 = temp1 ^ ${varName}`]), '  temp1 = temp1 & temp2');
+        noWrap = ['temp1 < 128'];
+      }
+      lines.push(...noWrap.map((test) => `  if ${test} then goto ${end}`), body, `@ ${end}`);
     }
     return lines.join('\n') + '\n';
   };
   Blockly.BBasic['carry_add'] = carryGenerator(false);
   Blockly.BBasic['carry_subtract'] = carryGenerator(true);
+  Blockly.BBasic['overflow_add'] = carryGenerator(false, true);
+  Blockly.BBasic['overflow_subtract'] = carryGenerator(true, true);
 
   // Decimal counters (see decimal_add in blocks/bit.js): two digits a byte, 42 kept as $42.
   const decimalNumber = (block) => Math.max(0, Math.min(99, Math.round(Number(block.getFieldValue('NUM')) || 0)));
