@@ -118,7 +118,7 @@ import {prepareTriggers, triggerFamilies, reserveTriggerDevVars} from './bbasic/
 import {resolveProjectMusic, MUSIC_PLAY_RESET_NAME, MUSIC_PLAY_BY_ID_NAME,
   musicPlayByIdArgVarName, musicPlaySongResetName,
   registerMusicPlayResetSubroutine, resolveMusicEventFlags,
-  resolveNotePlayedInstruments, reserveMusicDevVars, setMusicDpcPlusPlan, musicSharedGroup} from './bbasic/music';
+  resolveNotePlayedInstruments, reserveMusicDevVars, setMusicDpcPlusPlan, musicSharedGroup, MUSIC_SPREAD_FAMILY, musicSpreadPoolBits} from './bbasic/music';
 import {reserveTextScrollDevVars, generateTextScrollAdvance, generateTextOffsetTables, resolveTextScrollConstants,
   setTextScrollConstants} from './bbasic/text-scroll';
 import {generateTextStaticOffsetTables, generateTextRow2OffsetsTable, textLinesBaseVarName, textLinesMaxVarName,
@@ -2722,7 +2722,7 @@ Blockly.BBasic.init = function(workspace) {
   // here. A no-op when this.projectMusic is null (nothing here is worth
   // reserving without real music to play).
   reserveMusicDevVars(reserveDevVar, reserveDevVarRW, this.projectMusic, this.musicEventFlags,
-      {reserveDevVarBlock, rwPairs: routedRwPairs, config, soundMaxVolumeUsed: this.soundMaxVolumeUsed});
+      {reserveDevVarBlock, rwPairs: routedRwPairs, config, soundMaxVolumeUsed: this.soundMaxVolumeUsed, spreadOff: this.musicSpreadOff});
 
   // Same bucket again, for scorebkcolor's  dev var (see the
   // scoreBkColorNeedsOwnVar pre-scan above and generators/bbasic/score.js's
@@ -2897,6 +2897,8 @@ Blockly.BBasic.init = function(workspace) {
     {family: SCORE_LAYOUT_FLAGS_FAMILY, bits: this.scoreLayoutKeys().slice(1).map((_, i) => i)},
     {family: TITLE_TEXT_FLAG_FAMILY, bits: this.isTitleTextUsed() ? [0] : [], first: true},
     {family: TEXT_BLINK_DONE_FAMILY, bits: this.textBlinkDoneUsed ? [0] : []},
+    // (Read and written by the music player's assembly with masks, see MUSIC_SPREAD_FAMILY.)
+    {family: MUSIC_SPREAD_FAMILY, bits: musicSpreadPoolBits(this.projectMusic)},
     {family: PFD_TERRAIN_DONE_FAMILY, bits: Blockly.BBasic.pfDrawTerrainDone ? Blockly.BBasic.pfDrawTerrainDoneBits : []},
     {family: PFD_SPEED_FAMILY, bits: Blockly.BBasic.pfDraw && Blockly.BBasic.pfDraw.speed ? PFD_SPEED_BITS : []},
     {family: TITLE_KERNEL_ENDED_FAMILY, bits: this.titleEndUsed ? [0] : []},
@@ -3820,6 +3822,10 @@ Blockly.BBasic.init = function(workspace) {
         'the background a Playfield transition is scrolling in (its index + 1, + 128 when it comes in from the top; 0 = none)');
     reserveDevVar(backgroundTransitionCountVarName(), undefined,
         'how many rows of the background coming in have entered the window');
+  }
+  if (musicSpreadPoolBits(this.projectMusic).length) {
+    reserveDevVar(flagPoolVar(MUSIC_SPREAD_FAMILY), undefined,
+        'music: a channel went to its next pattern this frame, and a bit for each channel that waited a frame for it');
   }
   if (this.backgroundScrollEdgeWatches.size) {
     reserveDevVar(flagPoolVar(BG_SCROLL_EDGE_FAMILY), undefined,
@@ -10711,6 +10717,7 @@ Blockly.BBasic.workspaceToCodeAllPasses = function(workspace) {
   this.displayRamExcluded = new Set(this.displayRamExcludedSeed || []);
   this.flagOverlayOff = false;
   this.dpcAudKeysOff = false;
+  this.musicSpreadOff = false;
   this.pfDrawRecordCut = 0;
   setEnvelopeFlatDisabled(false);
   this.chipKeySeed = null;
@@ -10790,6 +10797,12 @@ Blockly.BBasic.workspaceToCodeOnce = function(workspace) {
   // records full has everything waiting drawn at once, a longer frame, see generators/bbasic/pf-draw.js. Not the records in the display memory.)
   if (this.tooMany && this.pfDraw && this.pfDraw.queue && this.pfDraw.queueBase === null && this.pfDraw.records > 1) {
     this.pfDrawRecordCut++;
+    return this.workspaceToCodeOnce(workspace);
+  }
+  // (Then the music's "Spread pattern changes over frames" option gives way, when its flags are in the flag pool (the music flags had no room
+  // for them), before a variable of the game moves to the display memory or does not fit at all. See MUSIC_SPREAD_FAMILY.)
+  if (this.tooMany && musicSpreadPoolBits(this.projectMusic).length && !this.musicSpreadOff) {
+    this.musicSpreadOff = true;
     return this.workspaceToCodeOnce(workspace);
   }
   return this.tooMany ? this.spillInternalVariables(workspace, code) : this.placeFireState(workspace, code);

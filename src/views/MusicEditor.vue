@@ -1,5 +1,5 @@
 <template>
-  <div>
+  <div @pointerdown.capture="prepareAudio">
     <v-card flat :ripple="false" class="editor-container">
       <v-card-title>Music (beta 1.5)</v-card-title>
       <v-card-text class="tab-intro-section">
@@ -848,7 +848,7 @@
                         @mousedown.prevent="startPianoRollResizeTop"
                       />
                       <div
-                        v-scroll-to-middle-c
+                        v-roll-inserted="scrollRollToMiddleC"
                         class="piano-roll-scroll"
                         :data-slices="refreshSliceGrid()"
                         :style="{maxHeight: `${pianoRollHeight}px`}"
@@ -873,12 +873,12 @@
                           >{{ stepIndex }}</div>
                         </div>
 
-                        <div class="piano-roll">
+                        <!-- Only the rows in view and some around them are drawn (see ROLL_EXTRA_ROWS); the padding is the others. -->
+                        <div class="piano-roll" :style="rollPaddingStyle(activePattern(song))">
                           <div
-                            v-for="row in sharedNoteRows"
+                            v-for="row in rollRows(activePattern(song))"
                             v-bind:key="row.midi"
                             class="piano-roll-row"
-                            :class="{'piano-roll-row-hidden': rowHiddenForVoice(activePattern(song), row)}"
                           >
                             <div
                               class="piano-roll-label"
@@ -1054,7 +1054,7 @@
 </template>
 <script>
 import {
-  computed, defineComponent, getCurrentInstance, nextTick, onBeforeUnmount, onBeforeUpdate, onMounted, ref, watch,
+  computed, defineComponent, getCurrentInstance, nextTick, onBeforeMount, onBeforeUnmount, onBeforeUpdate, onMounted, onUpdated, ref, watch,
 } from '@vue/composition-api';
 import Vue from 'vue';
 import {watchDeep} from '../hooks/watch-deep';
@@ -1089,6 +1089,7 @@ import {audfByMidiForAudc, getCanonicalNoteRows, noteAudv, soundHasTunableNotes,
   rawFrequencyOf, voiceNoteRows, VOICE_NOTE_MIN_MIDI, VOICE_NOTE_MAX_MIDI} from '../utils/music-notes';
 import {effectiveTempo, getPlaybackHead, getSongPlaybackStep, playPattern, playSequence, previewPatternNote, setTrackMuted,
   stopPatternPlayback, stopPreviewNote} from '../utils/music-playback';
+import {getAudioContext, peekAudioContext} from '../utils/sound-preview';
 import {midiSupported, startMidiInput} from '../utils/midi-input';
 import {autoInstrumentColor, instrumentColorFor, isLightColor,
   mixColorWithWhite, mixColorWithTransparent} from '../utils/instrument-colors';
@@ -1149,12 +1150,12 @@ const HIT_ROW = [{midi: 'hit', label: 'Hit'}];
 // Below the Hit row: a row for each frequency (see RAW_FREQUENCY_ROWS in utils/music-notes.js), for a sound type with no in-tune notes.
 const FREQUENCY_ROWS = RAW_FREQUENCY_ROWS;
 
-// Same array the template's "sharedNoteRows" binding builds (see the
-// return statement below) - hoisted to module scope so the Move tool's
+// Every row of the piano roll (the rows drawn are taken from it, see
+// shownNoteRows) - hoisted to module scope so the Move tool's
 // drag logic can look up a row by index/offset too, not just render them.
 // The pitched rows depend on the kernel (see getCanonicalNoteRows), so this is read when needed, not kept.
 let sharedNoteRowsCache = {source: null, rows: [...HIT_ROW, ...FREQUENCY_ROWS]};
-// The rows of a voice instrument (see voiceNoteRows) are among them while the project has one (set by the editor, see sharedNoteRows below).
+// The rows of a voice instrument (see voiceNoteRows) are among them while the project has one (set by the editor, see shownNoteRows below).
 let voiceRowsWanted = false;
 const currentSharedNoteRows = () => {
   const canonical = getCanonicalNoteRows();
@@ -1204,37 +1205,36 @@ const emptyTrack = (id, soundEffectId, channel = LANE_CHANNEL) => ({
   notes: [],
 });
 
-// Scrolls a piano roll so middle C (C4, or the shown row nearest to it) is in the middle of its view. The roll opened at its top row (B8),
-// far above the notes of most songs.
+// The piano roll opens with middle C (C4, or the shown row nearest to it) in the middle of its view. It opened at its top row (B8), far
+// above the notes of most songs.
 const MIDDLE_C = 60;
-const scrollRollToMiddleC = (scroller) => {
-  const rows = currentSharedNoteRows();
-  const rowElements = scroller.querySelectorAll('.piano-roll-row');
-  let nearest = null;
+const middleCRowIndex = (rows) => {
+  let nearest = -1;
   let nearestDistance = Infinity;
   rows.forEach((row, index) => {
-    const element = rowElements[index];
-    if (typeof row.midi !== 'number' || !element || !element.offsetParent) return;
+    if (typeof row.midi !== 'number') return;
     const distance = Math.abs(row.midi - MIDDLE_C);
     if (distance < nearestDistance) {
-      nearest = element;
+      nearest = index;
       nearestDistance = distance;
     }
   });
-  if (!nearest) return;
-  const header = scroller.querySelector('.piano-roll-step-header');
-  const headerHeight = header ? header.offsetHeight : 0;
-  const top = nearest.getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop;
-  scroller.scrollTop = Math.max(0, top - headerHeight - (scroller.clientHeight - headerHeight - nearest.offsetHeight) / 2);
+  return Math.max(0, nearest);
 };
+// The piano roll draws the rows in its view and this many above and below (the rest are space of the same height): a pattern of 64 steps
+// has over a hundred rows, 6500 cells, and drawing them all made the Pattern Editor slow to open and every redraw slow. The rows drawn
+// change when the view is scrolled past them.
+const ROLL_EXTRA_ROWS = 16;
 
 export default defineComponent({
   components: {ConfirmDeleteMenu, DimControls},
   directives: {
-    // On the piano roll's scrolling box: each time one is put in the page (the Pattern Editor opened, another song shown).
-    scrollToMiddleC: {
-      inserted(el) {
-        requestAnimationFrame(() => scrollRollToMiddleC(el));
+    // On the piano roll's scrolling box: the function given runs each time one is put in the page (the Pattern Editor opened, another
+    // song shown), straight away: it is in the page with its size, and the check of the rows drawn after the render (see onUpdated) then
+    // finds them in view (a frame later it drew the rows at the top first, then the ones at middle C).
+    rollInserted: {
+      inserted(el, binding) {
+        binding.value(el);
       },
     },
   },
@@ -1383,6 +1383,75 @@ export default defineComponent({
     const handlePianoRollScroll = (song, event) => {
       const volumeScrollEl = document.querySelector(`[data-song-id="${song.id}"] .piano-roll-volume-scroll`);
       if (volumeScrollEl) volumeScrollEl.scrollLeft = event.target.scrollLeft;
+      const pattern = activePattern(song);
+      if (pattern) updateRollWindow(pattern, event.target);
+    };
+
+    // The rows of the piano roll shown for a pattern (a voice instrument's rows are only the ones the chip can say), once a render.
+    const shownNoteRows = (pattern) => {
+      let rows = renderCache.shownRows.get(pattern);
+      if (!rows) {
+        // (The rows of a voice instrument are among them while the project has one; read here, in the render, so a new voice instrument
+        // draws them.)
+        voiceRowsWanted = soundEffects().some(isVoiceInstrument);
+        rows = currentSharedNoteRows().filter((row) => !rowHiddenForVoice(pattern, row));
+        renderCache.shownRows.set(pattern, rows);
+      }
+      return rows;
+    };
+    // The rows drawn (see ROLL_EXTRA_ROWS), as places in shownNoteRows: from first (always even, so the rows keep their odd and even
+    // shading) to before last. Null until the view is first measured: then the rows around middle C, where the roll opens.
+    const rollWindow = ref(null);
+    const resolvedRollWindow = (rows) => {
+      let {first, last} = rollWindow.value || {};
+      if (first === undefined) {
+        const span = Math.ceil(pianoRollHeight.value / PIANO_ROLL_ROW_HEIGHT_PX) + 2 * ROLL_EXTRA_ROWS;
+        first = middleCRowIndex(rows) - Math.floor(span / 2);
+        last = first + span;
+      }
+      first = Math.max(0, Math.min(first, rows.length));
+      first -= first % 2;
+      return {first, last: Math.max(first, Math.min(last, rows.length))};
+    };
+    const rollRows = (pattern) => {
+      const rows = shownNoteRows(pattern);
+      const {first, last} = resolvedRollWindow(rows);
+      return rows.slice(first, last);
+    };
+    // The space of the rows not drawn, above and below.
+    const rollPaddingStyle = (pattern) => {
+      const rows = shownNoteRows(pattern);
+      const {first, last} = resolvedRollWindow(rows);
+      return {paddingTop: `${first * PIANO_ROLL_ROW_HEIGHT_PX}px`, paddingBottom: `${(rows.length - last) * PIANO_ROLL_ROW_HEIGHT_PX}px`};
+    };
+    const rollHeaderHeight = (scroller) => {
+      const header = scroller.querySelector('.piano-roll-step-header');
+      return header ? header.offsetHeight : 0;
+    };
+    // Draws other rows when the ones in view are not all drawn (scrolled, the roll made taller, fewer rows shown).
+    const updateRollWindow = (pattern, scroller) => {
+      const rows = shownNoteRows(pattern);
+      const top = Math.max(0, scroller.scrollTop - rollHeaderHeight(scroller));
+      const firstInView = Math.floor(top / PIANO_ROLL_ROW_HEIGHT_PX);
+      const lastInView = Math.min(rows.length, Math.ceil((top + scroller.clientHeight) / PIANO_ROLL_ROW_HEIGHT_PX));
+      const {first, last} = resolvedRollWindow(rows);
+      if (firstInView >= first && lastInView <= last) return;
+      const newFirst = Math.max(0, firstInView - ROLL_EXTRA_ROWS);
+      rollWindow.value = {first: newFirst - (newFirst % 2), last: lastInView + ROLL_EXTRA_ROWS};
+    };
+    // The pattern a piano roll shows (from its song's data-song-id, see recalculateFitBaseWidth).
+    const rollPatternOf = (scroller) => {
+      const holder = scroller.closest('[data-song-id]');
+      const song = holder && state.value.songs.find(({id}) => `${id}` === holder.getAttribute('data-song-id'));
+      return song && activePattern(song);
+    };
+    const scrollRollToMiddleC = (scroller) => {
+      const pattern = rollPatternOf(scroller);
+      if (!pattern) return;
+      const headerHeight = rollHeaderHeight(scroller);
+      const top = middleCRowIndex(shownNoteRows(pattern)) * PIANO_ROLL_ROW_HEIGHT_PX;
+      scroller.scrollTop = Math.max(0, top - (scroller.clientHeight - headerHeight - PIANO_ROLL_ROW_HEIGHT_PX) / 2);
+      updateRollWindow(pattern, scroller);
     };
     const handleFitZoom = (song, pattern) => {
       recalculateFitBaseWidth(song, pattern);
@@ -1443,11 +1512,45 @@ export default defineComponent({
     // crashed it once memory ran out.
     const newRenderCache = () => ({
       soundEffectsById: null, instrumentColors: new WeakMap(), cellNotes: new WeakMap(), blockedRanges: new Map(),
-      volumeNotes: new WeakMap(), activeNotes: new WeakMap(), otherVolumeBars: new WeakMap(),
+      volumeNotes: new WeakMap(), activeNotes: new WeakMap(), otherVolumeBars: new WeakMap(), shownRows: new WeakMap(),
+      // Kept only while the render runs (see renderMemo): the pattern shown, the selected instrument, the snap and each instrument's notes
+      // by step, which every cell reads several times.
+      live: false, activePattern: new Map(), activeTrack: new WeakMap(), sliceUnits: null, notesByStep: new WeakMap(),
     });
     let renderCache = newRenderCache();
+    // The answer of make() for key, worked out once a render while the render runs; outside it (a click, a drag) every time, as the data
+    // can have changed since the render.
+    const renderMemo = (map, key, make) => {
+      if (!renderCache.live) return make();
+      let value = map.get(key);
+      if (value === undefined) {
+        value = make();
+        map.set(key, value);
+      }
+      return value;
+    };
+
+    // The browser takes tens of milliseconds to make the audio context and only lets a click (or a key) make one, so the first click
+    // anywhere on the tab makes it: the first Play (or note preview) then only uses it instead of pausing while it is made.
+    const prepareAudio = () => {
+      if (!peekAudioContext()) getAudioContext();
+    };
+    onBeforeMount(() => {
+      renderCache.live = true;
+    });
+    onMounted(() => {
+      renderCache.live = false;
+    });
     onBeforeUpdate(() => {
       renderCache = newRenderCache();
+      renderCache.live = true;
+    });
+    // After each render: the roll's rows in view drawn (the roll made taller, a voice instrument shows fewer rows, another pattern).
+    onUpdated(() => {
+      renderCache.live = false;
+      const scroller = [...document.querySelectorAll('.piano-roll-scroll')].find((element) => element.offsetParent);
+      const pattern = scroller && rollPatternOf(scroller);
+      if (pattern) updateRollWindow(pattern, scroller);
     });
 
     const soundEffects = () => {
@@ -1894,8 +1997,8 @@ export default defineComponent({
       // data actually changed here, just which pattern is being viewed).
       forceUpdate();
     };
-    const activePattern = (song) =>
-      song.patterns.find(({id}) => id === activePatternId(song)) || song.patterns[0];
+    const activePattern = (song) => renderMemo(renderCache.activePattern, song.id, () =>
+      song.patterns.find(({id}) => id === activePatternId(song)) || song.patterns[0]);
 
     // Which song the single editor below is showing - a view preference,
     // not project data (same reasoning as activePatternId above), persisted
@@ -2419,10 +2522,10 @@ export default defineComponent({
     // Which instrument row a pattern's shared piano roll is currently
     // editing - a view preference, not project data (same reasoning and
     // same persisted-ref backing as activePatternIds above).
-    const activeTrackFor = (pattern) => {
+    const activeTrackFor = (pattern) => renderMemo(renderCache.activeTrack, pattern, () => {
       const id = activeTrackIdsRef.value[pattern.id];
       return pattern.tracks.find((track) => track.id === id) || pattern.tracks[0];
-    };
+    });
     const isActiveTrack = (pattern, track) => activeTrackFor(pattern) === track;
     const setActiveTrack = (pattern, track) => {
       setActiveTrackId(pattern.id, track.id);
@@ -3391,8 +3494,8 @@ export default defineComponent({
     // label (see .piano-roll-label-row-unavailable) reads as unavailable
     // too, instead of looking like any other normal, playable row while
     // every cell beside it is greyed out.
-    // On a voice track only the rows the chip can say are shown (the others, above its PITCH range, the Hit row and the frequency rows, are hidden): the
-    // rows are hidden, not taken out of the list, so that the move tool counts rows as before (the rows left are one block of it).
+    // On a voice track only the rows the chip can say are shown (the others, above its PITCH range, the Hit row and the frequency rows, are hidden): they
+    // are not drawn (see shownNoteRows) but stay in currentSharedNoteRows, so that the move tool counts rows as before (the rows left are one block of it).
     const rowHiddenForVoice = (pattern, row) => {
       const activeTrack = activeTrackFor(pattern);
       const soundEffect = activeTrack && trackSoundEffect(activeTrack);
@@ -3416,8 +3519,12 @@ export default defineComponent({
     // One "slice" of a step, in LENGTH_UNITS_PER_STEP units, per the "Note
     // duration snap" dropdown - a fresh note is exactly one slice long, and
     // a resize drag snaps to multiples of it.
-    const subdivisionUnitLength = () =>
-      Math.max(1, Math.round(LENGTH_UNITS_PER_STEP / effectiveSubdivision()));
+    const subdivisionUnitLength = () => {
+      if (renderCache.live && renderCache.sliceUnits) return renderCache.sliceUnits;
+      const units = Math.max(1, Math.round(LENGTH_UNITS_PER_STEP / effectiveSubdivision()));
+      if (renderCache.live) renderCache.sliceUnits = units;
+      return units;
+    };
 
     // Length (LENGTH_UNITS_PER_STEP units) of the last note placed or
     // resized (see handlePatternCellClick/stopResize) - a newly placed note
@@ -3621,9 +3728,19 @@ export default defineComponent({
     // handler itself checks the exact clicked unit range instead, so
     // placing a note in one free slice never gets blocked by an unrelated
     // note elsewhere in the same step.
-    const noteAt = (track, step) =>
-      ((track && track.notes) || [])
-          .find((note) => step >= noteStartStep(note) && step < noteEndStepExclusive(note)) || null;
+    // (In a render the notes are indexed by step once: the title of every empty cell asked this of every note.)
+    const noteAt = (track, step) => {
+      const notes = (track && track.notes) || [];
+      if (!track || !renderCache.live) return notes.find((note) => step >= noteStartStep(note) && step < noteEndStepExclusive(note)) || null;
+      const byStep = renderMemo(renderCache.notesByStep, track, () => {
+        const index = new Map();
+        notes.forEach((note) => {
+          for (let at = noteStartStep(note); at < noteEndStepExclusive(note); at++) if (!index.has(at)) index.set(at, note);
+        });
+        return index;
+      });
+      return byStep.get(step) || null;
+    };
 
     // TIA has 2 real hardware channels - two tracks on DIFFERENT channels can
     // genuinely sound at once, so only a track sharing the active track's
@@ -4192,13 +4309,14 @@ export default defineComponent({
     const hideHoverPreview = () => {
       if (hoverOverlay) hoverOverlay.style.display = 'none';
     };
-    const showHoverPreview = (cell, row, preview) => {
+    const showHoverPreview = (cell, pattern, row, preview) => {
       const roll = cell.closest('.piano-roll');
       const overlay = roll && roll.querySelector('.piano-roll-hover-preview');
       if (!overlay) return;
       if (hoverOverlay && hoverOverlay !== overlay) hoverOverlay.style.display = 'none';
       hoverOverlay = overlay;
-      const rowIndex = preview ? currentSharedNoteRows().findIndex((candidate) => candidate.midi === row.midi) : -1;
+      // (The place among the rows shown: the rows not drawn are padding of the same height, see rollPaddingStyle.)
+      const rowIndex = preview ? shownNoteRows(pattern).findIndex((candidate) => candidate.midi === row.midi) : -1;
       if (!preview || rowIndex < 0) {
         overlay.style.display = 'none';
         return;
@@ -4214,7 +4332,7 @@ export default defineComponent({
     const handleCellHover = (pattern, row, step, stepCount, event) => {
       const activeTrack = activeTrackFor(pattern);
       if (!activeTrack || step >= stepCount) {
-        showHoverPreview(event.currentTarget, row, null);
+        showHoverPreview(event.currentTarget, pattern, row, null);
         return;
       }
       const startUnits = step * LENGTH_UNITS_PER_STEP + clickedSliceOffsetUnits(event);
@@ -4225,11 +4343,11 @@ export default defineComponent({
       // handleMarqueeSelectStart below) - no placement/removal preview,
       // since a plain click does nothing in either.
       if (pianoRollTool.value === 'move' || pianoRollTool.value === 'select') {
-        showHoverPreview(event.currentTarget, row, null);
+        showHoverPreview(event.currentTarget, pattern, row, null);
         return;
       }
       if (pianoRollTool.value === 'erase') {
-        showHoverPreview(event.currentTarget, row, (ownNoteHere && ownNoteHere.midi === row.midi) ?
+        showHoverPreview(event.currentTarget, pattern, row, (ownNoteHere && ownNoteHere.midi === row.midi) ?
           {mode: 'remove', trackId: activeTrack.id, midi: row.midi, step,
             startUnits: ownNoteHere.step, endUnits: ownNoteHere.step + ownNoteHere.length} : null);
         return;
@@ -4244,7 +4362,7 @@ export default defineComponent({
       // not indistinguishable from a genuinely empty slot.
       const placeable = canPlaceNoteAt(pattern, activeTrack, row, startUnits, endUnits);
       const mode = !placeable ? 'blocked' : (ownNoteHere ? 'overwrite' : 'add');
-      showHoverPreview(event.currentTarget, row, {
+      showHoverPreview(event.currentTarget, pattern, row, {
         mode,
         trackId: activeTrack.id, midi: row.midi, step, startUnits, endUnits,
       });
@@ -5140,7 +5258,7 @@ export default defineComponent({
       isTrackHidden, handleToggleTrackVisibility, isTrackMuted, explicitlyMutedTrack, handleToggleTrackMute,
       isTrackSoloed, handleToggleTrackSolo,
       patternName, patternOptions, stepsFor,
-      patternCellClasses, patternCellStyle, patternCellTitle, activeTrackNoteTips, noteEndFraction, noteAt,
+      prepareAudio, patternCellClasses, patternCellStyle, patternCellTitle, activeTrackNoteTips, noteEndFraction, noteAt,
       volumeBarNotesAt, volumeCellIsContinuation, noteVolumePercent, volumeBarStyleFor, otherTrackVolumeBars, volumeNumberFits,
       noteStartStep,
       handleVolumeBarPointerDown, handleVolumePercentChange, handlePianoRollScroll,
@@ -5167,12 +5285,8 @@ export default defineComponent({
       volumeRowHeight, startVolumeRowResize,
       pianoRollHeight, startPianoRollResize, startPianoRollResizeTop,
       isMusicToolbarScrolled, musicToolbarHeight,
-      // (The rows of a voice instrument are among them while the project has one.)
-      sharedNoteRows: computed(() => {
-        voiceRowsWanted = soundEffects().some(isVoiceInstrument);
-        return currentSharedNoteRows();
-      }),
-      LENGTH_UNITS_PER_STEP, rowHiddenForVoice, activeTrackTextNotes, plainNoteText, noteTextOpen, noteTextDraft, noteTextInfo, handleCellDoubleClick, handleSaveNoteText, handleSayNoteText, channelItemsFor, isVoiceTrack, handleInstrumentChange, noteTextField, speechCommands, handleInsertNoteCommand,
+      rollRows, rollPaddingStyle, scrollRollToMiddleC,
+      LENGTH_UNITS_PER_STEP, activeTrackTextNotes, plainNoteText, noteTextOpen, noteTextDraft, noteTextInfo, handleCellDoubleClick, handleSaveNoteText, handleSayNoteText, channelItemsFor, isVoiceTrack, handleInstrumentChange, noteTextField, speechCommands, handleInsertNoteCommand,
       isBlackKeyRow, labelRowUnavailable,
       isPatternCollapsed, togglePatternCollapsed, isInstrumentsCollapsed, toggleInstrumentsCollapsed,
       isSequenceCollapsed, toggleSequenceCollapsed,
@@ -6525,10 +6639,6 @@ export default defineComponent({
 .piano-roll-row {
   display: flex;
   align-items: stretch;
-}
-
-.piano-roll-row-hidden {
-  display: none;
 }
 
 .piano-roll-row:nth-child(odd) {

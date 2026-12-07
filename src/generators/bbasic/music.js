@@ -17,6 +17,7 @@ import {useConfigurationStorage,
 import {effectiveTempo} from '../../utils/music-playback';
 import {buildEnvelopeCurve} from '../../utils/envelope';
 import {frequencyForMidi} from '../../utils/dpc-sound';
+import {flagPoolBit, flagPoolVar} from './flag-pool';
 import {settingsForChannel} from '../../utils/chip-settings';
 import {buildVolumeStaircase} from '../../utils/staircase';
 import {noteAudf, noteAudv, soundHasTunableNotes, rawFrequencyOf} from '../../utils/music-notes';
@@ -263,6 +264,18 @@ export const MAX_SEQ_REPEAT_COUNT = 16;
 // var{n} bit syntax (already used elsewhere, e.g. sprites.js's
 // CTRLPF{2}) so setting one flag never disturbs the others.
 export const musicFlagsVarName = () => 'musicFlags';
+// "Spread pattern changes over frames" (Options tab: musicSpreadPatternChanges): a flag pool family (see flag-pool.js) of the shared player
+// (see musicSharedGroup): bit 0 a channel went to its next pattern this frame, bit n the channel of slot n waited a frame. Only with the
+// shared player; the channels that play by themselves (a voice's notes, an arpeggio on the DPC+ chip, ...) do not wait.
+export const MUSIC_SPREAD_FAMILY = 'musicSpreadFlags';
+export const musicSpreadBits = (music, config) =>
+  (config && config.musicSpreadPatternChanges && music && music.shared ? music.shared.channels.map((_, slot) => slot) : []);
+// The family's bits in the flag pool: none when they are spare bits of the music flags (music.spreadFlagBits, see reserveMusicDevVars).
+export const musicSpreadPoolBits = (music) =>
+  (music && music.spread && !music.spreadFlagBits ? music.shared.channels.map((_, slot) => slot) : []);
+// Where bit n of the family is: the variable (canonical name) and the bit number in it.
+const musicSpreadAt = (music, bit) => (music.spreadFlagBits ? {varName: musicFlagsVarName(), bit: music.spreadFlagBits[bit]} :
+  {varName: flagPoolVar(MUSIC_SPREAD_FAMILY), bit: flagPoolBit(MUSIC_SPREAD_FAMILY, bit)});
 export const musicPlayingBit = 0;
 export const musicLoopBit = 1;
 export const musicJustStoppedBit = 2;
@@ -805,7 +818,14 @@ const buildMusicPlayResetBody = (Blockly, song, music) => {
     return `${resolveRW(musicIndexVarName(channel)).write} = 0\n${positionReset}${arpReset}` +
       `${resolveVar(musicTimerVarName(channel))} = 1\n` +
       (musicHasActiveBit(music, channel) ? `${flagsVar}{${musicChannelActiveBit(channel)}} = 1\n` : '');
-  }).join('') + (Blockly.BBasic.avoxVoiceResetLines ? Blockly.BBasic.avoxVoiceResetLines() : '');
+  }).join('') + musicSpreadResetLine(music, resolveVar) + (Blockly.BBasic.avoxVoiceResetLines ? Blockly.BBasic.avoxVoiceResetLines() : '');
+};
+// A song starting: no channel is owed a frame (see MUSIC_SPREAD_FAMILY).
+const musicSpreadResetLine = (music, resolveVar) => {
+  if (!music.spread) return '';
+  const name = resolveVar(musicSpreadAt(music, 0).varName);
+  const mask = music.shared.channels.slice(0, music.spreadSlots + 1).reduce((bits, _, slot) => bits | (1 << musicSpreadAt(music, slot).bit), 0);
+  return `${name} = ${name} & ${255 ^ mask}\n`;
 };
 
 // Multi-song version of buildMusicPlayResetBody above - see its  comment
@@ -850,7 +870,7 @@ const buildMusicPlaySongResetBody = (Blockly, song, music) => {
   }).join('');
   return `${resolveVar(musicSongIndexVarName())} = ${song.songIndex}\n` +
     (music.seqLenVar ? `${resolveVar(musicSeqLenVarName())} = ${Math.max(1, song.sequenceLength)}\n` : '') +
-    lines + (Blockly.BBasic.avoxVoiceResetLines ? Blockly.BBasic.avoxVoiceResetLines() : '');
+    lines + musicSpreadResetLine(music, resolveVar) + (Blockly.BBasic.avoxVoiceResetLines ? Blockly.BBasic.avoxVoiceResetLines() : '');
 };
 
 // Builds MUSIC_PLAY_BY_ID_NAME's  if-chain body (see its  comment).
@@ -2199,6 +2219,22 @@ export const reserveMusicDevVars = (reserveDevVar, reserveDevVarRW, music, music
   // The channels one player plays (see musicSharedGroup): each field of their variables is a block (the field's bytes side by side, a byte
   // for each channel), so the player reaches a channel's by an index (lda field,x); they keep their names for every other use.
   music.shared = shared.reserveDevVarBlock ? musicSharedGroup(music, shared.config, shared.soundMaxVolumeUsed) : null;
+  // Its bits: the music flags' spare bits the event watches left (see musicFlagsSpareBits) when there is one for each channel; otherwise the
+  // flag pool's, and when the variables ran out with those (spreadOff, see generators/bbasic.js) the spare bits there are: bit 0 and one for
+  // each channel that can wait, from the second (with 2 bits only the second channel waits), or none (with fewer than 2).
+  // music.spreadSlots: how many channels after the first can wait.
+  music.spread = musicSpreadBits(music, shared.config).length > 0;
+  music.spreadFlagBits = null;
+  if (music.spread) {
+    const n = music.shared.channels.length;
+    const claims = musicEventFlags ? [musicEventFlags.general, ...musicEventFlags.pairs.values(), ...musicEventFlags.byChipId.values(),
+      ...musicEventFlags.notePlayed.values()] : [];
+    const taken = new Set(claims.filter((claim) => claim && claim.varName === musicFlagsVarName()).map((claim) => claim.bit));
+    const free = musicFlagsSpareBits(music.shared.channels).filter((bit) => !taken.has(bit));
+    if (free.length >= n || (shared.spreadOff && free.length >= 2)) music.spreadFlagBits = free.slice(0, n);
+    else if (shared.spreadOff) music.spread = false;
+    music.spreadSlots = music.spreadFlagBits ? music.spreadFlagBits.length - 1 : n - 1;
+  }
   if (music.shared) {
     const group = music.shared.channels;
     group.forEach((channel) => {
@@ -4354,6 +4390,30 @@ export default (Blockly) => {
       const speedToCounter = () => [...(counterAt && counterAt.shift >= 4 ? [] : ['and #15']), ...shiftUp(counterAt ? counterAt.shift : 0)];
       const sfxChannels = group.filter((channel) => (music.channelHasSoundEffectDuration || {})[channel]);
       const durationField = fields.find((f) => f.key === 'duration');
+      // "Spread pattern changes over frames" (Options tab, see musicSpreadBits): bit 0 of the family is set when a channel goes to its next
+      // pattern (listend), and cleared each frame before the channels; a later channel whose note ends in a frame that has it set waits a
+      // frame (its frames left put back to 1, its bit of the family set), and the note it reads the next frame is a frame shorter, so it
+      // keeps time with the others (when that note is 1 frame long, the next one is).
+      const spread = !!music.spread;
+      const spreadVar = spread ? resolveVar(musicSpreadAt(music, 0).varName) : null;
+      const spreadMask = (bit) => 1 << musicSpreadAt(music, bit).bit;
+      const fetchSlot = (slot, timer, next) => {
+        if (!spread || slot === 0 || slot > music.spreadSlots) return [`ldx #${slot}`, `jsr ${label('fetch')}`];
+        const owes = spreadMask(slot);
+        // (Waits only when a pattern changed and it did not wait the frame before: a second wait would be a frame its bit cannot make up.)
+        return [
+          `lda ${spreadVar}`, `and #${spreadMask(0) | owes}`, `cmp #${spreadMask(0)}`, `bne ${label(`go${slot}`)}`,
+          `inc ${timer}`,
+          `lda ${spreadVar}`, `ora #${owes}`, `sta ${spreadVar}`,
+          `jmp ${next}`,
+          label(`go${slot}`),
+          `ldx #${slot}`, `jsr ${label('fetch')}`,
+          `lda ${spreadVar}`, `and #${owes}`, `beq ${next}`,
+          `lda ${timer}`, 'cmp #2', `bcc ${next}`,
+          `dec ${timer}`,
+          `lda ${spreadVar}`, `and #${255 ^ owes}`, `sta ${spreadVar}`,
+        ];
+      };
 
       const driver = [
         ' asm',
@@ -4376,7 +4436,9 @@ export default (Blockly) => {
             }),
             `lda ${flagsVar}`,
             `and #${bitMask(musicPausedBit)}`,
-            `bne ${label('done')}`,
+            // (With the spread the channels' code can be further than a branch reaches.)
+            ...(spread ? [`beq ${label('play')}`, `jmp ${label('done')}`, label('play'),
+              `lda ${spreadVar}`, `and #${255 ^ spreadMask(0)}`, `sta ${spreadVar}`] : [`bne ${label('done')}`]),
             ...group.flatMap((channel, slot) => {
               const next = label(`next${slot}`);
               const channelArp = arp && (music.channelHasArpeggio || {})[channel];
@@ -4390,8 +4452,7 @@ export default (Blockly) => {
                 `dec ${timer}`,
                 ...(channelArp ? [
                   `bne ${label(`step${slot}`)}`,
-                  `ldx #${slot}`,
-                  `jsr ${label('fetch')}`,
+                  ...fetchSlot(slot, timer, next),
                   `jmp ${next}`,
                   label(`step${slot}`),
                   `ldx #${slot}`,
@@ -4405,8 +4466,7 @@ export default (Blockly) => {
                   `jsr ${label('arp')}`,
                 ] : [
                   `bne ${next}`,
-                  `ldx #${slot}`,
-                  `jsr ${label('fetch')}`,
+                  ...fetchSlot(slot, timer, next),
                 ]),
                 next,
               ];
@@ -4558,6 +4618,7 @@ export default (Blockly) => {
       );
       const fetch = asm(
           label('listend'),
+          ...(spread ? [`lda ${spreadVar}`, `ora #${spreadMask(0)}`, `sta ${spreadVar}`] : []),
           ...(multiSeq ? [
             ...(L.repBits ? [
               `lda ${field.pos},x`,
