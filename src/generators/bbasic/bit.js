@@ -1,5 +1,5 @@
 'use strict';
-import {nibbleNumber, bitPairNumber} from '../../blocks/bit';
+import {nibbleNumber, bitPairNumber, bitFieldNumber} from '../../blocks/bit';
 
 export default (Blockly) => {
   // The variable dropdown mixes the user's  variables, which are listed by
@@ -70,6 +70,75 @@ export default (Blockly) => {
     if (literal !== null) return `${varName} = (${varName} & ${mask}) | ${literal << low}\n`;
     // A worked out number is held to 3 in temp1.
     return `temp1 = ${value}\nif temp1 > 3 then temp1 = 3\n${varName} = (${varName} & ${mask}) | ${low ? `(temp1 * ${1 << low})` : 'temp1'}\n`;
+  };
+
+  // Add to or subtract from a variable and run the blocks inside when it wraps (see carry_add in blocks/bit.js). The wrap is told by a compare
+  // after the change, not by reading the carry in asm: the same few cycles, and the variable can be anywhere batari Basic can reach it
+  // (every kernel, Superchip, PXE). A plain number N: past 255 when the sum is below N, below 0 when the difference is above 255 - N. A worked
+  // out one goes in temp1 (and, to subtract, the variable before in temp2).
+  const carryGenerator = (subtract) => function(block) {
+    const varName = Blockly.BBasic.nameDB_.getName(block.getFieldValue('VAR'), Blockly.VARIABLE_CATEGORY_NAME);
+    const value = (Blockly.BBasic.valueToCode(block, 'VALUE', Blockly.BBasic.ORDER_ADDITION) || '0').trim();
+    // (A value block's set up lines go before this block's code, not inside its body: see controls_if.)
+    const preamble = Blockly.BBasic.pendingPreambleLines;
+    Blockly.BBasic.pendingPreambleLines = [];
+    const body = Blockly.BBasic.statementToCode(block, 'DO').trim();
+    const target = block.getInputTargetBlock('VALUE');
+    const literal = target && target.type === 'math_number' ? bitFieldNumber(target.getFieldValue('NUM'), 8) :
+      (/^\d+$/.test(value) ? bitFieldNumber(value, 8) : null);
+    const sign = subtract ? '-' : '+';
+    const lines = preamble.map((line) => `  ${line}`);
+    if (literal === 0) return lines.join('\n') + (lines.length ? '\n' : '');
+    if (literal !== null) {
+      lines.push(`  ${varName} = ${varName} ${sign} ${literal}`);
+    } else {
+      lines.push(`  temp1 = ${value}`);
+      if (subtract && body) lines.push(`  temp2 = ${varName}`);
+      lines.push(`  ${varName} = ${varName} ${sign} temp1`);
+    }
+    if (body) {
+      const end = `_carry_${Blockly.BBasic.blockNumbers.next()}_end`;
+      const noWrap = literal !== null ?
+        (subtract ? `${varName} < ${256 - literal}` : `${varName} >= ${literal}`) :
+        (subtract ? `${varName} <= temp2` : `${varName} >= temp1`);
+      lines.push(`  if ${noWrap} then goto ${end}`, body, `@ ${end}`);
+    }
+    return lines.join('\n') + '\n';
+  };
+  Blockly.BBasic['carry_add'] = carryGenerator(false);
+  Blockly.BBasic['carry_subtract'] = carryGenerator(true);
+
+  // Decimal counters (see decimal_add in blocks/bit.js): two digits a byte, 42 kept as $42.
+  const decimalNumber = (block) => Math.max(0, Math.min(99, Math.round(Number(block.getFieldValue('NUM')) || 0)));
+  const asDigits = (n) => `$${String(n).padStart(2, '0')}`;
+  const varNameOf = (block) => Blockly.BBasic.nameDB_.getName(block.getFieldValue('VAR'), Blockly.VARIABLE_CATEGORY_NAME);
+
+  // The add in the 6502's decimal mode (on just for it); the carry it leaves says whether it wrapped. Subtracting n is adding 100 - n, which
+  // leaves the same digits, the carry clear when it went below 00 (set past 99 for an add). The blocks inside are jumped over when it did not
+  // wrap. (Not SBC: PXE's 6502 gets the digits of a decimal subtract that goes below 00 wrong, 03 - 05 is 58 there; its decimal add is right.
+  // Checked 2026-12-07 with tests/projects/decimal_pxe and an asm probe.)
+  const decimalStepGenerator = (subtract) => function(block) {
+    const varName = varNameOf(block);
+    const n = decimalNumber(block);
+    const body = Blockly.BBasic.statementToCode(block, 'DO').trim();
+    if (n === 0) return '';
+    const asm = ['asm', 'sed', 'clc', `lda ${varName}`, `adc #${asDigits(subtract ? 100 - n : n)}`, `sta ${varName}`, 'cld'];
+    if (!body) return [...asm, '@end'].join('\n') + '\n';
+    const label = `_decimal_${Blockly.BBasic.blockNumbers.next()}`;
+    asm.push(`${subtract ? 'bcc' : 'bcs'} ${label}_go`, `jmp .${label}_end`, `@${label}_go`, '@end');
+    return [...asm, body, `@ ${label}_end`].join('\n') + '\n';
+  };
+  Blockly.BBasic['decimal_add'] = decimalStepGenerator(false);
+  Blockly.BBasic['decimal_subtract'] = decimalStepGenerator(true);
+
+  Blockly.BBasic['decimal_set'] = function(block) {
+    return `${varNameOf(block)} = ${asDigits(decimalNumber(block))}\n`;
+  };
+
+  // The digits as a number: tens * 16 + ones less tens * 6 (tens * 4 and tens * 2, both shifts, no multiply).
+  Blockly.BBasic['decimal_get'] = function(block) {
+    const varName = varNameOf(block);
+    return [`${varName} - ((${varName} / 4) & $3C) - ((${varName} / 8) & $1E)`, Blockly.BBasic.ORDER_SUBTRACTION];
   };
 
   // Just the plain built-in name - it's already a real, directly-readable

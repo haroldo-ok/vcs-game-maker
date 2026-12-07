@@ -321,6 +321,28 @@ Blockly.defineBlocksWithJsonArray([
     'colour': SCORE_COLOR,
     'tooltip': `Sets one score digit, counting from the left. Use 0 to 9, or 10 to 15 to show the extra glyphs of the score font (Use extra glyphs (10-15) on the Score tab).`,
   },
+  // Two score digits from a decimal counter (decimal_set in blocks/bit.js): its byte is two score digits as it is.
+  {
+    'type': 'score_digits_decimal_set',
+    'message0': `${SCORE_ICON} Score digits %1 show decimal counter %2`,
+    'args0': [
+      {
+        'type': 'field_dropdown',
+        'name': 'PAIR',
+        'options': [['1 and 2', '0'], ['3 and 4', '1'], ['5 and 6', '2']],
+      },
+      {
+        'type': 'field_variable',
+        'name': 'VAR',
+        'variable': 'counter',
+      },
+    ],
+    'previousStatement': null,
+    'nextStatement': null,
+    'colour': SCORE_COLOR,
+    'tooltip': 'Shows a decimal counter (00 to 99, see the decimal counter blocks in Variables) in two score digits, counting from the left: ' +
+      'the counter is already two digits, so it is copied in as it is. Use it after each change of the counter.',
+  },
   // Block for changing a single score digit in place.
   {
     'type': `score_digit_change`,

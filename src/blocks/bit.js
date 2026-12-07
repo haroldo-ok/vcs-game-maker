@@ -278,6 +278,90 @@ Blockly.Blocks['bitpair_set'] = {
   },
 };
 
+// Add to or subtract from a variable, and run the blocks inside when it wraps around: past 255 (the 6502's carry) or below 0 (its borrow).
+// The number is held to 0 to 255 as it is typed (eight 0s and 1s are the bits), as a byte can only change by that much.
+const carryBlock = (word, joiner, wraps, tooltip) => ({
+  init: function() {
+    this.appendValueInput('VALUE')
+        .setCheck('Number')
+        .appendField(`${BIT_ICON} ${word}`);
+    this.appendDummyInput()
+        .appendField(joiner)
+        .appendField(new Blockly.FieldVariable(null), 'VAR');
+    this.appendStatementInput('DO')
+        .appendField(wraps);
+    this.setInputsInline(true);
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setStyle('variable_blocks');
+    this.setTooltip(tooltip);
+  },
+  onchange: function() {
+    keepTypedBitField(this, 8);
+  },
+});
+
+Blockly.Blocks['carry_add'] = carryBlock('add', 'to', 'if it wraps past 255',
+    'Adds a number (0 to 255) to a variable. When the sum goes past 255 the variable wraps around (250 + 10 is 4) and the blocks inside run: ' +
+    'the 6502\'s carry flag. For counters, timers and coins that count on in another variable.');
+Blockly.Blocks['carry_subtract'] = carryBlock('subtract', 'from', 'if it wraps below 0',
+    'Subtracts a number (0 to 255) from a variable. When it goes below 0 the variable wraps around (3 - 5 is 254) and the blocks inside run: ' +
+    'the 6502\'s borrow (its carry flag clear). For counters and timers that borrow from another variable.');
+
+// A decimal counter: a variable that counts 00 to 99 in two digits, as the score does (42 is kept as the digits 4 and 2), so it can be shown in two
+// score digits as it is. The numbers are fields of 0 to 99 (worked out at build time), as turning a worked out number into digits while the game
+// runs is a divide by 10.
+const decimalNumberField = (value) => new Blockly.FieldNumber(value, 0, 99, 1);
+
+const decimalStepBlock = (word, joiner, wraps, tooltip) => ({
+  init: function() {
+    this.appendDummyInput()
+        .appendField(`${BIT_ICON} ${word}`)
+        .appendField(decimalNumberField(1), 'NUM')
+        .appendField(`${joiner} decimal counter`)
+        .appendField(new Blockly.FieldVariable(null), 'VAR');
+    this.appendStatementInput('DO')
+        .appendField(wraps);
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setStyle('variable_blocks');
+    this.setTooltip(tooltip);
+  },
+});
+
+Blockly.Blocks['decimal_add'] = decimalStepBlock('add', 'to', 'if it goes past 99',
+    'Adds 0 to 99 to a decimal counter (a variable that counts 00 to 99 in two digits, like the score). Past 99 it wraps around (95 + 10 is 05) ' +
+    'and the blocks inside run: the 6502\'s carry in decimal mode. Set the counter with "set decimal counter" first.');
+Blockly.Blocks['decimal_subtract'] = decimalStepBlock('subtract', 'from', 'if it goes below 00',
+    'Subtracts 0 to 99 from a decimal counter. Below 00 it wraps around (03 - 5 is 98) and the blocks inside run: the 6502\'s borrow in decimal mode.');
+
+Blockly.Blocks['decimal_set'] = {
+  init: function() {
+    this.appendDummyInput()
+        .appendField(`${BIT_ICON} set decimal counter`)
+        .appendField(new Blockly.FieldVariable(null), 'VAR')
+        .appendField('to')
+        .appendField(decimalNumberField(0), 'NUM');
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setStyle('variable_blocks');
+    this.setTooltip('Sets a decimal counter (a variable that counts 00 to 99 in two digits, like the score) to 0 to 99. ' +
+      'Change it with the decimal add and subtract blocks, show it with "Score digits show decimal counter".');
+  },
+};
+
+Blockly.Blocks['decimal_get'] = {
+  init: function() {
+    this.appendDummyInput()
+        .appendField(`${BIT_ICON} decimal counter`)
+        .appendField(new Blockly.FieldVariable(null), 'VAR')
+        .appendField('as a number');
+    this.setOutput(true, 'Number');
+    this.setStyle('variable_blocks');
+    this.setTooltip('A decimal counter\'s value as an ordinary number, 0 to 99 (the counter 42 is the number 42), to compare or do math with.');
+  },
+};
+
 // Reads any of the built-in batari Basic variables (see
 // SYSTEM_VARIABLE_OPTIONS above) as a whole byte, not one bit at a time
 // like bit_get.

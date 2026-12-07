@@ -804,6 +804,14 @@ export default (Blockly) => {
     return buildDigitPokeLines(address, high, argument0) + '\n';
   };
 
+  // A decimal counter's byte is two score digits as it is (see decimal_set in blocks/bit.js). (Written in assembly: batari Basic turns an
+  // assignment to the score into a literal.)
+  Blockly.BBasic['score_digits_decimal_set'] = function(block) {
+    const byteIndex = Number(block.getFieldValue('PAIR')) || 0;
+    const varName = Blockly.BBasic.nameDB_.getName(block.getFieldValue('VAR'), Blockly.VARIABLE_CATEGORY_NAME);
+    return ['asm', `lda ${varName}`, `sta ${byteIndex ? `score+${byteIndex}` : 'score'}`, '@end'].join('\n') + '\n';
+  };
+
   Blockly.BBasic[`score_digit_change`] = function(block) {
     // Same "score is special-cased, so writing a single digit needs inline
     // asm" reasoning as score_digit_set above - this just reads the current
