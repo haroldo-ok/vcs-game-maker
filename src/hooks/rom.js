@@ -63,6 +63,7 @@ import {CHAR_TO_GLYPH, TEXT_MESSAGE_LENGTH} from '../blocks/text-strings';
 import {withGopher2600, setEmulatorPaused} from './emulator';
 import {setRomCapacity, useRomCapacity} from './rom-capacity';
 import {setDebugVariables, collectDebugVariables, setDebugTitleLoop} from './debug-symbols';
+import {inlineConstantMath} from '../utils/const-math';
 
 Vue.use(VueCompositionApi);
 
@@ -328,6 +329,16 @@ const fixSameBankCalls64k = (compiled, config) => {
       ` lda #<(${back}-1)`, ' pha', ' lda temp7', ` jmp ${found[1]}`, back].join('\n');
   }).join('\n');
   if (count) appendCompileLog(`${count} calls to the multiply and divide routine in its bank return there (64K ROM).`);
+};
+
+// The Options tab's "Optimize for speed": the multiplies and divides by a number that call the routine are written out in place (see
+// utils/const-math.js), before the routine is left out when nothing calls it any more.
+const inlineConstantMultiplyDivide = (compiled, config) => {
+  if (!config || !config.enableOptimizationSpeed) return;
+  const {asm, count} = inlineConstantMath(compiled.mainAsm);
+  if (!count) return;
+  compiled.mainAsm = asm;
+  appendCompileLog(`Optimize for speed: ${count} multiplies and divides by a number written out in place, without a call to the routine.`);
 };
 
 const dropUnusedDivMul = (compiled, siblingFiles) => {
@@ -1886,6 +1897,7 @@ const compileAndAssemble = async (code, siblingFiles, {squish, showScore}) => {
   const compiled = await compileBatariBasicToAsm(preprocessed, siblingFiles, log);
   // (The compiler puts the bank of a data table in front of its name, with a bank of one "$10" (names of data tables start with an underscore): the PXE kernel has one bank, and no such address.)
   if (isPxe(config)) compiled.mainAsm = legalizeForPxe(compiled.mainAsm.replace(/\$[0-9a-f]0(?=[g-z_])/gi, ''), BlocklyBB.pxeScratch, true);
+  inlineConstantMultiplyDivide(compiled, config);
   dropUnusedDivMul(compiled, siblingFiles);
   fixSameBankCalls64k(compiled, config);
   shareDpcPlusPlayerData(compiled, config);
@@ -2136,9 +2148,12 @@ const buildRomInner = async () => {
       if (!dpcPlusScore && effectiveScoreFont === SQUISH_SCORE_FONT && !scoreFontIsEdited(SQUISH_SCORE_FONT)) {
         if (!textMinikernelActive) siblingFiles['score_graphics.asm'] = await getExtendedScoreGraphics();
       } else {
+        // (A hidden score draws no digits on DPC+, so the kernel's bank keeps none of the table either, as when the font is moved; not PXE, whose header
+        // names the table, nor the debug scores, which draw the digits.)
+        const dpcPlusHiddenScore = dpcPlusScore && !isPxe(config) && (config.showScore ?? true) === false && !cycleScoreOn(config) && !config.enableScanlinesDebug;
         const scoreFontOverride = await buildScoreFontOverride(effectiveScoreFont,
             (cycleScoreOn(config) || config.enableScanlinesDebug || dpcPlusScore) ? undefined : config.secondaryScoreFont,
-            dpcPlusScore, !!BlocklyBB.dpcPlusMovedScoreFont);
+            dpcPlusScore, !!BlocklyBB.dpcPlusMovedScoreFont || dpcPlusHiddenScore);
         if (scoreFontOverride) siblingFiles['score_graphics.asm'] = scoreFontOverride;
       }
       // Same override mechanism, for the Text Minikernel's  drawn

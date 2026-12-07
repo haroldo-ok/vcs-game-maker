@@ -89,10 +89,12 @@ const withDpcPlusTextHook = (kernel, waits = 0, afterWaits = 0) => {
   if (at < 0) throw new Error('The DPC+ kernel has no score loop to add the Text Minikernel to');
   // The last line of the score loop leaves the digits in the player registers and the second score bar's pattern in PF1, which would
   // show on the next line until the text kernel clears them: cleared as soon as the loop ends (an ldx, as an immediate lda can read a
-  // data fetcher with fast fetch on).
-  lines.splice(at + 1, 0, '     ldx #0', '     stx GRP0', '     stx GRP1', '     stx GRP0', '    ifconst pfscore', '     stx PF1', '    endif',
+  // data fetcher with fast fetch on). A hidden score comes in here too (dpchiddentext): the code before the loop has put the first score
+  // bar's pattern in PF1 at the end of its last line, and it showed on the line after, under the picture. (It comes in at the 4th cycle of
+  // that line, so PF1 is clear by its 18th, before the left half of the playfield is drawn; the wait below still ends that same line.)
+  lines.splice(at + 1, 0, 'dpchiddentext', '     ldx #0', '     stx GRP0', '     stx GRP1', '     stx GRP0', '    ifconst pfscore', '     stx PF1', '    endif',
       ...Array(waits).fill('     sta WSYNC'),
-      'dpchiddentext', '    ifconst dpchidescore',
+      '    ifconst dpchidescore',
       '     sta WSYNC', '    endif', ...DPC_PLUS_TEXT_HOOK, ...Array(afterWaits).fill('     sta WSYNC'));
   // A project that hides the score under the text skips the score's loop (its digits are not drawn at all, so
   // none show over the picture) and jumps to the text kernel, with the wait above in the line the loop would take.

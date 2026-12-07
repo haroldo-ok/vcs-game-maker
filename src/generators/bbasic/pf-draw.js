@@ -199,7 +199,9 @@ export const reservePfDrawVars = (Blockly, reserveDevVarRW, config, superchip, k
   const workBytes = Math.max(kinds.has('fill') ? FILL_KEEPS + 2 * seeds : 0, ...[...kinds].map(workOf));
   const recordBytes = 1 + Math.max(...[...kinds].map((kind) => RECORD_NUMBERS[kind]));
   const pxeQueue = config.pxe ? pxeQueuePlacement(blocks, recordBytes) : null;
-  const records = pxeQueue ? pxeQueue.records : queueRecordsFor(config, superchip, displayRam);
+  // (A build whose variables do not fit tries again with fewer records kept in variables, down to one: see pfDrawRecordCut in generators/bbasic.js.)
+  const records = pxeQueue ? pxeQueue.records :
+    displayRam ? queueRecordsFor(config, superchip, displayRam) : Math.max(1, queueRecordsFor(config, superchip, displayRam) - (Blockly.BBasic.pfDrawRecordCut || 0));
   const state = reserveDevVarRW('pfdState', 'playfield drawing: the kind of work being drawn, its operation and its steps');
   // The Set playfield draw speed block: the steps a frame (see PFD_SPEED_FAMILY; the byte is reserved with the flag pool). The steps the frame has left are
   // counted on the stack (see _pfd_step).

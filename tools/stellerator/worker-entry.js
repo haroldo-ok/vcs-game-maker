@@ -13,8 +13,7 @@
 //        {type: 'frame', width, height, pixels}      RGBA, 160 pixels wide
 //        {type: 'audio', frequency, samples}         mono float32 in -1..1
 //
-// There is no keypad controller in 6502.ts, so the page switches to gopher2600 for a ROM that
-// uses one (see public/index.html).
+// There is no keypad controller in 6502.ts, so the worker plays one (see installKeypadBus).
 //
 // Build: `npm run build:stellerator` (tools/stellerator/build.js).
 
@@ -26,7 +25,9 @@ const AudioOutputBuffer = require('6502.ts/lib/tools/AudioOutputBuffer').default
 const CpuFactory = require('6502.ts/lib/machine/cpu/Factory').default;
 const palettes = require('6502.ts/lib/machine/stella/tia/palette');
 const {matchDriverFractionalFetchers, cartridgeTypeOf} = require('./dpcplus-driver');
+const {timeDpcPlusArm} = require('./dpcplus-arm-time');
 const CartridgePXE = require('./pxe/CartridgePXE');
+const CartridgeCDFJPlus = require('./cdf/CartridgeCDFJPlus');
 const {createAtariVox} = require('./atarivox');
 
 const FRAME_WIDTH = 160;
@@ -155,7 +156,7 @@ const createBoard = async () => {
     frameStart: pal ? -1 : NTSC_FRAME_START,
     cpuType: state.cpuAccuracy === 'instruction' ? CpuFactory.Type.batchedAccess : CpuFactory.Type.stateMachine,
   });
-  // A PXE ROM is an ARM ELF file, run by CartridgePXE (see pxe/CartridgePXE.js); the others are cartridges of 6502.ts.
+  // A PXE ROM is an ARM ELF file, run by CartridgePXE (see pxe/CartridgePXE.js), a CDFJ+ ROM by CartridgeCDFJPlus; the others are cartridges of 6502.ts.
   let cartridge;
   if (CartridgePXE.matchesBuffer(state.rom)) {
     await restoreSavedData(CartridgePXE.keyOf(state.rom));
@@ -163,11 +164,17 @@ const createBoard = async () => {
     await cartridge.init();
     // A frame whose game code takes longer than a cartridge gives it goes to the page, for the build log.
     cartridge.onOverrun = (message) => post({type: 'pxeOverrun', message});
+  } else if (CartridgeCDFJPlus.matchesBuffer(state.rom)) {
+    // A CDFJ+ ROM (6502.ts's CartridgeCDF runs CDF0, CDF1 and CDFJ of 32K only): see cdf/CartridgeCDFJPlus.js.
+    cartridge = new CartridgeCDFJPlus(state.rom);
+    await cartridge.init();
   } else {
     // (The type is given for a DPC+ ROM: see cartridgeTypeOf.)
     cartridge = await new CartridgeFactory().createCartridge(state.rom, cartridgeTypeOf(state.rom));
     // (The fractional fetchers of a DPC+ cartridge count the rows of the playfield; see dpcplus-driver.js.)
     matchDriverFractionalFetchers(cartridge, state.rom);
+    // (The ARM of a DPC+ cartridge keeps the 6507 waiting while it runs, as on the hardware: see dpcplus-arm-time.js.)
+    timeDpcPlusArm(cartridge);
   }
   const board = new Board(config, cartridge);
   // The field is private to 6502.ts (like the palette below); the frame is this many lines plus 20.

@@ -28,13 +28,13 @@ Source: `PLAN.txt`, steps 17–39 and the list P1–P22. Nothing here is committ
 |---|------|------|-------------|
 | P13 | Save data in full | 🟡 Memory and high score blocks use one save slot (step 20) | Two slots, a block to write a slot of variables |
 | P14 | More variables | 🟡 var0–var60, extended RAM used by Display RAM blocks and the offset block | `autodim` arrays, user variables kept in the extended RAM |
-| P19 | Emulators | 🟡 Preview runs on 6502.ts | gopher2600 can't run PXE, PlusCart and Chameleon Cart untested |
+| P19 | Emulators | 🟡 Preview runs on 6502.ts (CartridgePXE, written from gopher2600's PXE support); gopher2600 runs PXE too (its ELF cartridge, with patch 0003 so it reads the ROM it is given in the browser) | PlusCart and Chameleon Cart untested |
 
 ## Not started
 
 | # | Item | Notes |
 |---|------|-------|
-| P7 | Sprites mode of the newest includes | Sprites made of cels, `SPRITE_n`, `CEL_n`, `INK_n` |
+| P7 | Sprites mode of the newest includes | A sprite set by bytes, not pointers: `SPRITE_n` (which sprite of the table), `CEL_n` (which animation frame), `INK_n` (color), top and bottom offsets (rows trimmed) |
 | P12 | Mini kernels | Stacked score bar, multisprite band, 48 pixel band (the author's framework) |
 | P17 | More CPU time | Measure what a frame of blocks costs on the ARM |
 | P18 | Export | Download dialog saying which devices take the ROM, Chameleon Cart `.elf` |

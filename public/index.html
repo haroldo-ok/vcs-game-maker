@@ -186,8 +186,8 @@
         }
       };
       let emulatorSettings = readEmulatorSettings();
-      // 6502.ts has no keypad controller, so a ROM that uses one runs on gopher2600 (see
-      // setKeypadMode below) whatever the setting says.
+      // (Nothing sets this now: the 6502.ts worker plays the keypad itself, see installKeypadBus in
+      // tools/stellerator/worker-entry.js.)
       let gopher2600KeypadFallback = false;
       // A ROM of a project with the AtariVox option on (Options tab) has the AtariVox plugged in for as long as it is loaded. Both emulators have one, so it never decides which emulator runs.
       let gopher2600AtariVoxRequired = false;

@@ -1,5 +1,5 @@
 'use strict';
-import {nibbleNumber} from '../../blocks/bit';
+import {nibbleNumber, bitPairNumber} from '../../blocks/bit';
 
 export default (Blockly) => {
   // The variable dropdown mixes the user's  variables, which are listed by
@@ -45,6 +45,31 @@ export default (Blockly) => {
       return `${held}${varName} = (${varName} & 15) | ${literal !== null ? literal * 16 : '(temp1 * 16)'}\n`;
     }
     return `${held}${varName} = (${varName} & $F0) | ${literal !== null ? literal : 'temp1'}\n`;
+  };
+
+  // Two bits side by side as 0 to 3 (see BIT_PAIR_OPTIONS in blocks/bit.js: the field is the lower bit).
+  Blockly.BBasic['bitpair_get'] = function(block) {
+    const varName = resolveVariable(block);
+    const low = Number(block.getFieldValue('PAIR')) || 0;
+    if (low === 0) return [`${varName} & 3`, Blockly.BBasic.ORDER_BITWISE_AND];
+    if (low === 6) return [`${varName} / 64`, Blockly.BBasic.ORDER_DIVISION];
+    return [`(${varName} / ${1 << low}) & 3`, Blockly.BBasic.ORDER_BITWISE_AND];
+  };
+
+  Blockly.BBasic['bitpair_set'] = function(block) {
+    const varName = resolveVariable(block);
+    const low = Number(block.getFieldValue('PAIR')) || 0;
+    const value = (Blockly.BBasic.valueToCode(block, 'VALUE', Blockly.BBasic.ORDER_BITWISE_AND) || '0').trim();
+    // The other bits are kept by the mask; a plain number as the block keeps it (two 0s and 1s are the bits, above 3 is 3, see bitPairNumber).
+    const hex = (n) => `$${n.toString(16).toUpperCase().padStart(2, '0')}`;
+    const mask = hex(255 & ~(3 << low));
+    const target = block.getInputTargetBlock('VALUE');
+    const literal = target && target.type === 'math_number' ? bitPairNumber(target.getFieldValue('NUM')) : (/^\d+$/.test(value) ? bitPairNumber(value) : null);
+    if (literal === 0) return `${varName} = ${varName} & ${mask}\n`;
+    if (literal === 3) return `${varName} = ${varName} | ${hex(3 << low)}\n`;
+    if (literal !== null) return `${varName} = (${varName} & ${mask}) | ${literal << low}\n`;
+    // A worked out number is held to 3 in temp1.
+    return `temp1 = ${value}\nif temp1 > 3 then temp1 = 3\n${varName} = (${varName} & ${mask}) | ${low ? `(temp1 * ${1 << low})` : 'temp1'}\n`;
   };
 
   // Just the plain built-in name - it's already a real, directly-readable

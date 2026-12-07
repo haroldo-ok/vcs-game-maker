@@ -96,7 +96,7 @@ function ensureBitVariableRenameListener(workspace) {
   workspace.bitVariableRenameListener_ = true;
   workspace.addChangeListener((event) => {
     if (event.type !== Blockly.Events.VAR_RENAME) return;
-    ['bit_get', 'bit_set', 'nibble_get', 'nibble_set'].flatMap((type) => workspace.getBlocksByType(type, false))
+    ['bit_get', 'bit_set', 'nibble_get', 'nibble_set', 'bitpair_get', 'bitpair_set'].flatMap((type) => workspace.getBlocksByType(type, false))
         .forEach((block) => {
           const field = block.getField('VAR');
           if (field && field.getValue() === event.varId) {
@@ -174,17 +174,32 @@ Blockly.Blocks['nibble_get'] = {
   },
 };
 
-// The number a half of a variable is set to, from what is typed: four 0s and 1s are the bits (0101 is 5), any other number is held to 0 to 15.
-// null for what is not a number.
-export const nibbleNumber = (text) => {
+// The number some bits of a variable are set to, from what is typed: as many 0s and 1s as the bits are the bits (0101 is 5 for 4 bits, 10 is 2
+// for 2), any other number is held to what the bits can hold. null for what is not a number.
+export const bitFieldNumber = (text, bits) => {
+  const most = (1 << bits) - 1;
   const trimmed = String(text).trim();
-  if (/^[01]{4}$/.test(trimmed)) return parseInt(trimmed, 2);
+  if (new RegExp(`^[01]{${bits}}$`).test(trimmed)) return parseInt(trimmed, 2);
   // (The ways a number block takes too: %1010 or 0b1010, $1F or 0x1F.)
-  if (/^(%|0[bB])[01]+$/.test(trimmed)) return Math.min(15, parseInt(trimmed.replace(/^(%|0[bB])/, ''), 2));
-  if (/^(\$|0[xX])[0-9a-fA-F]+$/.test(trimmed)) return Math.min(15, parseInt(trimmed.replace(/^(\$|0[xX])/, ''), 16));
+  if (/^(%|0[bB])[01]+$/.test(trimmed)) return Math.min(most, parseInt(trimmed.replace(/^(%|0[bB])/, ''), 2));
+  if (/^(\$|0[xX])[0-9a-fA-F]+$/.test(trimmed)) return Math.min(most, parseInt(trimmed.replace(/^(\$|0[xX])/, ''), 16));
   const value = Number(trimmed);
   if (trimmed === '' || Number.isNaN(value)) return null;
-  return Math.max(0, Math.min(15, Math.floor(value)));
+  return Math.max(0, Math.min(most, Math.floor(value)));
+};
+// The number a half of a variable is set to (0 to 15).
+export const nibbleNumber = (text) => bitFieldNumber(text, 4);
+// The number two bits of a variable are set to (0 to 3).
+export const bitPairNumber = (text) => bitFieldNumber(text, 2);
+
+// The number typed in a block's VALUE input, as it is kept (see bitFieldNumber): the bits typed as 0s and 1s turned into their number, a
+// number above what the bits hold put back to that, below 0 to 0.
+const keepTypedBitField = (block, bits) => {
+  const target = block.getInputTargetBlock('VALUE');
+  if (!target || target.type !== 'math_number' || block.isInFlyout) return;
+  const text = String(target.getFieldValue('NUM'));
+  const held = bitFieldNumber(text, bits);
+  if (held !== null && text !== String(held)) target.setFieldValue(String(held), 'NUM');
 };
 
 Blockly.Blocks['nibble_set'] = {
@@ -205,11 +220,56 @@ Blockly.Blocks['nibble_set'] = {
   // The number typed in the block, as it is kept: four 0s and 1s (0101) are the bits, turned into their number (5); above 15 is put back to
   // 15, below 0 to 0.
   onchange: function() {
-    const target = this.getInputTargetBlock('VALUE');
-    if (!target || target.type !== 'math_number' || this.isInFlyout) return;
-    const text = String(target.getFieldValue('NUM'));
-    const held = nibbleNumber(text);
-    if (held !== null && text !== String(held)) target.setFieldValue(String(held), 'NUM');
+    keepTypedBitField(this, 4);
+  },
+  // See bit_get.
+  getVarModels: function() {
+    const variable = selectedVariable(this);
+    return variable ? [variable] : [];
+  },
+};
+
+// Two bits of a variable side by side (0 and 1, 2 and 3, 4 and 5, or 6 and 7) as a number from 0 to 3. The value is the lower bit.
+export const BIT_PAIR_OPTIONS = [['bits 0-1', '0'], ['bits 2-3', '2'], ['bits 4-5', '4'], ['bits 6-7', '6']];
+
+Blockly.Blocks['bitpair_get'] = {
+  init: function() {
+    this.appendDummyInput()
+        .appendField(`${BIT_ICON}`)
+        .appendField(new Blockly.FieldDropdown(BIT_PAIR_OPTIONS), 'PAIR')
+        .appendField('of')
+        .appendField(buildVariableField(), 'VAR');
+    this.setOutput(true, 'Number');
+    this.setStyle('variable_blocks');
+    this.setTooltip('Reads two bits of a variable as 0 to 3: bits 0 and 1, 2 and 3, 4 and 5, or 6 and 7.');
+    if (this.workspace) ensureBitVariableRenameListener(this.workspace);
+  },
+  // See bit_get.
+  getVarModels: function() {
+    const variable = selectedVariable(this);
+    return variable ? [variable] : [];
+  },
+};
+
+Blockly.Blocks['bitpair_set'] = {
+  init: function() {
+    this.appendValueInput('VALUE')
+        .setCheck('Number')
+        .appendField(`${BIT_ICON} set`)
+        .appendField(new Blockly.FieldDropdown(BIT_PAIR_OPTIONS), 'PAIR')
+        .appendField('of')
+        .appendField(buildVariableField(), 'VAR')
+        .appendField('to');
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setStyle('variable_blocks');
+    this.setTooltip('Sets two bits of a variable to a number from 0 to 3 (bits 0 and 1, 2 and 3, 4 and 5, or 6 and 7) and leaves the other bits. ' +
+      'Two 0s and 1s (like 10) are read as the bits. A number above 3 is set to 3.');
+    if (this.workspace) ensureBitVariableRenameListener(this.workspace);
+  },
+  // The number typed in the block, as it is kept: two 0s and 1s (10) are the bits, turned into their number (2); above 3 is put back to 3.
+  onchange: function() {
+    keepTypedBitField(this, 2);
   },
   // See bit_get.
   getVarModels: function() {

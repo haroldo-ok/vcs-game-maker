@@ -335,13 +335,20 @@ const parseSymbolmap = (symText) => {
 // The assembly with every bank given separate room in the output file (the origin of a bank in the file is moved up by 64 KB for each 4 KB
 // before it; the addresses the program sees do not change), so that a bank that is too full is measured instead of stopping the assembly at
 // the first one that runs into the next. The result is only read for its "bytes of ROM space left in bank N" lines and its symbol table.
-const spreadBanksInFile = (asm) => asm.replace(/^(\s*)(ORG)(\s+)\$([0-9A-Fa-f]+)/gim, (match, indent, word, gap, hex) => {
-  const value = parseInt(hex, 16);
-  // (The origins near the end of a bank page, where the bank switching code and the vectors go, are put 32 KB further on: the code of a bank that is over
-  // runs far past its 4 KB.)
-  const tail = (value & 0xFFF) >= 0xF00 ? 0x8000 : 0;
-  return `${indent}${word}${gap}$${(value + (value >> 12) * 0x10000 + tail).toString(16)}`;
-});
+// (DASM writes at most 640 KB: with more than 8 banks, a 64K ROM, each 4 KB gets 32 KB more, room for about 31 KB over; with 64 KB more the 16 banks of
+// a 64K ROM needed 1 MB and the measure never worked.)
+const spreadBanksInFile = (asm) => {
+  const origins = [...asm.matchAll(/^\s*ORG\s+\$([0-9A-Fa-f]+)/gim)].map((match) => parseInt(match[1], 16));
+  const banks = origins.length ? Math.max(...origins.map((value) => value >> 12)) + 1 : 1;
+  const room = banks > 8 ? 0x8000 : 0x10000;
+  return asm.replace(/^(\s*)(ORG)(\s+)\$([0-9A-Fa-f]+)/gim, (match, indent, word, gap, hex) => {
+    const value = parseInt(hex, 16);
+    // (The origins near the end of a bank page, where the bank switching code and the vectors go, are put half the room further on: the code of a
+    // bank that is over runs far past its 4 KB.)
+    const tail = (value & 0xFFF) >= 0xF00 ? room / 2 : 0;
+    return `${indent}${word}${gap}$${(value + (value >> 12) * room + tail).toString(16)}`;
+  });
+};
 
 // Assembles the spread version of a program that did not fit and returns what it measured (null when that did not assemble either):
 // {stdout, symbolmap}: the room left in every bank (below zero for a bank that is over) and the address of every label.

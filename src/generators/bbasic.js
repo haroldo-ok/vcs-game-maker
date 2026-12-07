@@ -3732,6 +3732,9 @@ Blockly.BBasic.init = function(workspace) {
   this.dpcPlusColorPrimeVar = includedBackgrounds.some((background) =>
     dpcPlusColorPrimeBitsOf(background, config, this.dpcPlusScroll ? this.dpcPlusScroll.fine : 0)) ?
     reserveDevVar('dpccolorprime', undefined, 'DPC+ color lists of 2 scanline rows: the kernel reads them once before the picture (bit 0 playfield, bit 1 background)') : null;
+  // (DPCplus_kernel.asm reads it by name, which the analysis of the generated code does not see: it stays out of the display memory. There it had no
+  // name the kernel knew, so the kernel left the read out and every color came a row late, in a project whose variables were full.)
+  if (this.dpcPlusColorPrimeVar && this.displayRamExcluded) this.displayRamExcluded.add(this.dpcPlusColorPrimeVar);
   Blockly.BBasic.dpcPlusRowFracVar = this.dpcPlusRowFracVar;
   Blockly.BBasic.dpcPlusRowDivVar = this.dpcPlusRowDivVar;
   Blockly.BBasic.dpcPlusRowLinesVar = this.dpcPlusRowLinesVar;
@@ -3882,9 +3885,9 @@ Blockly.BBasic.init = function(workspace) {
   // A variable the blocks only ever set to a plain number, and never read, change or pass on, is not kept: its setters make no code (see variables_set).
   const allUsedVariables = Blockly.Variables.allUsedVarModels(workspace);
   const readIds = new Set();
-  // The bit and nibble blocks pick a user variable in a dropdown (by its id, beside the built-in names: see generators/bbasic/bit.js), not in a variable
+  // The bit, nibble and bit pair blocks pick a user variable in a dropdown (by its id, beside the built-in names: see generators/bbasic/bit.js), not in a variable
   // field, so allUsedVarModels does not see it: a variable those blocks alone use is added here, and counted as read (a bit set keeps the other bits).
-  workspace.getAllBlocks(false).filter((block) => /^(bit|nibble)_(get|set)$/.test(block.type)).forEach((block) => {
+  workspace.getAllBlocks(false).filter((block) => /^(bit|nibble|bitpair)_(get|set)$/.test(block.type)).forEach((block) => {
     const model = workspace.getVariableById(block.getFieldValue('VAR') || '');
     if (!model) return;
     if (!allUsedVariables.includes(model)) allUsedVariables.push(model);
@@ -7644,6 +7647,8 @@ Blockly.BBasic.generateConfiguration = function() {
   // Unlike kernel_options, "set optimization" lines can't be combined on one
   // line - each option needs its "set optimization X" statement.
   const optimizationLines = [];
+  // (The compiler's speed setting builds the same bytes: the build writes the multiplies and divides out itself, see inlineConstantMultiplyDivide
+  // in hooks/rom.js.)
   if (config.enableOptimizationSpeed) optimizationLines.push('set optimization speed');
   if (this.useInlineRand()) optimizationLines.push('set optimization inlinerand');
   const optimizationConfigurationCode = optimizationLines.join('\n ');
@@ -10489,6 +10494,7 @@ Blockly.BBasic.workspaceToCodeAllPasses = function(workspace) {
   this.displayRamExcluded = new Set(this.displayRamExcludedSeed || []);
   this.flagOverlayOff = false;
   this.dpcAudKeysOff = false;
+  this.pfDrawRecordCut = 0;
   setEnvelopeFlatDisabled(false);
   this.chipKeySeed = null;
   for (let attempt = 0; attempt < 8; attempt++) {
@@ -10560,6 +10566,12 @@ Blockly.BBasic.workspaceToCodeOnce = function(workspace) {
   // (Before variables go to the display memory, the DPC+ sound routine gives up its bytes that only save it work: see dpcAudioVars.)
   if (this.tooMany && this.dpcAudioPlan && !this.dpcAudKeysOff) {
     this.dpcAudKeysOff = true;
+    return this.workspaceToCodeOnce(workspace);
+  }
+  // (Then the playfield drawing keeps one waiting Draw record fewer in variables, down to one, until the variables fit: a Draw block that finds the
+  // records full has everything waiting drawn at once, a longer frame, see generators/bbasic/pf-draw.js. Not the records in the display memory.)
+  if (this.tooMany && this.pfDraw && this.pfDraw.queue && this.pfDraw.queueBase === null && this.pfDraw.records > 1) {
+    this.pfDrawRecordCut++;
     return this.workspaceToCodeOnce(workspace);
   }
   return this.tooMany ? this.spillInternalVariables(workspace, code) : this.placeFireState(workspace, code);

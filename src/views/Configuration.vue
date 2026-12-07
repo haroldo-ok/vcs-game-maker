@@ -314,7 +314,7 @@
           v-model="configurationState.enableOptimizationSpeed"
           @change="handleChangeConfiguration"
           label="Optimize for speed (speed)"
-          hint="May speed up multiply and divide, at the cost of code size."
+          hint="Multiplies and divides by a number are written out in place, with no call to the routine: at most about 60 cycles and 34 bytes each."
           persistent-hint
           class="option-switch"
         />

@@ -10,6 +10,9 @@ chooses between them and sets the screen effects.
 |---|---|
 | `worker-entry.js` | The web worker: runs 6502.ts's machine model and speaks the same messages as `public/js/gopher2600-worker.js` (ticks, calls, keys; frames and audio back). |
 | `page-entry.js` | The page side: 6502.ts's WebGL video driver (TV signal filter, phosphor, scanlines, gamma, quasi-integer scaling), used only while an effect is on. |
+| `pxe/CartridgePXE.js`, `pxe/elf.js` | The PXE cartridge (an ARM ELF ROM) 6502.ts does not have, written from gopher2600's. |
+| `cdf/CartridgeCDFJPlus.js` | The CDFJ+ cartridge 6502.ts does not have (its `CartridgeCDF` runs CDF0, CDF1 and CDFJ of 32K), written from gopher2600's CDF cartridge; it runs CDFJ too, which `tests/emulator/cdfcmp.cjs` compares with 6502.ts's (the same pictures and bus reads). |
+| `dpcplus-arm-time.js` | The time the ARM of a DPC+ cartridge takes: the cartridge feeds the 6507 NOPs while it runs, then a JMP back, as gopher2600 does, the ARM cycles worked out from the ROM and RAM accesses of the run (fitted to gopher2600's count; `tests/emulator/dpcarmtime.cjs`). 6502.ts runs a CALLFN at once. |
 | `build.js` | Bundles both with esbuild into `public/js/stellerator-worker.js` and `public/js/stellerator-page.js`. These are committed, like `gopher2600.wasm`, so a normal build needs no extra step. |
 
 Rebuild with `npm run build:stellerator` after changing a file here or updating the `6502.ts`
@@ -31,8 +34,8 @@ package. `npm run build:palettes` (`palettes.js`) copies 6502.ts's NTSC and PAL 
   screen (the app scales the canvas with a CSS transform), so the picture is drawn 1:1.
 - Front-panel switches: 6502.ts reads a switch as "pressed" when true, so the color switch is
   B&W and a difficulty switch is B when set; the worker inverts them.
-- **Keypads:** 6502.ts has no keypad controller. When a ROM needs one (`setKeypadMode`), the
-  page starts the gopher2600 worker for it and goes back to 6502.ts when the next ROM does not.
+- **Keypads:** 6502.ts has no keypad controller, so the worker plays one (`installKeypadBus` in
+  `worker-entry.js`, as gopher2600's keypad does it); a ROM that uses one stays on 6502.ts.
 - A new worker is sent the key mapping, keypad modes and panel switches the page remembers
   (`replayGopher2600State` in `public/index.html`), and `src/hooks/emulator.js` re-loads the last
   ROM when its `gopher2600-ready` event fires.

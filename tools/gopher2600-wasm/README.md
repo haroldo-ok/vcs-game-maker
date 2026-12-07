@@ -149,6 +149,13 @@ runs a ROM on 6502.ts with it and prints what the chip was sent and how much spe
 `atarivox-test/` runs a ROM natively with an AtariVox plugged in and prints the bytes the SpeakJet chip was sent and how much
 audio it made, to check the code the Speech blocks generate on either kernel (`go run -mod=vendor ./atarivox-test speech.bin 700`).
 
+## ARM time
+
+`armtime/` runs a DPC+ ROM natively (Fire held on frames 90 to 95 and 200 to 205) and prints, for each CALLFN, the 6507 cycles
+the cartridge kept the 6507 waiting and the ARM cycles of the run, and the lines of each frame (`go run -mod=vendor ./armtime rom.bin 600 > out.txt`).
+`tests/emulator/dpcarmtime.cjs` runs the ROM on 6502.ts with the same input and compares (GOPHER=out.txt); the ARM time of the 6502.ts
+worker (`tools/stellerator/dpcplus-arm-time.js`) was fitted to it.
+
 ## Updating on Windows
 
 gopher2600's `gui/sdlaudio/aux.go` is a reserved device name on Windows, so a plain `git clone` fails
