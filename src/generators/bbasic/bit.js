@@ -125,6 +125,12 @@ export default (Blockly) => {
   Blockly.BBasic['overflow_add'] = carryGenerator(false, true);
   Blockly.BBasic['overflow_subtract'] = carryGenerator(true, true);
 
+  // Bit 7, as bit_get reads a bit: the variable read as -128 to 127 is below 0.
+  Blockly.BBasic['variable_negative'] = function(block) {
+    const varName = Blockly.BBasic.nameDB_.getName(block.getFieldValue('VAR'), Blockly.VARIABLE_CATEGORY_NAME);
+    return [`${varName}{7}`, Blockly.BBasic.ORDER_ATOMIC];
+  };
+
   // Decimal counters (see decimal_add in blocks/bit.js): two digits a byte, 42 kept as $42.
   const decimalNumber = (block) => Math.max(0, Math.min(99, Math.round(Number(block.getFieldValue('NUM')) || 0)));
   const asDigits = (n) => `$${String(n).padStart(2, '0')}`;

@@ -317,6 +317,20 @@ Blockly.Blocks['overflow_subtract'] = carryBlock('subtract', 'from', 'if it goes
     'positive (-120 - 10 is 126) and the blocks inside run: the 6502\'s overflow flag. For speeds and offsets that go either way. ' +
     'A worked out number is read as -128 to 127 too: subtracting a negative one runs the blocks when it goes past 127.', 7);
 
+// Whether a variable read as -128 to 127 is below 0: 128 to 255 (bit 7, the 6502's negative flag).
+Blockly.Blocks['variable_negative'] = {
+  init: function() {
+    this.appendDummyInput()
+        .appendField(BIT_ICON)
+        .appendField(new Blockly.FieldVariable(null), 'VAR')
+        .appendField('is negative');
+    this.setOutput(true, 'Boolean');
+    this.setStyle('variable_blocks');
+    this.setTooltip('True when a variable read as -128 to 127 is below 0 (128 to 255 are -128 to -1): its bit 7, the 6502\'s negative flag. ' +
+      'For speeds and offsets that go either way, with the overflow add and subtract blocks.');
+  },
+};
+
 // A decimal counter: a variable that counts 00 to 99 in two digits, as the score does (42 is kept as the digits 4 and 2), so it can be shown in two
 // score digits as it is. The numbers are fields of 0 to 99 (worked out at build time), as turning a worked out number into digits while the game
 // runs is a divide by 10.
