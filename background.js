@@ -1,4 +1,4 @@
-const {app, BrowserWindow, Menu, MenuItem, dialog, ipcMain, shell} = require('electron/main');
+const {app, BrowserWindow, Menu, MenuItem, dialog, ipcMain, screen, shell} = require('electron/main');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -55,6 +55,21 @@ const createWindow = () => {
     const likely = portList.find((port) => [0x0403, 0x1A86, 0x10C4].includes(Number(port.vendorId)));
     const port = likely || portList[0];
     callback(port ? port.portId : '');
+  });
+
+  // A hidden key combination, Ctrl+Shift+Alt+1 (Cmd+Shift+Option+1 on macOS), makes the page in the window exactly 1920x1080 screen
+  // pixels (for screenshots and recordings at 1080p); full screen and maximized are left first, as a maximized window keeps its size. Not
+  // shown anywhere in the app. (The key is told by its place, Digit1, so Shift does not turn it into "!".) The window's size is set in
+  // the display's scaled pixels, so 1920x1080 is divided by its scaling: 1280x720 at 150%. (At a scaling that does not divide them, 175%,
+  // it is the nearest, a pixel or so off.)
+  win.webContents.on('before-input-event', (event, input) => {
+    const command = process.platform === 'darwin' ? input.meta : input.control;
+    if (input.type !== 'keyDown' || !command || !input.shift || !input.alt || input.code !== 'Digit1') return;
+    event.preventDefault();
+    if (win.isFullScreen()) win.setFullScreen(false);
+    if (win.isMaximized()) win.unmaximize();
+    const scale = screen.getDisplayMatching(win.getBounds()).scaleFactor || 1;
+    win.setContentSize(Math.round(1920 / scale), Math.round(1080 / scale));
   });
 
   win.loadFile('dist/index.html');
