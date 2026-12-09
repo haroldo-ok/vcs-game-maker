@@ -1344,6 +1344,10 @@ export default {
         this.syncSounds();
       },
     },
+    // (PXE, a DPC+ kernel with no sound chip: its sounds are Standard sounds, see syncSoundsToKernel.)
+    'configurationStorage.pxe'() {
+      this.syncSounds();
+    },
     'soundEffectsStorage': {
       deep: true,
       handler() {

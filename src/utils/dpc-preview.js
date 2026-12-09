@@ -72,10 +72,10 @@ export const renderDpcPlusSamples = ({wave, frequencyForFrame, volumeForFrame, s
   return out;
 };
 
-// The project's settings when its sounds are played by the DPC+ sound chip, otherwise null.
+// The project's settings when its sounds are played by the DPC+ sound chip (not on PXE: its build has no chip and plays every sound on the TIA), otherwise null.
 export const dpcPlusPreviewActive = () => {
   const config = configurationValue() || {};
-  return config.kernel === 'dpcplus' && config.enableDpcPlusAudio !== false ? config : null;
+  return config.kernel === 'dpcplus' && !config.pxe && config.enableDpcPlusAudio !== false ? config : null;
 };
 
 // A sound as a DPC+ one, whichever kernel it was last saved under.

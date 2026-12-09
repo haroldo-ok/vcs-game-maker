@@ -326,6 +326,17 @@ let compactColors = false;
 export const setTitleCompactColors = (on) => {
   compactColors = !!on;
 };
+// Runs fn with the one byte lists on or off (the Title tab's estimates, worked out as the next build would lay the title screen out), then
+// puts the setting back.
+export const withTitleCompactColors = (on, fn) => {
+  const was = compactColors;
+  compactColors = !!on;
+  try {
+    return fn();
+  } finally {
+    compactColors = was;
+  }
+};
 export const isUniformColorList = (rows) => !!rows && rows.length > 0 && rows.every((color) => color === rows[0]);
 // Whether a graphic may store its row color lists that way: not one that is faded (its steps are offsets of whole lists).
 export const titleCardUniformAllowed = (card, ref) => {
@@ -598,8 +609,11 @@ export const processTitleScreenStorageDefaults = (storage) => {
   if (!data.screens.length) {
     data.screens.push(defaultTitleScreenScreen(1));
   }
+  // (Written back only when a card was changed: a new list every time made anything that reads it while the Title tab draws draw again.)
   data.screens.forEach((screen) => {
-    screen.cards = (screen.cards || []).map(migrateCardFrames);
+    const cards = screen.cards || [];
+    const migrated = cards.map(migrateCardFrames);
+    if (!screen.cards || migrated.some((card, index) => card !== cards[index])) screen.cards = migrated;
   });
   return data;
 };

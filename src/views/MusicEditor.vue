@@ -70,6 +70,24 @@
           >
             <v-icon>mdi-import</v-icon>
           </v-btn>
+          <v-btn
+            icon
+            small
+            title="Export song to a .MID file (a MIDI track for each channel, at the song's tempo)"
+            class="music-flat-icon-btn music-icon-btn-size"
+            @click="() => handleExportSongMidi(activeSong())"
+          >
+            <v-icon>mdi-file-music-outline</v-icon>
+          </v-btn>
+          <v-btn
+            icon
+            small
+            title="Import a .MID file: as a new song or in place of this one (a dialog after the file is picked sets the channel and instrument of each of its tracks)"
+            class="music-flat-icon-btn music-icon-btn-size"
+            @click="handleImportSongMidi"
+          >
+            <v-icon>mdi-file-music</v-icon>
+          </v-btn>
           <v-divider class="music-toolbar-divider" vertical />
           <v-btn
             icon
@@ -125,7 +143,9 @@
             class="song-card"
             :data-song-id="song.id"
           >
-                <div class="music-id-badge">ID:{{ song.id }}</div>
+                <div class="music-id-badge">ID:{{ song.id }}<graphic-bytes :measured="measuredGraphicBytes.songs[song.id]" :graphic="song"
+                  :estimate="songBytesEstimates[song.id]" what="song"
+                  estimate-title="About how many ROM bytes this song's note data takes: its patterns made into pages for each channel, a pattern played again counted once; a build measures it" /></div>
 
                 <v-card-text class="music-name-section pattern-name-row song-name-row">
                   <v-combobox
@@ -521,8 +541,8 @@
                             :items="channelItemsFor(track)"
                             :disabled="isVoiceTrack(track)"
                             :title="isVoiceTrack(track) ? 'A voice is spoken by the AtariVox, which says one phrase at a time: the music channel that keeps the time of its notes is chosen for you' : undefined"
-                            v-model="track.channel"
-                            @change="handleChildChange"
+                            :value="shownTrackChannel(track)"
+                            @change="(value) => { track.channel = value; handleChildChange(); }"
                           />
                           <div class="track-icon-group">
                             <v-btn
@@ -1009,6 +1029,52 @@
       </v-card-text>
     </v-card>
 
+    <!-- A MIDI file read into a song (see handleImportSongMidi): a new song or the song shown, and the channel and instrument of each of its tracks. -->
+    <v-dialog :value="!!midiImport" width="640" @input="(open) => { if (!open) midiImport = null; }">
+      <v-card v-if="midiImport">
+        <v-card-title>Import MIDI file<template v-if="midiImport.name">: {{ midiImport.name }}</template></v-card-title>
+        <v-card-text>
+          <template v-if="midiImport.sources.length">
+            <v-radio-group v-model="midiImport.mode" row dense hide-details class="mt-0">
+              <v-radio label="New song" value="new" />
+              <v-radio label="Replace the current song" value="replace" :disabled="!activeSong()" />
+            </v-radio-group>
+            <div class="midi-import-info">
+              Tempo {{ Math.round(midiImport.tempo) }} BPM. A channel plays one note at a time: where notes sound together the highest is kept. A note an
+              instrument cannot play is moved an octave (or to its nearest note); the notes go on the note duration snap.
+            </div>
+            <div v-for="source in midiImport.sources" :key="source.key" class="midi-import-row">
+              <div class="midi-import-name" :title="`Track ${source.track + 1}, MIDI channel ${source.channel + 1}`">
+                {{ source.name }} <span class="midi-import-count">(ch {{ source.channel + 1 }}, {{ source.notes.length }} notes)</span>
+              </div>
+              <v-select
+                dense
+                hide-details
+                label="Channel"
+                class="midi-import-channel"
+                :items="midiImportChannelItems()"
+                v-model="midiImport.choices[source.key].channel"
+              />
+              <v-select
+                dense
+                hide-details
+                label="Instrument"
+                class="midi-import-instrument"
+                :items="midiImportInstrumentItems()"
+                v-model="midiImport.choices[source.key].soundEffectId"
+              />
+            </div>
+          </template>
+          <div v-if="midiImport.error" class="midi-import-error">{{ midiImport.error }}</div>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer></v-spacer>
+          <v-btn small @click="midiImport = null">Cancel</v-btn>
+          <v-btn color="primary" text :disabled="!midiImport.sources.length" @click="handleApplyMidiImport">Import</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
     <!-- The text of a note of a voice instrument (double-click the note): it says it at its pitch. -->
     <v-dialog v-model="noteTextOpen" width="480">
       <v-card>
@@ -1059,10 +1125,14 @@ import {
 import Vue from 'vue';
 import {watchDeep} from '../hooks/watch-deep';
 import {saveAs} from 'file-saver';
+import {songToMidi, parseMidi, midiSongParts} from '../utils/midi-file';
 import {max} from 'lodash';
 
 import DimControls from '../components/DimControls.vue';
 import ConfirmDeleteMenu from '../components/ConfirmDeleteMenu.vue';
+import GraphicBytes from '../components/GraphicBytes.vue';
+import {useMeasuredGraphicBytes} from '../utils/graphic-bytes';
+import {songNoteDataBytesEstimate} from '../generators/bbasic/music';
 import {avoxEffectBytes} from '../utils/speakjet';
 import {speakBytes, speechSeconds, stopSpeech, warmSpeech} from '../utils/speech-preview';
 import {isVoiceInstrument, notePitchControl, noteSpeechBytes, noteSpeechWords, SPEECH_COMMANDS} from '../utils/note-speech';
@@ -1227,7 +1297,7 @@ const middleCRowIndex = (rows) => {
 const ROLL_EXTRA_ROWS = 16;
 
 export default defineComponent({
-  components: {ConfirmDeleteMenu, DimControls},
+  components: {ConfirmDeleteMenu, DimControls, GraphicBytes},
   directives: {
     // On the piano roll's scrolling box: the function given runs each time one is put in the page (the Pattern Editor opened, another
     // song shown), straight away: it is in the page with its size, and the check of the rows drawn after the render (see onUpdated) then
@@ -2218,6 +2288,97 @@ export default defineComponent({
       });
       return ids;
     };
+    // The song as a standard MIDI file (see utils/midi-file.js).
+    const handleExportSongMidi = (song) => {
+      if (!song) return;
+      const blob = new Blob([songToMidi(song, soundEffects())], {type: 'audio/midi'});
+      const filename = (song.name || `song-${song.id}`).replace(/[^A-Za-z0-9]+/g, '_');
+      saveAs(blob, `Song_${filename}-${getDateInfix()}.mid`);
+    };
+
+    // A standard MIDI file read into a song (see parseMidi and midiSongParts in utils/midi-file.js): after the file is picked, a dialog sets whether
+    // it is a new song or takes the place of the song shown, and for each of its tracks (each MIDI channel of a track) the channel and instrument
+    // that play it (None: left out). The song takes the file's tempo; the notes are put on the snap's grid.
+    const midiImport = ref(null);
+    const midiImportChannelItems = () => [{text: 'None', value: null}, ...channelOptions().map(([text, value]) => ({text, value: Number(value)}))];
+    const midiImportInstrumentItems = () => {
+      const voices = new Set(soundEffects().filter((soundEffect) => soundEffect.isAtariVox).map(({id}) => `${id}`));
+      return soundEffectOptions().filter(({value}) => !voices.has(`${value}`));
+    };
+    const handleImportSongMidi = () => {
+      openFileDialog('.mid,.midi')
+          .then((file) => file.arrayBuffer().then((buffer) => ({file, parsed: parseMidi(buffer)})))
+          .then(({file, parsed}) => {
+            const sources = parsed.sources.filter((source) => source.notes.length);
+            const instruments = soundEffects().filter((soundEffect) => !soundEffect.isAtariVox);
+            const pitched = instruments.find((soundEffect) => soundEffect.isInstrument && !soundEffect.isPercussion) || instruments[0];
+            const drum = instruments.find((soundEffect) => soundEffect.isPercussion) || pitched;
+            // (The tracks with the most notes are given the channels, one each.)
+            const channels = channelOptions().map(([, value]) => Number(value));
+            const busiest = sources.slice().sort((a, b) => b.notes.length - a.notes.length).slice(0, channels.length);
+            const choices = {};
+            sources.forEach((source) => {
+              const index = busiest.indexOf(source);
+              const sound = source.channel === 9 ? drum : pitched;
+              choices[source.key] = {channel: index >= 0 ? channels[index] : null, soundEffectId: sound ? sound.id : null};
+            });
+            midiImport.value = {name: file.name.replace(/\.midi?$/i, ''), tempo: parsed.tempo, sources, choices, mode: 'new',
+              error: sources.length ? '' : 'This MIDI file has no notes.'};
+          })
+          .catch((e) => {
+            console.error('Failed to read MIDI file', e);
+            midiImport.value = {name: '', tempo: DEFAULT_TEMPO, sources: [], choices: {}, mode: 'new', error: `This file could not be read as a MIDI file (${e.message}).`};
+          });
+    };
+    // The note an instrument plays on a channel for a MIDI key: its Hit for an instrument with no notes, else the key, an octave up or down (the
+    // nearest) when it cannot play it, else the nearest note it can play.
+    const midiImportNote = (channel, soundEffectId, key) => {
+      const track = {soundEffectId, channel};
+      const rows = currentSharedNoteRows();
+      const hit = rows.find((row) => row.midi === 'hit');
+      if (hit && rowIsAvailable(track, hit)) return {midi: 'hit', audf: null};
+      const playable = rows.filter((row) => typeof row.midi === 'number' && rowIsAvailable(track, row));
+      if (!playable.length) return null;
+      const distance = (row) => Math.abs(row.midi - key);
+      const octave = playable.filter((row) => (row.midi - key) % 12 === 0).sort((a, b) => distance(a) - distance(b))[0];
+      const row = octave || playable.slice().sort((a, b) => distance(a) - distance(b))[0];
+      return {midi: row.midi, audf: rowAudf(track, row)};
+    };
+    const handleApplyMidiImport = () => {
+      const plan = midiImport.value;
+      if (!plan || !plan.sources.length) return;
+      const tempo = clampTempo(plan.tempo);
+      // (The notes' times were taken at the file's tempo: at a tempo kept in range they are moved to keep their times.)
+      const scale = tempo / (plan.tempo || tempo);
+      const sources = plan.sources.map((source) => ({...source, notes: source.notes.map((note) => ({...note, start: note.start * scale, end: note.end * scale}))}));
+      const {patterns, clips} = midiSongParts(sources, plan.choices, subdivisionUnitLength(), midiImportNote);
+      if (!patterns.length) {
+        midiImport.value = {...plan, error: 'No notes to import: give a track a channel and an instrument that can play its notes.'};
+        return;
+      }
+      const songs = state.value.songs;
+      const contents = {tempo, patterns, clips, sequence: clips.map(({id, patternId, count}) => ({id, patternId, count}))};
+      let song = plan.mode === 'replace' ? activeSong() : null;
+      if (song) {
+        Object.assign(song, contents);
+        Vue.set(song, 'clips', clips);
+        setActivePattern(song, patterns[0].id);
+      } else {
+        const previousSong = activeSong();
+        const id = (max(songs.map((o) => o.id)) || 0) + 1;
+        song = {id, name: plan.name || `Song ${id}`, loop: false, ...contents};
+        songs.push(song);
+        if (previousSong) {
+          setSequenceCollapsed(song, isSequenceCollapsed(previousSong));
+          setInstrumentsCollapsed(song, isInstrumentsCollapsed(previousSong));
+        }
+      }
+      midiImport.value = null;
+      setActiveSong(song.id);
+      handleChildChange();
+      forceUpdate();
+      nextTick(() => handleFitZoom(song, song.patterns[0]));
+    };
     const handleExportSong = (song) => {
       const usedIds = soundEffectIdsUsedBySong(song);
       const usedSoundEffects = soundEffects().filter(({id}) => usedIds.has(String(id)));
@@ -2713,7 +2874,10 @@ export default defineComponent({
     const MAX_CLIP_REPEATS = 16;
     const playlistLanes = () => channelOptions().map(([text, value]) => ({text, value: Number(value)}));
     const clipPatternSteps = (song, patternId) => patternSongSteps(song, (song.patterns || []).find(({id}) => `${id}` === `${patternId}`));
-    const playlistClips = (song) => songClips(song).map((clip, index) => ({...clip, index}));
+    // A channel or lane the kernel does not have (2 or 3 stored under DPC+, then the project made PXE, which has channels 0 and 1) is shown as channel
+    // 0, where the build plays it; the stored value is kept (see storeClips, and a row's Channel select), so it is back under DPC+.
+    const shownLane = (lane) => (playlistLanes().some(({value}) => value === Number(lane)) ? Number(lane) : 0);
+    const playlistClips = (song) => songClips(song).map((clip, index) => ({...clip, lane: shownLane(clip.lane), storedLane: clip.lane, index}));
     // A clip as it is being dragged (moved or made to repeat more or fewer times), shown where it would go.
     const playlistDrag = ref(null);
     const shownClip = (song, clip) => {
@@ -2880,7 +3044,8 @@ export default defineComponent({
     // The song's clips stored (and the change kept for Undo and Redo).
     const storeClips = (song, clips) => {
       const before = JSON.stringify(song.clips && song.clips.length ? song.clips : []);
-      const after = clips.map(({lane, patternId, start, count, length}, i) => ({id: i + 1, lane, patternId, start, count, ...(length > 0 ? {length} : {})}));
+      const after = clips.map(({lane, storedLane, patternId, start, count, length}, i) => ({id: i + 1,
+        lane: storedLane !== undefined && shownLane(storedLane) === lane ? storedLane : lane, patternId, start, count, ...(length > 0 ? {length} : {})}));
       const restore = (json) => {
         Vue.set(song, 'clips', JSON.parse(json));
         handleChildChange();
@@ -3465,12 +3630,12 @@ export default defineComponent({
     // Under DPC+ the chip plays channel 0 and the TIA plays channel 1, so a channel 1 track has the notes of the TIA.
     const trackUsesTia = (track) => {
       const config = (configurationStorage && configurationStorage.value) || {};
-      return config.kernel === 'dpcplus' && config.enableDpcPlusAudio !== false && Number(track.channel) === 1;
+      return config.kernel === 'dpcplus' && !config.pxe && config.enableDpcPlusAudio !== false && Number(track.channel) === 1;
     };
     // The instrument as the chip that plays the track has it (a track of the DPC+ chip plays the settings the chip has of the instrument).
     const playedSound = (track, soundEffect) => {
       const config = (configurationStorage && configurationStorage.value) || {};
-      return config.kernel === 'dpcplus' && config.enableDpcPlusAudio !== false && Number(track.channel) !== 1 ? dpcSettings(soundEffect) : soundEffect;
+      return config.kernel === 'dpcplus' && !config.pxe && config.enableDpcPlusAudio !== false && Number(track.channel) !== 1 ? dpcSettings(soundEffect) : soundEffect;
     };
     const rowIsAvailable = (track, row) => {
       const soundEffect = trackSoundEffect(track);
@@ -4217,6 +4382,7 @@ export default defineComponent({
     // keeps the time of its notes (they are silent for the console) is chosen for it (see handleInstrumentChange).
     const isVoiceTrack = (track) => isVoiceInstrument(trackSoundEffect(track));
     // (Any (lane): the row plays on the channel of the playlist lane its pattern's clip is on, see the playlist above.)
+    const shownTrackChannel = (track) => (track.channel === LANE_CHANNEL || isVoiceTrack(track) ? track.channel : shownLane(track.channel));
     const channelItemsFor = (track) => (isVoiceTrack(track) ? [{text: 'AtariVox', value: Number(track.channel)}] :
       [{text: 'Any (lane)', value: LANE_CHANNEL}, ...channelOptions().map(([text, value]) => ({text, value: Number(value)}))]);
     // The channel for a voice: the one the voice already has in the song (all its notes are on one), else the one with the fewest notes of other instruments
@@ -5227,13 +5393,18 @@ export default defineComponent({
       window.addEventListener('keydown', handlePianoRollToolHotkey);
     });
 
+    // The ROM bytes of each song's note data (see utils/graphic-bytes.js), beside its ID: worked out when the songs change (not on each redraw,
+    // which comes every frame while a song plays).
+    const measuredGraphicBytes = useMeasuredGraphicBytes();
+    const songBytesEstimates = computed(() => Object.fromEntries((activeSongArray.value || []).map((song) => [song.id, songNoteDataBytesEstimate(song)])));
     return {
+      measuredGraphicBytes, songBytesEstimates,
       state, handleChildChange, handleChangeSubdivision, snapEnabled, handleToggleSnap,
       pianoRollTool, setPianoRollTool, handleCellMouseDown,
       midiAvailable, midiOn, midiRecord, midiStepMode, midiMissRows, midiTitle, handleToggleMidi, handleToggleMidiRecord, handleToggleMidiStepMode,
       pianoRollSelection, isNoteSelected, marqueeSelecting, marqueeBoxStyle,
       handleTempoChange, minTempo: MIN_TEMPO, maxTempo: MAX_TEMPO,
-      handleAddSong, handleDeleteSong, handleDuplicateSong, handleExportSong, handleImportSong, handleExportSongBank, handleImportSongBank,
+      handleAddSong, handleDeleteSong, handleDuplicateSong, handleExportSong, handleExportSongMidi, handleImportSong, midiImport, midiImportChannelItems, midiImportInstrumentItems, handleImportSongMidi, handleApplyMidiImport, handleExportSongBank, handleImportSongBank,
       activeSongId, activeSong, activeSongArray, setActiveSong, songName, songOptions, handleSongFieldChange,
       handleAddPattern, handleDuplicatePattern, handleDeletePattern, handleStepCountChange, handleStepCountTyping,
       handlePatternFieldChange,
@@ -5286,7 +5457,7 @@ export default defineComponent({
       pianoRollHeight, startPianoRollResize, startPianoRollResizeTop,
       isMusicToolbarScrolled, musicToolbarHeight,
       rollRows, rollPaddingStyle, scrollRollToMiddleC,
-      LENGTH_UNITS_PER_STEP, activeTrackTextNotes, plainNoteText, noteTextOpen, noteTextDraft, noteTextInfo, handleCellDoubleClick, handleSaveNoteText, handleSayNoteText, channelItemsFor, isVoiceTrack, handleInstrumentChange, noteTextField, speechCommands, handleInsertNoteCommand,
+      LENGTH_UNITS_PER_STEP, activeTrackTextNotes, plainNoteText, noteTextOpen, noteTextDraft, noteTextInfo, handleCellDoubleClick, handleSaveNoteText, handleSayNoteText, channelItemsFor, shownTrackChannel, isVoiceTrack, handleInstrumentChange, noteTextField, speechCommands, handleInsertNoteCommand,
       isBlackKeyRow, labelRowUnavailable,
       isPatternCollapsed, togglePatternCollapsed, isInstrumentsCollapsed, toggleInstrumentsCollapsed,
       isSequenceCollapsed, toggleSequenceCollapsed,
@@ -6008,6 +6179,38 @@ export default defineComponent({
   z-index: 1;
   background-color: rgba(25, 118, 210, 0.85);
   pointer-events: none;
+}
+.midi-import-info {
+  margin: 8px 0;
+  font-size: 12px;
+  opacity: 0.8;
+}
+.midi-import-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 6px;
+}
+.midi-import-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.midi-import-count {
+  opacity: 0.7;
+  font-size: 12px;
+}
+.midi-import-channel {
+  flex: 0 0 110px;
+}
+.midi-import-instrument {
+  flex: 0 0 190px;
+}
+.midi-import-error {
+  margin-top: 8px;
+  color: #e53935;
 }
 .playlist-clips {
   position: absolute;

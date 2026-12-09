@@ -147,10 +147,10 @@ const nearestNote = (frequencyHz) => {
  * @return {Array<{value: number, label: string, midi: number}>} In-tune notes.
  */
 // The project's settings when its sounds are played by the DPC+ music chip (see generators/bbasic/dpcplus-audio.js),
-// otherwise null. The chip plays any waveform at any pitch, so the notes an instrument has come from that.
+// otherwise null (not on PXE: its build has no chip and plays every sound on the TIA). The chip plays any waveform at any pitch, so the notes an instrument has come from that.
 const dpcPlusSoundConfig = () => {
   const config = configurationValue() || {};
-  return config.kernel === 'dpcplus' && config.enableDpcPlusAudio !== false ? config : null;
+  return config.kernel === 'dpcplus' && !config.pxe && config.enableDpcPlusAudio !== false ? config : null;
 };
 // What the note lists below depend on, so a cached list is only reused while it is still right.
 const noteSetKey = () => {

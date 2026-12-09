@@ -17,10 +17,14 @@ export default {
     graphic: {type: Object, required: true},
     // The bytes worked out from the picture (null: none for this kind of graphic).
     estimate: {type: Number, default: null},
+    // What the item is in the tooltips ('graphic', 'table', 'sound', 'song', 'text'), and the tooltip of the estimate when not a graphic's.
+    what: {type: String, default: 'graphic'},
+    estimateTitle: {type: String, default: null},
   },
   setup(props) {
     const configurationStorage = useConfigurationStorage();
-    const label = computed(() => graphicBytesLabel(props.measured, props.graphic, configurationStorage.value || {}, props.estimate));
+    const label = computed(() => graphicBytesLabel(props.measured, props.graphic, configurationStorage.value || {}, props.estimate, props.what,
+        props.estimateTitle));
     return {label};
   },
 };

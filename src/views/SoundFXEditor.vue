@@ -238,7 +238,8 @@
                 >
                   <v-icon>{{ isCollapsed(soundEffect) ? 'mdi-chevron-down' : 'mdi-chevron-up' }}</v-icon>
                 </v-btn>
-                <div class="soundfx-id-badge">ID:{{ soundEffect.id }}</div>
+                <div class="soundfx-id-badge">ID:{{ soundEffect.id }}<graphic-bytes :measured="measuredGraphicBytes.sounds[soundEffect.id]"
+                  :graphic="soundEffect" :estimate="soundBytesEstimates[soundEffect.id]" what="sound" :estimate-title="SOUND_BYTES_ESTIMATE_TITLE" /></div>
 
                 <!-- Same top-right corner/offset as DataEditor.vue's
                      .data-toolbar-top-right - a real reported request ("move
@@ -984,7 +985,7 @@ import {DEFAULT_SOUND_EFFECTS, processSoundEffectsStorageDefaults, ARPEGGIO_DIVI
   ENVELOPE_SUSTAIN_FRAME_OPTIONS, DEFAULT_ENVELOPE_ATTACK, DEFAULT_ENVELOPE_DECAY, DEFAULT_ENVELOPE_VOLUME_PERCENT,
   DEFAULT_ENVELOPE_SUSTAIN_FRAMES, DEFAULT_ENVELOPE_RELEASE, NOISE_PRIORITY_OPTIONS,
   DEFAULT_NOISE_PRIORITY} from '../blocks/soundfx';
-import {DEFAULT_DIM_PERCENT, dimVolume} from '../generators/bbasic/soundfx';
+import {DEFAULT_DIM_PERCENT, dimVolume, envelopeFlatOn} from '../generators/bbasic/soundfx';
 import {STAIRCASE_FRAME_OPTIONS, MAX_STAIRCASE_STEP, DEFAULT_STAIRCASE_STEP, DEFAULT_STAIRCASE_FRAMES} from '../utils/staircase';
 import {dpcFollowsStandardPitch, dpcKeyForHz, MAX_DPC_SWEEP_STEP, SWEEP_FRAME_OPTIONS, DEFAULT_SWEEP_END, DEFAULT_SWEEP_STEP, DEFAULT_SWEEP_FRAMES, MAX_SWEEP_STEP,
   DEFAULT_PITCH_ENVELOPE_AMOUNT, DEFAULT_PITCH_ENVELOPE_ATTACK, DEFAULT_PITCH_ENVELOPE_DECAY,
@@ -1010,12 +1011,15 @@ import SoundBankImportDialog from '../components/SoundBankImportDialog.vue';
 import SampleImportDialog from '../components/SampleImportDialog.vue';
 import CardFolderBar from '../components/CardFolderBar.vue';
 import ConfirmDeleteMenu from '../components/ConfirmDeleteMenu.vue';
+import GraphicBytes from '../components/GraphicBytes.vue';
+import {soundEffectBytesEstimate, SOUND_BYTES_ESTIMATE_TITLE, useMeasuredGraphicBytes} from '../utils/graphic-bytes';
 import EnvelopeGraph from '../components/EnvelopeGraph.vue';
 import {appVersionField} from '../utils/app-version';
 import {REDO_TITLE, UNDO_TITLE, undoRedoKind} from '../utils/undo-hotkey';
 
 export default defineComponent({
-  components: {DimControls, WaveformEditor, ColorSwatchPicker, CardFolderBar, ConfirmDeleteMenu, EnvelopeGraph, PixelGridToggle, SoundBankImportDialog, SampleImportDialog},
+  components: {DimControls, WaveformEditor, ColorSwatchPicker, CardFolderBar, ConfirmDeleteMenu, EnvelopeGraph, GraphicBytes, PixelGridToggle,
+    SoundBankImportDialog, SampleImportDialog},
   setup() {
     const soundEffectsStorage = useSoundEffectsStorage();
     // App-wide preference, not part of this project's  saved
@@ -1087,10 +1091,10 @@ export default defineComponent({
       });
     };
     const configurationStorage = useConfigurationStorage();
-    // Under DPC+ with its sound chip a sound is a waveform drawn on the card and a note, not a sound type.
+    // Under DPC+ with its sound chip a sound is a waveform drawn on the card and a note, not a sound type (not on PXE: its build has no chip and plays every sound on the TIA).
     const dpcPlusSoundCards = computed(() => {
       const config = configurationStorage.value || {};
-      return config.kernel === 'dpcplus' && config.enableDpcPlusAudio !== false;
+      return config.kernel === 'dpcplus' && !config.pxe && config.enableDpcPlusAudio !== false;
     });
     // The developer and website from the project settings go into every exported file (not the title, version or email).
     const developerInfo = () => {
@@ -1608,9 +1612,9 @@ export default defineComponent({
     const sampleImportOpen = ref(false);
     const sampleImportFiles = ref([]);
     const sampleImportReplaceName = ref(null);
-    // A DPC+ project's sounds are made for both chips; a Standard project has only the TIA.
-    const sampleImportDefaultChip = computed(() => ((configurationStorage.value || {}).kernel === 'dpcplus' ? 'both' : 'tia'));
-    const sampleImportDpcAvailable = computed(() => (configurationStorage.value || {}).kernel === 'dpcplus');
+    // A DPC+ project's sounds are made for both chips; a Standard or PXE project has only the TIA.
+    const sampleImportDpcAvailable = computed(() => (configurationStorage.value || {}).kernel === 'dpcplus' && !(configurationStorage.value || {}).pxe);
+    const sampleImportDefaultChip = computed(() => (sampleImportDpcAvailable.value ? 'both' : 'tia'));
     const sampleImportClockScale = computed(() => tvAudioClockScale(configurationStorage.value || {}));
     const sampleImportExistingNames = computed(() => state.value.soundEffects.map((soundEffect) => soundEffect.name || ''));
     const handleImportSamples = () => {
@@ -1877,7 +1881,12 @@ export default defineComponent({
       handleChildChange();
     };
 
+    // The ROM bytes of each sound (see utils/graphic-bytes.js), beside its ID.
+    const measuredGraphicBytes = useMeasuredGraphicBytes();
+    const soundBytesEstimates = computed(() => Object.fromEntries(state.value.soundEffects
+        .map((soundEffect) => [soundEffect.id, soundEffectBytesEstimate(soundEffect, state.value.soundEffects, envelopeFlatOn())])));
     return {
+      measuredGraphicBytes, soundBytesEstimates, SOUND_BYTES_ESTIMATE_TITLE,
       selectedCardId, selectedCardIds, selectCard, deselectCard, selectedSoundEffect, selectedSoundEffects,
       handleExportSelectedSoundEffects, isSoundFxToolbarScrolled,
       state, handleChildChange, handleAddSoundEffect, handleDeleteSoundEffect, deleteTitleFor, handleDuplicateSoundEffect,

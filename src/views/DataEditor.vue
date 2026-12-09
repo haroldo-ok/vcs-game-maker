@@ -160,7 +160,8 @@
                 >
                   <v-icon>{{ isCollapsed(table) ? 'mdi-chevron-down' : 'mdi-chevron-up' }}</v-icon>
                 </v-btn>
-                <div class="data-id-badge">ID:{{ table.id }}</div>
+                <div class="data-id-badge">ID:{{ table.id }}<graphic-bytes :measured="measuredGraphicBytes.data[table.id]" :graphic="table"
+                  :estimate="dataTableBytesEstimate(table)" what="table" :estimate-title="DATA_BYTES_ESTIMATE_TITLE" /></div>
 
                 <div class="data-toolbar-top-right">
                   <confirm-delete-menu
@@ -394,6 +395,8 @@ import {openFileDialog} from '../utils/file';
 import ColorSwatchPicker from '../components/ColorSwatchPicker.vue';
 import PixelGridToggle from '../components/PixelGridToggle.vue';
 import ConfirmDeleteMenu from '../components/ConfirmDeleteMenu.vue';
+import GraphicBytes from '../components/GraphicBytes.vue';
+import {dataTableBytesEstimate, DATA_BYTES_ESTIMATE_TITLE, useMeasuredGraphicBytes} from '../utils/graphic-bytes';
 import {REDO_TITLE, UNDO_TITLE, undoRedoKind} from '../utils/undo-hotkey';
 
 // A data table is just a flat array of 0-255 bytes (see blocks/data.js), so
@@ -455,7 +458,7 @@ const DATA_VALUE_CELL_MIN_PX = 120;
 const copiedTableData = ref(null);
 
 export default defineComponent({
-  components: {CardFolderBar, ColorSwatchPicker, ConfirmDeleteMenu, PixelGridToggle},
+  components: {CardFolderBar, ColorSwatchPicker, ConfirmDeleteMenu, GraphicBytes, PixelGridToggle},
   setup() {
     const dataTablesStorage = useDataTablesStorage();
     const dataColumns = useDataColumnsStorage();
@@ -1370,7 +1373,10 @@ export default defineComponent({
           .catch((e) => console.error('Failed to import CSV', e));
     };
 
+    // The ROM bytes of each table (see utils/graphic-bytes.js), beside its ID.
+    const measuredGraphicBytes = useMeasuredGraphicBytes();
     return {
+      measuredGraphicBytes, dataTableBytesEstimate, DATA_BYTES_ESTIMATE_TITLE,
       dataColumns,
       selectedCardId, selectedCardIds, selectCard, deselectCard, deleteQuestion, selectedTable, isDataToolbarScrolled,
       state, handleChildChange, handleAddTable, handleDeleteTable, handleDuplicateTable,

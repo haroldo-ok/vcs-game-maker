@@ -184,7 +184,7 @@ export const textScrollPauseOperand = (resolveVar) =>
 // full TEXT_MESSAGE_LENGTH-wide read window (see scrollMaxOffset below) -
 // only the THRESHOLD for whether to scroll at all uses the narrower
 // configured width, not the scroll motion itself.
-const isScrollable = (text) => String(text || '').length > resolveTextMaxDisplayWidth();
+export const isScrollable = (text) => String(text || '').length > resolveTextMaxDisplayWidth();
 
 // How many bytes a scrollable message needs reserved: its (uppercased)
 // character count, or TEXT_MESSAGE_LENGTH if that's larger - guarantees the
@@ -209,7 +209,7 @@ const scrollMaxOffset = (text) =>
 // sits statically in one fixed position), just uppercased and padded out to
 // scrollableReservedLength so the kernel's read never runs past the end of
 // the table.
-const encodeScrollableMessage = (text) => {
+export const encodeScrollableMessage = (text) => {
   const upper = String(text || '').toUpperCase();
   const width = scrollableReservedLength(text);
   return upper.padEnd(width, ' ').split('').map((char) => CHAR_TO_GLYPH[char] || '_sp');

@@ -17,7 +17,7 @@ import {getNamedScrollLayout, registerFreeTypedScrollMessage, buildTextScrollSet
   trackTextByIdScrollUsage, textScrollFarEndVarName,
   textScrollBaseVarName, textScrollStateVarName,
   textScrollPauseOperand, textScrollTimerVarName, isTextScrollTimerPacked, packedTimerValue,
-  TEXT_SCROLL_DIR_MASK} from './text-scroll';
+  TEXT_SCROLL_DIR_MASK, isScrollable, encodeScrollableMessage} from './text-scroll';
 import {getStaticMessageLayout, splitMessageLines, placeTextSpan, isTextPaged, textOffsetLow, textOffsetPage, staticMessageRegionEnd, dataValueLines,
   TEXT_MAX_PAGES, TEXT_FILL_AT} from './text-minikernel-layout';
 
@@ -167,6 +167,12 @@ export const encodeTextMessage = (text, justify = 'left', maxWidth = resolveText
 // comment). Only the first two of these are ever shown at once - "Scroll
 // text lines up/down" (see their  generators below) move TextIndex to
 // bring the rest into view.
+// The bytes a Text tab entry takes in the text table: a row of TEXT_MESSAGE_LENGTH glyphs for each of its lines, and a message longer than the
+// text shows its characters again, after the rows, for the scrolling blocks (see getNamedScrollLayout). The Text tab's estimate and what a build
+// records.
+export const textEntryBytes = (text, justify = 'left', maxWidth = resolveTextMaxDisplayWidth()) =>
+  encodeTextMessageLines(text || '', justify || 'left', maxWidth).length * TEXT_MESSAGE_LENGTH +
+  (isScrollable(text) ? encodeScrollableMessage(text).length : 0);
 export const encodeTextMessageLines = (text, justify = 'left', maxWidth = resolveTextMaxDisplayWidth()) =>
   splitMessageLines(text, maxWidth).map((line) => encodeTextMessage(line, justify, maxWidth));
 
@@ -1503,6 +1509,8 @@ ${body}
 
   Blockly.BBasic.generateTextMinikernel = function() {
     this.textBankBody = '';
+    // The bytes of each Text tab entry in the text table, by its id (the Text tab's sizes, see utils/graphic-bytes.js): none without the text.
+    this.textEntryBytes = {};
     // Two score layout (see score-layout.js): the score minikernel goes where the text one would.
     if (!this.isTextMinikernelActive()) {
       const keys = this.stdScoreLayoutKeys();
@@ -1571,6 +1579,9 @@ ${body}
     staticEntries.forEach(({text, justify}, position) => encodeTextMessageLines(text, justify, maxWidth).forEach((glyphs, line) =>
       put(staticLayout[position].offset + line * TEXT_MESSAGE_LENGTH, glyphs)));
     getNamedScrollLayout().filter((entry) => entry.glyphs).forEach(({offset, glyphs}) => put(offset, glyphs));
+    listTextStringsForBuild().forEach((entry) => {
+      this.textEntryBytes[entry.id] = textEntryBytes(entry.text, entry.justify, maxWidth);
+    });
     (this.freeTypedMessages || []).forEach((text, i) => put(this.freeTypedOffsets[i], encodeTextMessage(text, 'left', maxWidth)));
     (this.freeTypedScrollMessages || []).forEach(({offset, glyphs}) => put(offset, glyphs));
     const blank = encodeTextMessage('', 'left', maxWidth)[0];

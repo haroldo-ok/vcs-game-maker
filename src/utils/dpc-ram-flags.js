@@ -61,16 +61,16 @@ export const runOnceResetLines = (count) => [
 ];
 
 // What a Wait block does after each frame of its wait: the instances that have fired are marked touched again (the reset clears the touched bits, and an
-// instance untouched for a frame would fire again after the wait).
-export const runOnceKeepLines = (count) => [
+// instance untouched for a frame would fire again after the wait). keepId: a number of the Wait block's, so the labels of two Wait blocks differ.
+export const runOnceKeepLines = (count, keepId = 0) => [
   'asm',
   'lda #0', 'sta DF0LOW', `lda #${PAGE}`, 'sta DF0HI',
   ...Array.from({length: count}).flatMap((_, index) => [
     'lda DF0DATA',
-    `beq _runonce_keep_${index}_done`,
+    `beq _runonce_keep_${keepId}_${index}_done`,
     'sta temp1', 'lsr', 'lsr', 'lsr', 'lsr', 'ora temp1',
     `ldx #${index}`, 'stx DF1LOW', `ldx #${PAGE}`, 'stx DF1HI', 'sta DF1WRITE',
-    `@_runonce_keep_${index}_done`,
+    `@_runonce_keep_${keepId}_${index}_done`,
   ]),
   '@end',
 ];

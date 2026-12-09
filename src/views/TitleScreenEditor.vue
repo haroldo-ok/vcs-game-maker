@@ -1,7 +1,10 @@
 <template>
   <div>
     <v-card flat class="editor-container" :ripple="false" @click="deselectCard">
-      <v-card-title>Title (beta 1.0)</v-card-title>
+      <v-card-title>
+        Title (beta 1.0)
+        <span v-if="titleTotalLabel" class="title-total-bytes" :title="titleTotalLabel.title">{{ titleTotalLabel.text }}</span>
+      </v-card-title>
       <v-card-text class="tab-intro-section">
         <p class="v-messages theme--light v-messages__message titlescreen-intro-paragraph">
           Compose a title screen from stacked image strips (top to bottom). 48x1 images are
@@ -898,8 +901,8 @@ import {escapeHtml} from '../utils/build-error';
 import ColorSwatchPicker from '../components/ColorSwatchPicker.vue';
 import ConfirmDeleteMenu from '../components/ConfirmDeleteMenu.vue';
 import GraphicBytes from '../components/GraphicBytes.vue';
-import {useMeasuredGraphicBytes} from '../utils/graphic-bytes';
-import {titleCardGraphicBytes} from '../generators/bbasic/titlescreen';
+import {titleTotalFingerprint, useMeasuredGraphicBytes} from '../utils/graphic-bytes';
+import {titleCardGraphicBytes, titleCardGraphicBytesInOrder} from '../generators/bbasic/titlescreen';
 import FrameSelectMark from '../components/FrameSelectMark';
 import EditorZoom from '../components/EditorZoom.vue';
 import GraphicEditorToolbar from '../components/GraphicEditorToolbar.vue';
@@ -929,7 +932,8 @@ const TITLESCREEN_ZOOM_LEVELS = [0.25, ...ZOOM_LEVELS];
 // The most rows a title screen graphic can have: the kernel keeps the row of a frame and the number of lines in a byte (a graphic that has several frames needs the
 // start of its last frame to be row 255 or less, see the frame offsets in generators/bbasic/titlescreen.js). An imported image sets the height up to it.
 const TITLE_GRAPHIC_MAX_HEIGHT = 255;
-import {buildTitleScreenPreviewRom, useBuildInProgress} from '../hooks/rom';
+import {buildTitleScreenPreviewRom, estimateTitleScreenTotalBytes, titleScreenBuildsCompact, TITLE_BANK_USABLE_BYTES, useBuildInProgress,
+  useLastBuildTitleCompact} from '../hooks/rom';
 import {clampFrameDuration} from '../utils/duration';
 import {DEFAULT_ROW_COLOR, clearRowColors} from '../blocks/background';
 import {TITLE_SCREEN_KERNEL_TYPES, MAX_KERNEL_COPIES_PER_TYPE, MAX_PLAYER_CARDS, MAX_SCORE_CARDS,
@@ -958,9 +962,36 @@ export default defineComponent({
   setup() {
     const instance = getCurrentInstance();
     const titleScreenStorage = useTitleScreenStorage();
-    // The ROM bytes beside each graphic's ID (see utils/graphic-bytes.js): its data as the build keeps it, counted for the graphic alone.
+    // The ROM bytes beside each graphic's ID (see utils/graphic-bytes.js): its data as the build keeps it, the cards counted in build order, so
+    // what a graphic shares with an earlier one (a picture, a row color list, a ball loop) is counted with that one, as the build measures it. A
+    // card the build leaves out (hidden) is counted alone.
     const measuredGraphicBytes = useMeasuredGraphicBytes();
-    const titleCardBytesEstimate = (screen, card) => titleCardGraphicBytes(card, `${screen.id}:${card.id}`);
+    // (Laid out as the next build will: compact when the title screen does not fit its bank in full (see titleScreenBuildsCompact), or when the
+    // last good build was compact.)
+    const lastBuildTitleCompact = useLastBuildTitleCompact();
+    const titleCardEstimates = computed(() => titleCardGraphicBytesInOrder(titleScreenStorage, lastBuildTitleCompact.value || titleScreenBuildsCompact()));
+    const titleCardBytesEstimate = (screen, card) => {
+      const ref = `${screen.id}:${card.id}`;
+      return ref in titleCardEstimates.value ? titleCardEstimates.value[ref] : titleCardGraphicBytes(card, ref);
+    };
+    // The whole title screen's bytes, beside the tab's heading (asked 2026-12-06: one total for the title screen): what the last build measured
+    // while no page has changed since, else worked out (the kernel code and every page), with what the title screen's bank holds.
+    const titleConfigurationStorage = useConfigurationStorage();
+    const titleTotalLabel = computed(() => {
+      const screens = (titleScreenStorage.value || {}).screens || [];
+      const entry = measuredGraphicBytes.value.titleTotal;
+      const of = ` of ${TITLE_BANK_USABLE_BYTES} bytes`;
+      if (entry && entry.fingerprint === titleTotalFingerprint(screens, titleConfigurationStorage.value || {})) {
+        if (entry.bytes === null) {
+          return {text: 'not in ROM', title: 'The last build did not put the title screen in the ROM: no "Draw title screen" block shows it'};
+        }
+        return {text: `${entry.bytes}${of}`,
+          title: 'The ROM bytes of the whole title screen in the last build (its kernel code and every page), of what its bank holds'};
+      }
+      const estimate = estimateTitleScreenTotalBytes(lastBuildTitleCompact.value || titleScreenBuildsCompact());
+      return {text: `≈${estimate}${of}`,
+        title: 'About how many ROM bytes the whole title screen takes (its kernel code and every page), of what its bank holds; a build measures it'};
+    });
     const zoom = useEditorZoom('titlescreen', undefined, TITLESCREEN_ZOOM_LEVELS);
     const showPixelGrid = usePixelGridOverlayStorage();
     // The pages in several columns (the window wide enough for more than one) or in one.
@@ -2470,7 +2501,7 @@ export default defineComponent({
     };
 
     return {
-      measuredGraphicBytes, titleCardBytesEstimate,
+      measuredGraphicBytes, titleCardBytesEstimate, titleTotalLabel,
       state, cardColumns, handleChildChange, handleFrameDurationChange,
       quickColorPalette, selectedQuickColor,
       handleAddScreen, handleDeleteScreen, handleDuplicateScreen, canDuplicateScreen,
@@ -2773,6 +2804,14 @@ export default defineComponent({
 
 /* Same placement/style as every other tab's "ID: N" badge (see
    BackgroundEditor.vue's .background-id-badge). */
+/* The whole title screen's bytes, beside the tab's heading. */
+.title-total-bytes {
+  margin-left: 0.75em;
+  font-size: 0.6em;
+  font-weight: normal;
+  opacity: 0.8;
+}
+
 .titlescreen-id-badge {
   position: absolute;
   top: 8px;

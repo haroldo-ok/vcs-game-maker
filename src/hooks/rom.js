@@ -14,7 +14,7 @@ import VueCompositionApi, {ref} from '@vue/composition-api';
 
 import Blockly from 'blockly';
 import {cycleScoreOn, fixFracIncs, flattenBanks, isPxe, pfBuffersOf, pfIsWide, playerCount} from '../utils/pxe';
-import {setMeasuredGraphicBytes} from '../utils/graphic-bytes';
+import {setMeasuredGraphicBytes, useMeasuredGraphicBytes} from '../utils/graphic-bytes';
 import {legalizeForPxe} from '../utils/pxe-legalize';
 import {preprocessBatariBasic, compileBatariBasicToAsm, assembleBatariBasic, getIncludeIdentifiers} from './bb-compiler';
 
@@ -32,7 +32,8 @@ import {getExtendedScoreGraphics, getTextMinikernelSiblingFiles, getDpcPlusTextM
   dpcPlusTextScreenLines} from '../generators/bbasic/text-minikernel-files';
 import {getTitleScreenSiblingFiles} from '../generators/bbasic/titlescreen-files';
 import {TITLE_SCREEN_SUBROUTINE_NAME, estimateTitleScreenGraphicsBytes} from '../generators/bbasic/titlescreen';
-import {titleScreenAnyPageOverRowBudget, setTitleCompactColors} from '../blocks/titlescreen';
+import {titleScreenAnyPageOverRowBudget, setTitleCompactColors, withTitleCompactColors, processTitleScreenStorageForBuild, titleCardTypeInfo,
+  MAX_KERNEL_COPIES_PER_TYPE, titleCardHasBall} from '../blocks/titlescreen';
 import {effectiveBackgroundRows, processBackgroundStorageDefaults} from '../blocks/background';
 import {pfRowDivisorFor} from '../utils/playfield-coords';
 import {findSongById} from '../blocks/music';
@@ -53,7 +54,8 @@ import {subroutineEndLabel} from '../generators/bbasic/return-kind';
 import {useGeneratedBasic, markGeneratedFresh, setGeneratedCodeBuilder} from './generated';
 import {appendCompileLog, clearCompileLog, useBackgroundsStorage, useConfigurationStorage, useErrorStorage,
   useDataTablesStorage, usePlayerAnimationsStorage, useTextFontStorage, useTextStringsStorage, useTitleScreenStorage,
-  useWorkspaceStorage, useLastTilemap} from './project';
+  useWorkspaceStorage, useLastTilemap, useSoundEffectsStorage, useSongsStorage} from './project';
+import {songNoteDataBytesOf} from '../generators/bbasic/music';
 import {getRelocationBanks, resetRelocationBanks, setRelocationBank, restoreRelocationBanks,
   recordSuccessfulRelocationBanks, seedRelocationBanksFromLastSuccess} from './relocation-banks';
 import {markRomUpToDate, markRomOutdated, useRomOutdated, useHasCompiledRom,
@@ -462,9 +464,25 @@ const TITLE_SCREEN_PER_KERNEL_COPY_CODE_BYTES_BY_TYPE = {
   '96x2': 195,
 };
 const DEFAULT_PER_KERNEL_COPY_CODE_BYTES = 150;
+// The kernel copies the title cards take (one for each graphic of a type, at most MAX_KERNEL_COPIES_PER_TYPE, see assignKernelSlots), as keys:
+// for an estimate before any code has been made (the Title tab's byte numbers), so it agrees with the one the build makes.
+const titleKernelKeysOfCards = () => {
+  const keys = new Set();
+  try {
+    const slotByType = {};
+    processTitleScreenStorageForBuild(useTitleScreenStorage()).screens.forEach((screen) => (screen.cards || []).forEach((card) => {
+      if (!titleCardTypeInfo(card)) return;
+      slotByType[card.type] = (slotByType[card.type] || 0) + 1;
+      if (slotByType[card.type] <= MAX_KERNEL_COPIES_PER_TYPE) keys.add(`${card.type}_${slotByType[card.type]}`);
+    }));
+  } catch (e) {
+    // (No title screen storage: no copies.)
+  }
+  return keys;
+};
 const estimateTitleScreenKernelCodeBytes = () => {
-  const usedKeys = BlocklyBB.titleScreenUsedKernelKeys;
-  if (!usedKeys) return TITLE_SCREEN_DRIVER_CODE_BYTES;
+  const usedKeys = BlocklyBB.titleScreenUsedKernelKeys || titleKernelKeysOfCards();
+  if (!usedKeys.size) return TITLE_SCREEN_DRIVER_CODE_BYTES;
   let bytes = TITLE_SCREEN_DRIVER_CODE_BYTES;
   usedKeys.forEach((key) => {
     // Strips the "_N" kernel-copy slot suffix (e.g. "96x2_3" -> "96x2") -
@@ -1724,7 +1742,7 @@ const MAX_RELOCATION_ATTEMPTS = 64;
 const SCREENSHOT_DELAY_MS = 1500;
 
 // The most that fits in the bank of the Titlescreen Kernel (see titleScreenOverflowHint).
-const TITLE_BANK_USABLE_BYTES = 3956;
+export const TITLE_BANK_USABLE_BYTES = 3956;
 // The compact title screen: the 48x2 graphics share one setup routine and a list of row colors of one color is one byte.
 const setTitleCompact = (on) => {
   BlocklyBB.titleShareSetup = on;
@@ -1759,6 +1777,83 @@ const titleScreenNeedsSharedSetup = () => {
   }
 };
 
+// Whether the last good build laid the title screen out compact (also when the build went compact only after failing without it, because the
+// banks were short as a whole, which no estimate knows ahead): the Title tab's byte numbers follow it until the next build.
+const lastBuildTitleCompact = ref(false);
+export const useLastBuildTitleCompact = () => lastBuildTitleCompact;
+
+// The title screen's code for the Title tab's total, from the parts measured in a build (p6_ball3's symbols): the driver (vertical sync, the
+// pages, the end of the screen, the text call) about 230 bytes; for 48x2 graphics one drawing loop for all of them (48x2_X_kernel.asm) 378
+// with the loop for one color graphics, 122 more for the ball, about 75 a kernel copy, and on DPC+ about 420 more for two-tone ones (the
+// 48x2_T kernel); for 48x1 graphics one loop (48x1_X_kernel.asm) 123 and about 68 a copy; a 96x2 copy has a loop in it, about 195; the Player
+// kernel about 273. (The build's choice of the compact layout keeps estimateTitleScreenKernelCodeBytes, so builds are not changed by this.)
+const titleKernelCodeBytesFromCards = () => {
+  const config = useConfigurationStorage().value || {};
+  let cards = [];
+  try {
+    cards = processTitleScreenStorageForBuild(useTitleScreenStorage()).screens.flatMap((screen) => (screen.cards || []).filter((card) => !card.hidden));
+  } catch (e) {
+    // (No title screen storage: the driver only.)
+  }
+  const copies = {};
+  titleKernelKeysOfCards().forEach((key) => {
+    const type = key.replace(/_\d+$/, '');
+    copies[type] = (copies[type] || 0) + 1;
+  });
+  const doubleLine48 = cards.filter((card) => card.type === '48x2');
+  let bytes = 230;
+  if (copies['48x2']) {
+    bytes += 174 + (doubleLine48.some((card) => (titleCardTypeInfo(card) || {}).singleColor) ? 204 : 0) + copies['48x2'] * 75;
+    if (doubleLine48.some(titleCardHasBall)) bytes += 122;
+    if (config.kernel === 'dpcplus' && !isPxe(config) && doubleLine48.some((card) => card.twoTone)) bytes += 420;
+    // (Measured over the projects of tests/projects: a two-tone graphic about 320 more, its code and data; with every 48x2 graphic of one color
+    // about 150 less.)
+    bytes += doubleLine48.filter((card) => card.twoTone && !isPxe(config)).length * 320;
+    if (doubleLine48.every((card) => (titleCardTypeInfo(card) || {}).singleColor)) bytes -= 150;
+  }
+  if (copies['48x1']) bytes += 123 + copies['48x1'] * 68;
+  bytes += (copies['96x2'] || 0) * 195;
+  if (cards.some((card) => card.type === 'player')) bytes += 273;
+  return bytes;
+};
+// What decides the title screen's code: the kernel, and for each page the kinds of graphics on it. The code a build measured is used for the
+// total while this stays the same.
+const titleKernelSignature = () => {
+  const config = useConfigurationStorage().value || {};
+  try {
+    return JSON.stringify([config.kernel || '', isPxe(config), processTitleScreenStorageForBuild(useTitleScreenStorage()).screens
+        .map((screen) => (screen.cards || []).filter((card) => !card.hidden).map((card) => [card.type, !!(titleCardTypeInfo(card) || {}).singleColor,
+          !!card.twoTone, titleCardHasBall(card), (card.frames || []).length, card.textId ?? null]))]);
+  } catch (e) {
+    return null;
+  }
+};
+// The title screen's code as the last build measured it: its total less its graphics (estimated as that build laid them out, so a difference
+// between the graphics' estimate and their bytes is in it too), with the signature it was built with.
+let lastTitleCodeMeasure = null;
+const measureTitleCode = (totalBytes, compact) => {
+  lastTitleCodeMeasure = typeof totalBytes === 'number' ?
+    {signature: titleKernelSignature(), bytes: totalBytes - estimateTitleScreenGraphicsBytes(useTitleScreenStorage(), !!compact)} : null;
+};
+
+// The Title tab's total before a build: every page's graphics laid out as the next build will (compact or not) and the code of the kernels
+// and the driver (as the last build measured it when the kinds of graphics are the same, see titleKernelSignature).
+export const estimateTitleScreenTotalBytes = (compact) => {
+  const signature = titleKernelSignature();
+  const code = lastTitleCodeMeasure && signature !== null && lastTitleCodeMeasure.signature === signature ? lastTitleCodeMeasure.bytes :
+    titleKernelCodeBytesFromCards();
+  return estimateTitleScreenGraphicsBytes(useTitleScreenStorage(), !!compact) + code;
+};
+
+// Whether the next build starts with the compact title screen: the estimate of the title screen laid out in full is over its bank, or this
+// title screen needed it in an earlier build of the session. (The estimate is worked out with the one byte lists off whatever the last build
+// used, so the answer does not change with the last build. Also read by the Title tab, whose byte numbers follow the layout the build will use.)
+export const titleScreenBuildsCompact = (signature = titleScreenSignature()) => {
+  if (!titleScreenHas48x2Graphic()) return false;
+  if (signature !== null && signature === compactTitleSignature) return true;
+  return withTitleCompactColors(false, () => titleScreenNeedsSharedSetup());
+};
+
 // Set by the Cancel button while a build runs: the build stops before its next attempt (an attempt is one synchronous run of the compiler,
 // which cannot be stopped in the middle, and the page cannot react to a click while it runs; the click is handled between the attempts).
 let buildCancelRequested = false;
@@ -1786,7 +1881,7 @@ export const buildRom = async () => {
     // graphic starts up to a line lower: see 48x2_S_kernel.asm). It is used when the title screen cannot fit without it: when the
     // estimate of its size is already over, or when the build fails and there are graphics to share.
     const signature = titleScreenSignature();
-    setTitleCompact(titleScreenNeedsSharedSetup() || (signature !== null && signature === compactTitleSignature && titleScreenHas48x2Graphic()));
+    setTitleCompact(titleScreenBuildsCompact(signature));
     let built = await buildRomInner();
     if (!built && !buildCancelRequested && !BlocklyBB.titleShareSetup && titleScreenHas48x2Graphic()) {
       setTitleCompact(true);
@@ -1818,6 +1913,7 @@ export const buildRom = async () => {
         if (shot) screenshotRef.value = shot.toDataURL('image/png');
       }, SCREENSHOT_DELAY_MS);
     }
+    if (built) lastBuildTitleCompact.value = !!BlocklyBB.titleShareSetup;
     return built;
   } finally {
     setTitleCompact(false);
@@ -2324,7 +2420,11 @@ const buildRomInner = async () => {
           backgrounds: processBackgroundStorageDefaults(useBackgroundsStorage()).backgrounds || [],
           titleScreens: (useTitleScreenStorage().value || {}).screens || [],
           titleCardBytes: BlocklyBB.titleCardDataBytes || {}, titlePlayerBytes: BlocklyBB.titlePlayerAnimationBytes || {}, titleBallKeys: BlocklyBB.titleBallKeys || {},
-          playerCount: playerCount(config)});
+          playerCount: playerCount(config), titleSubroutine: BlocklyBB.getSubroutineNames().includes(TITLE_SCREEN_SUBROUTINE_NAME) ? TITLE_SCREEN_SUBROUTINE_NAME : null,
+          dataTables: (BlocklyBB.getDataTablesData() || {}).dataTables || [], textStrings: (useTextStringsStorage().value || {}).textStrings || [],
+          textEntryBytes: BlocklyBB.textEntryBytes || {}, soundEffects: (useSoundEffectsStorage().value || {}).soundEffects || [],
+          songs: (useSongsStorage().value || {}).songs || [], songNoteBytes: songNoteDataBytesOf(BlocklyBB.projectMusic)});
+        measureTitleCode((useMeasuredGraphicBytes().value.titleTotal || {}).bytes, BlocklyBB.titleShareSetup);
       } catch (e) {
         console.error('Failed to measure the bytes of the graphics', e);
       }

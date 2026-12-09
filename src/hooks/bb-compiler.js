@@ -450,8 +450,10 @@ export const shortenBranchesOverJumps = (asm, symbolmap) => {
 //   branches do not look at, and the compiler sets the carry itself before an add or a subtract): 2 bytes, 2 cycles.
 // - "LDA v", "STA y", "LDA v": the second load gives A and the flags they have already: 2 bytes, 2 or 3 cycles. For a number always; for a byte only when it is
 //   in the RAM of the console ($80 to $FF), never a register of the chips or the cartridge (on DPC+ "rand" is a fetcher that gives the next number when read).
-// Lines between that are not instructions (blank lines, the compiler's line comments, its ".L" labels of statements, which nothing goes to) are passed over.
-const isPassedOver = (line) => line.trim() === '' || /^\s*;/.test(line) || /^\.L\d+ ;;line \d+;;/.test(line) || /^\.\s*$/.test(line);
+// Lines between that are not instructions (blank lines, the compiler's line comments, its ".L" labels of statements, and the labels a build measures a
+// sound block's code by, see generators/bbasic/soundfx.js: nothing goes to either) are passed over.
+const isPassedOver = (line) => line.trim() === '' || /^\s*;/.test(line) || /^\.L\d+ ;;line \d+;;/.test(line) || /^\.\s*$/.test(line) ||
+  /^\._sfxbytes_\w+\s*$/.test(line);
 export const trimCompiledCode = (asm, symbolmap) => {
   const lines = asm.split('\n');
   const next = (i) => {

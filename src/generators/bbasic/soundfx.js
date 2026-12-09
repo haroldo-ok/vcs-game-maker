@@ -498,13 +498,18 @@ export default (Blockly) => {
     const volumeLines = cutVar ?
       `asm\nlda #15\nsec\nsbc ${cutVar}\ncmp #${effectiveAudv}\nbcc *+4\nlda #${effectiveAudv}\nsta AUDV${channel}\n@end\n` :
       `AUDV${channel}=${effectiveAudv}\n`;
-    return `AUDV${channel}=0\n` +
+    // (Labels around the block's code, no bytes: a build measures the sound's code by them, the Sound tab's sizes, see utils/graphic-bytes.js.)
+    Blockly.BBasic.soundPlayLabelCount = (Blockly.BBasic.soundPlayLabelCount || 0) + 1;
+    const bytesLabel = `_sfxbytes_${foundSoundEffect.id}_${Blockly.BBasic.soundPlayLabelCount}`;
+    return `@${bytesLabel}_s\n` +
+      `AUDV${channel}=0\n` +
       `AUDC${channel}=${audcValue}\n` +
       `AUDF${channel}=${audfValue}\n` +
       volumeLines +
       `${durationVar}=${loops ? loopDuration : duration}\n` +
       idLines +
-      envelopeLines;
+      envelopeLines +
+      `@${bytesLabel}_e\n`;
   };
 
   // Dim for the shared envelope-config byte (see anySoundEffectHasEnvelope

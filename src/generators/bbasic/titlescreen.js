@@ -8,7 +8,7 @@ import {MAX_KERNEL_COPIES_PER_TYPE,
   processTitleScreenStorageDefaults, processTitleScreenStorageForBuild, isCardAnimated, cardFrameHeight, resolveScrollStarts,
   titleCardFrameCounterVarName, titleCardScrollOffsetVarName, titleCardWindowVarName,
   titleCardIndexVarName, titleCardColorIndexVarName, titleCardColorPageVarName, padTitleCardFrames, titleCardColorSplit,
-  titleCardUniformAllowed, isUniformColorList,
+  titleCardUniformAllowed, isUniformColorList, withTitleCompactColors,
   titleCardColorVarName, TITLE_BG_COLOR_VAR_NAME, titleCardBoxColorVarName, titleCardBoxPf1VarName,
   titleCardBoxPf2VarName, titlePlayerIndexVarName, titlePlayerFrameVarName, titleFrameBox, titleCardFadeTargetVarName, titleCardFadeTimerVarName,
   titleCardFadePaceVarName, titleCardTypeInfo, titleFrameBallLines, titleCardHasBall, titleCardBallPlaces, titleCardBallXVarName, titleCardBallVaries,
@@ -448,9 +448,8 @@ const TITLE_BALL_X_BIAS = 59;
 // The ball's code in a graphic's kernel copy (48x2_N_kernel.asm), as builds measure it: its setup (pf48x2_N_ball_setup: 45 bytes; 6 more with a
 // frame index, 5 more with ball colors, 1 less with its column in RAM) and its loop (pf48x2_N_ball_next to _ball_end: 256; 1 more with the moves
 // into every row; 4 more with ball colors on a single color graphic, 4 more with row colors and 5 with both).
-const titleBallCodeBytes = ({index, ballColors, moves, singleColor, columnInRam}) =>
-  45 + (index ? 6 : 0) + (ballColors ? 5 : 0) - (columnInRam ? 1 : 0) +
-  256 + (moves ? 1 : 0) + (singleColor ? (ballColors ? 4 : 0) : (ballColors ? 5 : 4));
+const titleBallSetupBytes = ({index, ballColors, columnInRam}) => 45 + (index ? 6 : 0) + (ballColors ? 5 : 0) - (columnInRam ? 1 : 0);
+const titleBallLoopBytes = ({ballColors, moves, singleColor}) => 256 + (moves ? 1 : 0) + (singleColor ? (ballColors ? 4 : 0) : (ballColors ? 5 : 4));
 const titleBallXByte = (column) => Math.max(0, Math.min(159, TITLE_BALL_X_BIAS + column));
 
 
@@ -720,7 +719,7 @@ export const titleScreensHaveTextCard = () => {
 // The data bytes of a graphic card (48x1, 48x2, 96x2), as buildCardDataAsm stores it: a picture that repeats (in a held frame, under other row
 // colors, or in another graphic) and a row color list that repeats are in the ROM once. seen: the pictures and color lists counted already
 // ({pictures, colors} sets, shared by the cards of a build; fresh ones count the card alone). Null for a card that is not a graphic.
-export const titleCardGraphicBytes = (card, ref, seen = {pictures: new Set(), colors: new Set()}) => {
+export const titleCardGraphicBytes = (card, ref, seen = {pictures: new Set(), colors: new Set(), balls: new Set()}) => {
   const typeInfo = titleCardTypeInfo(card);
   if (!typeInfo) return null;
   let bytes = 0;
@@ -752,19 +751,35 @@ export const titleCardGraphicBytes = (card, ref, seen = {pictures: new Set(), co
     const scrollWindow = Number(card.scrollWindow) || 0;
     const index = (scrollWindow > 0 && scrollWindow < frameHeight) || frames.length > 1;
     const columnInRam = titleCardBallVaries(card);
-    bytes += (3 + (moves ? 1 : 0) + (ballColors ? 1 : 0)) * pictureCount * frameHeight + (columnInRam ? 0 : 1) +
-      titleBallCodeBytes({index, ballColors, moves, singleColor: !!typeInfo.singleColor, columnInRam});
+    // (A graphic with the same pictures, row colors and ball rows as an earlier one uses its tables and its loop: only its setup and its column
+    // are counted; see ballSignature in buildCardDataAsm.)
+    const colorsKey = typeInfo.singleColor ? null : JSON.stringify(distinct(paddedFrames.map(({colorRows}) => JSON.stringify(colorRows))));
+    const ballSignature = JSON.stringify([pictureSignature, colorsKey, moves, ballColors]);
+    const balls = seen.balls || (seen.balls = new Set());
+    const shared = balls.has(ballSignature);
+    balls.add(ballSignature);
+    bytes += (shared ? 0 : (3 + (moves ? 1 : 0) + (ballColors ? 1 : 0)) * pictureCount * frameHeight) + (columnInRam ? 0 : 1) +
+      titleBallSetupBytes({index, ballColors, columnInRam}) + (shared ? 0 : titleBallLoopBytes({ballColors, moves, singleColor: !!typeInfo.singleColor}));
   }
   if (typeInfo.hasRowColors) {
     const colorLists = distinct(paddedFrames.map(({colorRows}) => JSON.stringify(colorRows)));
     const colorCount = split ? colorLists.length : stored.length;
     const colorSignature = JSON.stringify([split, frameHeight, split ? colorLists : stored]);
+    // (With the compact title screen a list of one color is one byte: in lists kept apart ('offset'), and a graphic of one frame that does not
+    // scroll; see uniformLists and singleUniform in buildCardDataAsm.)
+    const uniform = titleCardUniformAllowed(card, ref);
+    const scrollWindow = Number(card.scrollWindow) || 0;
+    const listBytes = (list) => (uniform && isUniformColorList(JSON.parse(list)) ? 1 : frameHeight);
     if (!seen.colors.has(colorSignature)) {
       seen.colors.add(colorSignature);
       // (A byte before the table; with the lists stacked a page at a time, a byte before each page, and each page as many lists as fit.)
       if (split === 'page') {
         const perPage = Math.max(1, Math.floor(255 / frameHeight));
         bytes += Math.ceil(colorCount / perPage) * (1 + perPage * frameHeight);
+      } else if (split === 'offset') {
+        bytes += colorLists.reduce((sum, list) => sum + listBytes(list), 0) + 1;
+      } else if (uniform && stored.length === 1 && frames.length <= 1 && !(scrollWindow > 0 && scrollWindow < frameHeight)) {
+        bytes += listBytes(JSON.stringify(paddedFrames[0].colorRows)) + 1;
       } else {
         bytes += colorCount * frameHeight + 1;
       }
@@ -773,17 +788,40 @@ export const titleCardGraphicBytes = (card, ref, seen = {pictures: new Set(), co
     bytes += 1;
   }
   // (A 48 pixel wide graphic: the first frame's PF1, PF2 and background color, three bytes, unless the build shares the setup of the 48x2
-  // graphics to fit the title screen's bank.)
-  if (typeInfo.width === 48) bytes += 3;
+  // graphics to fit the title screen's bank: seen.compact, the multicolor 48x2 graphics without the ball.)
+  const sharesSetup = seen.compact && card.type === '48x2' && !typeInfo.singleColor && !hasBall;
+  if (typeInfo.width === 48 && !sharesSetup) bytes += 3;
   return bytes;
 };
 
-export const estimateTitleScreenGraphicsBytes = (storage) => {
+// The estimate of each title graphic as the build stores them, by its card ("screen:card"): the pages and cards in build order, so a picture, a row
+// color list or a ball loop that an earlier graphic has is counted with that one (as the build measures them). Hidden cards are left out, as
+// the build does. (The storage is only read: processTitleScreenStorageDefaults writes new card lists, which would redraw the Title tab for ever.)
+// compact: whether the build lays the title screen out compact (see setTitleCompact in hooks/rom.js: the 48x2 graphics share one setup and a list
+// of one color is one byte).
+export const titleCardGraphicBytesInOrder = (storage, compact = false) => {
+  const screens = ((storage.value && storage.value.screens) || []).map((screen) => ({...screen, cards: (screen.cards || []).filter((card) => !card.hidden)}));
+  const seen = {pictures: new Set(), colors: new Set(), balls: new Set(), compact};
+  const estimates = {};
+  withTitleCompactColors(compact, () => screens.forEach((screen) => (screen.cards || []).forEach((card) => {
+    const ref = `${screen.id}:${card.id}`;
+    estimates[ref] = titleCardGraphicBytes(card, ref, seen);
+  })));
+  return estimates;
+};
+
+// compact: null to work it out with the one byte lists as they are set now; true or false to work it out with the title screen laid out compact
+// or not (see titleCardGraphicBytesInOrder).
+export const estimateTitleScreenGraphicsBytes = (storage, compact = null) => {
+  if (compact !== null) return withTitleCompactColors(compact, () => estimateTitleScreenGraphicsBytesNow(storage, compact));
+  return estimateTitleScreenGraphicsBytesNow(storage, false);
+};
+const estimateTitleScreenGraphicsBytesNow = (storage, compact) => {
   const {screens} = processTitleScreenStorageForBuild(storage);
   let bytes = 0;
   const countedPlayerPages = new Set();
   let countedScoreCard = false;
-  const seen = {pictures: new Set(), colors: new Set()};
+  const seen = {pictures: new Set(), colors: new Set(), balls: new Set(), compact};
   screens.forEach((screen) => {
     (screen.cards || []).forEach((card) => {
       const graphicBytes = titleCardGraphicBytes(card, `${screen.id}:${card.id}`, seen);

@@ -203,7 +203,7 @@ const unitBytes = (index, symbolmap, key) => {
  */
 export const titleDataBytes = (code) => String(code || '').split('\n').reduce((total, line) => total + (dataLineBytes(line) || 0), 0);
 
-const measured = ref({sprites: {}, backgrounds: {}, title: {}});
+const measured = ref({sprites: {}, backgrounds: {}, title: {}, titleTotal: null, data: {}, text: {}, sounds: {}, songs: {}});
 
 // What the last good build measured: {sprites: {id: {bytes, fingerprint}}, backgrounds: {...}, title: {"screen:card": {...}}}.
 export const useMeasuredGraphicBytes = () => measured;
@@ -217,7 +217,7 @@ export const useMeasuredGraphicBytes = () => measured;
  *   kernel copy of each title graphic with the ball, by its card.)
  */
 export const setMeasuredGraphicBytes = ({asm, symbolmap, config, animations, backgrounds, titleScreens, titleCardBytes, titlePlayerBytes, titleBallKeys,
-  playerCount}) => {
+  playerCount, titleSubroutine, dataTables, textStrings, textEntryBytes, soundEffects, songs, songNoteBytes}) => {
   const index = indexAssembly(asm);
   const sprites = {};
   (animations || []).forEach((animation, i) => {
@@ -254,8 +254,129 @@ export const setMeasuredGraphicBytes = ({asm, symbolmap, config, animations, bac
     }
     title[key] = {bytes, dataOnly: true, ball: !!ballKey, fingerprint: graphicFingerprint(card, config)};
   }));
-  measured.value = {sprites, backgrounds: backgroundSizes, title};
+  // The whole title screen (the Title tab's total): its subroutine, from its label to the label after its return (the kernel copies, the code
+  // of the pages and every graphic's data), null when the build has no title screen.
+  const titleStart = titleSubroutine ? addressOf(symbolmap, titleSubroutine) : undefined;
+  const titleEnd = titleSubroutine ? addressOf(symbolmap, `${titleSubroutine}__end`) : undefined;
+  const titleTotal = {bytes: titleStart !== undefined && titleEnd !== undefined && titleEnd > titleStart ? titleEnd - titleStart : null,
+    fingerprint: titleTotalFingerprint(titleScreens, config)};
+  // (The Text tab's entries: their bytes in the text table as the generator wrote it, see textEntryBytes in generators/bbasic/text-minikernel.js.)
+  const text = {};
+  (textStrings || []).forEach((entry) => {
+    const bytes = (textEntryBytes || {})[entry.id];
+    text[entry.id] = {bytes: bytes === undefined ? null : bytes, note: 'its rows in the text table, and its characters again for the scrolling blocks ' +
+      'when it is longer than the text shows', fingerprint: graphicFingerprint(entry, config)};
+  });
+  measured.value = {sprites, backgrounds: backgroundSizes, title, titleTotal, data: dataTableSizes(index, symbolmap, dataTables || [], config), text,
+    sounds: soundEffectSizes(symbolmap, soundEffects || [], config), songs: {}};
+  // (The Music tab's songs: the pages of note data each stored, see songNoteDataBytesOf in generators/bbasic/music.js.)
+  (songs || []).forEach((song) => {
+    const bytes = (songNoteBytes || {})[song.id];
+    measured.value.songs[song.id] = {bytes: bytes === undefined ? null : bytes,
+      note: 'its note data; a pattern another song plays too is counted with the song that stored it first, and the order of its patterns ' +
+        'and the instrument tables the songs share are not counted', fingerprint: graphicFingerprint(song, config)};
+  });
 };
+
+// The bytes of each data table in a build (the Data and Scene tabs): a table is written in each bank that reads it, after a jump over it (3 bytes),
+// as _dt_<id>_<name>_b<bank> (see generateDataTables); a far table once, after the return of its read subroutine _dtfar_<id> (the subroutine
+// with it, see registerFarDataTable). Null for a table the build left out (no block reads it).
+const dataTableSizes = (index, symbolmap, dataTables, config) => {
+  const sizes = {};
+  dataTables.forEach((table) => {
+    const label = new RegExp(`^_dt_${table.id}(_|$)`);
+    let bytes = null;
+    let copies = 0;
+    const farStart = addressOf(symbolmap, `_dtfar_${table.id}`);
+    const farEnd = addressOf(symbolmap, `_dtfar_${table.id}__end`);
+    const far = farStart !== undefined && farEnd !== undefined && farEnd > farStart;
+    if (far) {
+      bytes = farEnd - farStart;
+      copies = 1;
+    } else {
+      index.definitions.forEach((definition, name) => {
+        if (!label.test(name)) return;
+        bytes = (bytes || 0) + 3 + dataLinesAfter(index.lines, definition.line).total;
+        copies++;
+      });
+    }
+    sizes[table.id] = {bytes, copies, far,
+      note: bytes === null ? null : far ? 'once, with the subroutine that reads it from other banks' :
+        copies > 1 ? `${copies} copies: one in each bank that reads it, each with a jump over it` : 'with the jump over it',
+      fingerprint: graphicFingerprint(table, config)};
+  });
+  return sizes;
+};
+
+// The bytes of each sound effect in a build (the Sound tab): the code of every Play sound block that plays it, between the labels
+// _sfxbytes_<id>_<n>_s and _e around each (see soundfx_play in generators/bbasic/soundfx.js). Null when no block plays it. The envelope and pitch
+// tables the sounds share are not counted.
+const SOUND_BYTES_LABEL = /^(?:0\.)?\.?_sfxbytes_(\d+)_(\d+)_(s|e)$/;
+const soundEffectSizes = (symbolmap, soundEffects, config) => {
+  const ends = {};
+  Object.keys(symbolmap || {}).forEach((name) => {
+    const match = SOUND_BYTES_LABEL.exec(name);
+    if (!match) return;
+    const key = `${match[1]}_${match[2]}`;
+    (ends[key] || (ends[key] = {id: match[1]}))[match[3]] = symbolmap[name];
+  });
+  const totals = {};
+  Object.values(ends).forEach(({id, s, e}) => {
+    if (s === undefined || e === undefined || e < s) return;
+    const total = totals[id] || (totals[id] = {bytes: 0, plays: 0});
+    total.bytes += e - s;
+    total.plays++;
+  });
+  const sizes = {};
+  soundEffects.forEach((sound) => {
+    const total = totals[String(sound.id)];
+    sizes[sound.id] = {bytes: total ? total.bytes : null,
+      note: total ? `the code of the ${total.plays === 1 ? 'Play sound block' : `${total.plays} Play sound blocks`} that ${total.plays === 1 ? 'plays' : 'play'} it; ` +
+        'the envelope and pitch tables the sounds share are not counted' : null,
+      fingerprint: graphicFingerprint(sound, config)};
+  });
+  return sizes;
+};
+
+/**
+ * The bytes of a sound effect's code for one Play sound block, worked out from its settings and the other sounds of the project: the four
+ * sound registers and its length, written as numbers (4 bytes each); the number of the sound a channel plays when a sound of the project
+ * changes pitch (4 more); the envelope stage when a sound of the project has an envelope or steps (4 more), and the number of its shape
+ * when the shapes are not in one table (4 more). See soundfx_play in generators/bbasic/soundfx.js. (A build may leave out a load the line
+ * before already made, and a looping sound sets the number too: about.)
+ * @param {!Object} sound
+ * @param {!Array<!Object>=} sounds Every sound of the project.
+ * @param {boolean=} flat Whether the envelope shapes are in one table (see envelopeFlatOn).
+ * @return {?number} Null for an AtariVox sound (its bytes are the speech data's).
+ */
+export const soundEffectBytesEstimate = (sound, sounds = [sound], flat = true) => {
+  if (!sound || sound.isAtariVox) return null;
+  const either = (s, test) => !!s && (test(s) || (!!s.arm && test(s.arm)));
+  const hasEnvelope = (s) => either(s, (x) => x.envelope || x.staircase);
+  const changesPitch = (s) => either(s, (x) => x.sweep || x.pitchEnvelope || x.arpeggio);
+  const all = (sounds || []).filter((s) => s && !s.isAtariVox).concat([sound]);
+  const envelope = all.some(hasEnvelope);
+  return 20 + (all.some(changesPitch) ? 4 : 0) + (envelope ? (flat ? 4 : 8) : 0);
+};
+export const SOUND_BYTES_ESTIMATE_TITLE = 'About how many ROM bytes the code of one Play sound block takes for this sound (each block that plays it ' +
+  'has its code); a build measures every block that plays it';
+
+/**
+ * The bytes a data table takes, worked out from its values: one copy, with the 3 byte jump over it.
+ * @param {!Object} table
+ * @return {number}
+ */
+export const dataTableBytesEstimate = (table) => ((table && table.values) || []).length + 3;
+export const DATA_BYTES_ESTIMATE_TITLE = 'About how many ROM bytes this table takes: its values and the jump over them, for one bank that reads it ' +
+  '(each bank that reads it has a copy); a build measures it';
+
+/**
+ * The fingerprint of the whole title screen for its total: every page and card as they are now.
+ * @param {!Array<!Object>} titleScreens
+ * @param {!Object} config
+ * @return {number}
+ */
+export const titleTotalFingerprint = (titleScreens, config) => graphicFingerprint(titleScreens || [], config);
 
 /**
  * What to show to the right of a graphic's ID: the number the last build measured while the graphic is as it was then, else the estimate.
@@ -263,12 +384,17 @@ export const setMeasuredGraphicBytes = ({asm, symbolmap, config, animations, bac
  * @param {*} graphic The graphic now.
  * @param {!Object} config
  * @param {?number} estimate
+ * @param {string=} what What the item is called in the tooltips.
+ * @param {?string=} estimateTitle The tooltip of the estimate, when not a graphic's.
  * @return {?{text: string, title: string}} Null when there is nothing to show.
  */
-export const graphicBytesLabel = (entry, graphic, config, estimate) => {
+export const graphicBytesLabel = (entry, graphic, config, estimate, what = 'graphic', estimateTitle = null) => {
   if (entry && entry.fingerprint === graphicFingerprint(graphic, config)) {
     if (entry.bytes === null) {
-      return {text: 'not in ROM', title: 'The last build did not put this graphic in the ROM: no block shows it'};
+      return {text: 'not in ROM', title: `The last build did not put this ${what} in the ROM: no block ${what === 'graphic' ? 'shows' : 'uses'} it`};
+    }
+    if (entry.note !== undefined) {
+      return {text: `${entry.bytes} bytes`, title: `The ROM bytes of this ${what} in the last build` + (entry.note ? ` (${entry.note})` : '')};
     }
     if (entry.dataOnly) {
       return {text: `${entry.bytes} bytes`,
@@ -282,6 +408,6 @@ export const graphicBytesLabel = (entry, graphic, config, estimate) => {
   }
   if (estimate === null || estimate === undefined) return null;
   return {text: `≈${Math.round(estimate)} bytes`,
-    title: 'About how many ROM bytes this graphic takes, worked out from the picture (an animation: for one player that shows it); ' +
+    title: estimateTitle || 'About how many ROM bytes this graphic takes, worked out from the picture (an animation: for one player that shows it); ' +
       'a build measures it exactly'};
 };

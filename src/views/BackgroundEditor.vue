@@ -462,7 +462,11 @@
                       title="How many rows of colors the playfield colors have, spread over the height of the picture. Left empty it is the number of rows of the picture."
                       @input="(value) => value !== '' && handleTypeColorRows(background, 'pf', value)"
                       @change="(value) => handleLeaveColorRows(background, 'pf', value)"
-                    />
+                    >
+                      <template v-if="colorRowsNote(background, 'pf')" v-slot:append>
+                        <v-icon small class="color-rows-note" :title="colorRowsNote(background, 'pf')">mdi-alert-outline</v-icon>
+                      </template>
+                    </v-text-field>
                     <v-text-field
                       v-if="kernelIsDpcPlus && bkColorsEnabled"
                       class="background-name-field background-pfres-field background-color-rows-field"
@@ -476,7 +480,11 @@
                       title="How many rows of colors the background colors have, spread over the height of the picture. Left empty it is the number of rows of the picture."
                       @input="(value) => value !== '' && handleTypeColorRows(background, 'bk', value)"
                       @change="(value) => handleLeaveColorRows(background, 'bk', value)"
-                    />
+                    >
+                      <template v-if="colorRowsNote(background, 'bk')" v-slot:append>
+                        <v-icon small class="color-rows-note" :title="colorRowsNote(background, 'bk')">mdi-alert-outline</v-icon>
+                      </template>
+                    </v-text-field>
                   </div>
 
                   <div class="background-corner-toolbar">
@@ -1392,6 +1400,23 @@ export default defineComponent({
       instance.proxy.$forceUpdate();
     };
 
+    // A note beside a color rows number that the kernel can not draw as even bands: DPC+ reads the colors once every two scanlines and PXE once
+    // a scanline, so a color row has to be a whole number of those (asked 2026-12-03: 72 color rows on 192 lines came out 2, 2, 4 lines).
+    const colorRowsNote = (background, kind) => {
+      const config = configurationStorage.value || {};
+      if (config.kernel !== 'dpcplus' || !backgroundHasColorRows(background, kind)) return '';
+      const rows = backgroundColorRows(background, kind);
+      const pictureLines = (background.pixels || []).length * backgroundRowLinesFor(background, config);
+      const step = isPxe(config) ? 1 : 2;
+      const fits = (lines) => lines >= step - 0.001 && Math.abs(lines / step - Math.round(lines / step)) < 0.001;
+      if (fits(pictureLines / rows)) return '';
+      const even = [];
+      for (let count = 192; count >= 1 && even.length < 8; count--) if (fits(pictureLines / count)) even.push(count);
+      const lines = Math.round((pictureLines / rows) * 100) / 100;
+      return `${rows} color rows are ${lines} lines each, and ${step === 2 ? 'DPC+ changes the colors only every 2 lines' : 'PXE changes the colors once a line'}, ` +
+        `so the color bands come out uneven.${even.length ? ` Even bands: ${even.join(', ')} rows.` : ''}`;
+    };
+
     // DPC+: the playfield colors and the background colors can have a number of separate rows (pfColorRows, bkColorRows; see
     // backgroundColorRows), spread over the height of the picture. The list of colors is cut or stretched to the new number.
     // `before` is the list of colors to cut or stretch (while a number is being typed it is the list the field started from, so that the colors
@@ -1984,7 +2009,7 @@ export default defineComponent({
       activeEditor, setActiveEditor, selectedBackground,
       effectiveEditor, pixelEditorRefKey,
       heightMenuVisible, heightMenuValue, heightMenuScaleContents, openHeightMenu, handleUnifiedSetHeight, heightForTiles,
-      handleSetHeightHotkey, kernelIsDpcPlus, maxBackgroundRows, defaultPfres, handleChangeBackgroundPfres,
+      handleSetHeightHotkey, kernelIsDpcPlus, colorRowsNote, maxBackgroundRows, defaultPfres, handleChangeBackgroundPfres,
       handleToggleGroupPfres, handleChangeGroupPfres, groupAspectRatio, groupPixels, groupColors, fineColors, handleGroupPixelsInput, handleClearGroupBackground, handleChangeColorRows, handleTypeColorRows, handleLeaveColorRows, pixelRowColors};
   },
 });
@@ -2615,6 +2640,12 @@ export default defineComponent({
 }
 .background-color-rows-field {
   flex: 0 0 112px;
+}
+
+/* The note on a color rows number that gives uneven color bands. */
+.color-rows-note {
+  color: #f57c00 !important;
+  cursor: help;
 }
 
 .add-frame-buttom {

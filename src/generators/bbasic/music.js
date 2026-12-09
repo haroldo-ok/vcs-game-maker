@@ -2,7 +2,7 @@
 
 import {isPxe} from '../../utils/pxe';
 import {SUBROUTINE_END_MARK, subroutineEndLabel} from './return-kind';
-import {chipNoteRegister} from './dpcplus-audio';
+import {chipNoteRegister, collectChipChannels, createDpcPlusAudioPlan} from './dpcplus-audio';
 import {chunk} from 'lodash';
 
 import {findSongById, processSongsStorageDefaults, DEFAULT_PATTERN_STEPS, LENGTH_UNITS_PER_STEP, LANE_CHANNEL, songClips, clipParts,
@@ -1555,6 +1555,161 @@ const eventsToPages = (events, getInstrumentIndex, chip) => {
   });
 };
 
+// A song's clips as the build plays them (allClips: songClips of the song): each with its pattern, the key of its unit (see songUnits), how
+// many times the whole pattern plays (capped at MAX_SEQ_REPEAT_COUNT, 16: the runtime repeat counter is a nibble, see musicSeqRepeatVarName)
+// and the key of the part a clip cut short plays after that.
+const songPlayedClips = (song, allClips) => allClips
+    .map((clip, sourceIndex) => ({...clip, sourceIndex, count: Math.min(MAX_SEQ_REPEAT_COUNT, clip.count),
+      pattern: (song.patterns || []).find(({id: pid}) => `${pid}` === `${clip.patternId}`)}))
+    .filter(({pattern}) => pattern)
+    .map((clip) => {
+      const key = unitKeyOf(clip.pattern, clip.lane);
+      const {whole, cutUnits} = clipParts(song, clip, clip.pattern);
+      return {...clip, key, count: Math.min(MAX_SEQ_REPEAT_COUNT, whole), cutKey: cutUnits ? cutUnitKey(key, cutUnits) : null};
+    });
+
+// When each clip of a song plays and what each channel plays (the units of its clips, by key, and rests between them, by frames), from the
+// frames each unit takes (unitFrames) and the channels where each has notes (unitNotes); clips from songPlayedClips, placed when the song has
+// placed clips (not a song made before the playlist).
+const songChannelLists = (song, id, clips, placed, channels, unitFrames, unitNotes) => {
+  // When each clip plays, in frames from the start of the song: a placed clip at its start (steps of the song's tempo), one of a song made
+  // before the playlist right after the one before it (by the frames the patterns really take, so the song plays as it did).
+  const stepFrames = (30 / (Number(song.tempo) || 120)) * framesPerSecond();
+  let after = 0;
+  const timeline = clips.map((clip, index) => {
+    const start = placed ? Math.round(clip.start * stepFrames) : after;
+    const frames = (unitFrames[clip.key] || 0) * clip.count + (clip.cutKey ? unitFrames[clip.cutKey] || 0 : 0);
+    after = start + frames;
+    return {clip, index, start, end: start + frames};
+  });
+  const songEnd = Math.max(0, ...timeline.map(({end}) => end));
+  // Each channel's list: the clips that play on it in the order they start, with a rest for each gap and one to the end of the song (so every
+  // channel ends with the song, and they stay in step when it loops). A clip plays on a channel where it has notes; on a channel where it has
+  // none, a clip of a song made before the playlist plays its silence there too unless a clip that plays at the same time has notes (so such a
+  // song, with no clip at the same time as another, has every clip on every channel and the same tables as before), while a placed clip's time
+  // there is part of a rest (fewer entries). Two clips with notes on one channel at the same time cannot both play there.
+  const hasNotes = (timed, channel) => [timed.clip.count ? timed.clip.key : null, timed.clip.cutKey].some((key) => key && unitNotes[key] &&
+    unitNotes[key][channel]);
+  const overlap = (a, b) => a.start < b.end && b.start < a.end;
+  const inOrder = timeline.slice().sort((a, b) => a.start - b.start || a.clip.lane - b.clip.lane || a.index - b.index);
+  const entries = {};
+  channels.forEach((channel) => {
+    const list = [];
+    let cursor = 0;
+    inOrder.forEach((timed) => {
+      const notes = hasNotes(timed, channel);
+      if (!notes && (placed || inOrder.some((other) => other !== timed && hasNotes(other, channel) && overlap(other, timed)))) return;
+      if (timed.start < cursor) {
+        if (!notes) return;
+        throw new Error(`Two patterns of the song "${song.name || id}" play on channel ${channel} at the same time: ` +
+          'move one of them, or set its instruments to another channel.');
+      }
+      if (timed.start > cursor) list.push({rest: timed.start - cursor});
+      // (A clip cut short: its whole plays, then the cut one; the clip's events are told at the end of the last.)
+      if (timed.clip.count) list.push({key: timed.clip.key, count: timed.clip.count, ...(timed.clip.cutKey ? {} : {clipIndex: timed.index})});
+      if (timed.clip.cutKey) list.push({key: timed.clip.cutKey, count: 1, clipIndex: timed.index});
+      cursor = timed.end;
+    });
+    if (songEnd > cursor) list.push({rest: songEnd - cursor});
+    entries[channel] = list;
+  });
+  return {timeline, hasNotes, entries};
+};
+
+// A rest: silent events of at most MAX_EVENT_FRAMES each (a duration byte holds no more, see flattenPatternEvents), stored once for each
+// length, as the units are.
+const restEvent = (frames) => ({audv: 0, audc: 0, audf: 0, frames, envelope: false, arpeggioSpeed: 0, arpeggioInterval: 0, arpeggioRange: 0,
+  notePlayedIndex: 0, envelopeAttack: 0, envelopeDecay: 0, envelopeDecayEnd: 0, envelopeRelease: 0, envelopeSustainLength: 0,
+  envelopeReleaseStart: 0, instrumentNp: 0, instrumentAudv: 0, hitPitch: 255, envelopeAttackEnd: 100, speech: null, speechFrames: 0});
+const musicRestEvents = (frames) => Array.from({length: Math.ceil(frames / MAX_EVENT_FRAMES)},
+    (_, i) => restEvent(Math.min(MAX_EVENT_FRAMES, frames - i * MAX_EVENT_FRAMES)));
+
+// The bytes of a song's note data, worked out from the song alone (the Music tab's sizes, see utils/graphic-bytes.js): each pattern it plays made
+// into its channels' pages as a build does (see storeUnit in resolveProjectMusic), a pattern repeated or stored again under another name counted
+// once, and the jump over each page (3 bytes). The instrument numbers are counted for this song alone, so with other songs a marker's number differs,
+// not its size. Null when the song plays nothing or cannot be worked out.
+export const songNoteDataBytesEstimate = (song) => {
+  if (!song || !songClips(song).length) return null;
+  const configurationStorage = useConfigurationStorage();
+  const config = (configurationStorage && configurationStorage.value) || {};
+  // (Which channels the DPC+ music chip plays, and how, changes the pages: the last build's plan, or before any build a plan made as the
+  // build makes it from the songs (see collectChipChannels), put back after. The songs are read as stored: the defaults function writes to the
+  // storage, which would run a computed that calls this again.)
+  const lastPlan = dpcPlusPlan;
+  try {
+    const chipOn = config.kernel === 'dpcplus' && !config.pxe && config.enableDpcPlusAudio !== false && !config.muteAllAudio;
+    if (!lastPlan && chipOn) {
+      const chipChannels = collectChipChannels({getAllBlocks: () => []}, ((useSongsStorage() || {}).value || {}).songs || []);
+      if (chipChannels.length) dpcPlusPlan = createDpcPlusAudioPlan(config, chipChannels, null);
+    }
+    return songNoteDataBytesWith(song, config);
+  } catch (e) {
+    return null;
+  } finally {
+    dpcPlusPlan = lastPlan;
+  }
+};
+const songNoteDataBytesWith = (song, config) => {
+  const soundEffects = processSoundEffectsStorageDefaults(useSoundEffectsStorage()).soundEffects;
+  const channels = new Set(musicChannelsUsedBySong(song));
+  const units = songUnits(song);
+  const envelope = {};
+  channels.forEach((channel) => {
+    envelope[channel] = false;
+  });
+  units.forEach(({pattern, lane}) => Object.entries(flattenPatternEvents(song, pattern, channels, soundEffects, config, new Map(), null, lane))
+      .forEach(([channel, events]) => {
+        if (musicChannelHasEnvelope(events)) envelope[channel] = true;
+      }));
+  const sets = new Map();
+  const indexOf = (set) => {
+    const key = instrumentSetKey(set);
+    if (!sets.has(key)) sets.set(key, sets.size);
+    return sets.get(key);
+  };
+  const stored = {};
+  let bytes = 0;
+  const store = (channel, events) => {
+    const pages = eventsToPages(events, indexOf, isChipChannel(channel)).map((page) => page.join());
+    const list = stored[channel] || (stored[channel] = []);
+    for (let start = 0; start + pages.length <= list.length; start++) {
+      if (pages.every((page, i) => list[start + i] === page)) return;
+    }
+    list.push(...pages);
+    bytes += pages.reduce((sum, page) => sum + page.split(',').length + 3, 0);
+  };
+  const unitFrames = {};
+  const unitNotes = {};
+  units.forEach(({key, pattern, lane}) => {
+    unitFrames[key] = 0;
+    unitNotes[key] = {};
+    Object.entries(flattenPatternEvents(song, pattern, channels, soundEffects, config, new Map(), envelope, lane)).forEach(([channel, events]) => {
+      unitFrames[key] = Math.max(unitFrames[key], events.reduce((sum, event) => sum + event.frames, 0));
+      unitNotes[key][channel] = events.some((event) => !isRestEvent(event));
+      store(channel, events);
+    });
+  });
+  // (The rests between the clips on each channel, and to the end of the song, are pages too.)
+  const placed = Array.isArray(song.clips) && song.clips.length > 0;
+  const {entries} = songChannelLists(song, song.id, songPlayedClips(song, songClips(song)), placed, channels, unitFrames, unitNotes);
+  channels.forEach((channel) => entries[channel].filter((entry) => entry.rest !== undefined)
+      .forEach((entry) => store(channel, musicRestEvents(entry.rest))));
+  return bytes;
+};
+
+// The bytes of each song's note data in a build, by its id: the pages the song stored (a page another song stored first is that one's), each
+// with the jump over it (see generateMusicDataTables). Empty without music.
+export const songNoteDataBytesOf = (music) => {
+  const bytes = {};
+  if (!music) return bytes;
+  Object.entries(music.channelPages || {}).forEach(([channel, pages]) => pages.forEach((page, index) => {
+    const songId = ((music.channelPageSongIds || {})[channel] || [])[index];
+    if (songId === undefined || songId === null) return;
+    bytes[songId] = (bytes[songId] || 0) + page.length + 3;
+  }));
+  return bytes;
+};
+
 // Finds every song the project actually needs compiled in for playback and
 // builds one COMBINED set of per-channel data pages spanning all of them
 // (see eventsToPages - a channel needing more than one data table's worth of
@@ -1802,15 +1957,7 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
     // other. The repeat count is capped at MAX_SEQ_REPEAT_COUNT (16): the runtime repeat counter is a nibble (see musicSeqRepeatVarName).
     const placed = Array.isArray(song.clips) && song.clips.length > 0;
     const allClips = songClips(song);
-    const clips = allClips
-        .map((clip, sourceIndex) => ({...clip, sourceIndex, count: Math.min(MAX_SEQ_REPEAT_COUNT, clip.count),
-          pattern: (song.patterns || []).find(({id: pid}) => `${pid}` === `${clip.patternId}`)}))
-        .filter(({pattern}) => pattern)
-        .map((clip) => {
-          const key = unitKeyOf(clip.pattern, clip.lane);
-          const {whole, cutUnits} = clipParts(song, clip, clip.pattern);
-          return {...clip, key, count: Math.min(MAX_SEQ_REPEAT_COUNT, whole), cutKey: cutUnits ? cutUnitKey(key, cutUnits) : null};
-        });
+    const clips = songPlayedClips(song, allClips);
     // unitStartPage[channel][key] = which page (an index into the COMBINED channelPages array, spanning every included song) a unit's data
     // (a pattern as one of its clips plays it, see songUnits, or a rest) starts at.
     const unitStartPage = {};
@@ -1885,57 +2032,10 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
       });
     });
 
-    // When each clip plays, in frames from the start of the song: a placed clip at its start (steps of the song's tempo), one of a song made
-    // before the playlist right after the one before it (by the frames the patterns really take, so the song plays as it did).
-    const stepFrames = (30 / (Number(song.tempo) || 120)) * framesPerSecond();
-    let after = 0;
-    const timeline = clips.map((clip, index) => {
-      const start = placed ? Math.round(clip.start * stepFrames) : after;
-      const frames = (unitFrames[clip.key] || 0) * clip.count + (clip.cutKey ? unitFrames[clip.cutKey] || 0 : 0);
-      after = start + frames;
-      return {clip, index, start, end: start + frames};
-    });
-    const songEnd = Math.max(0, ...timeline.map(({end}) => end));
-    // Each channel's list: the clips that play on it in the order they start, with a rest for each gap and one to the end of the song (so every
-    // channel ends with the song, and they stay in step when it loops). A clip plays on a channel where it has notes; on a channel where it has
-    // none, a clip of a song made before the playlist plays its silence there too unless a clip that plays at the same time has notes (so such a
-    // song, with no clip at the same time as another, has every clip on every channel and the same tables as before), while a placed clip's time
-    // there is part of a rest (fewer entries). Two clips with notes on one channel at the same time cannot both play there.
-    const hasNotes = (timed, channel) => [timed.clip.count ? timed.clip.key : null, timed.clip.cutKey].some((key) => key && unitNotes[key] &&
-      unitNotes[key][channel]);
-    const overlap = (a, b) => a.start < b.end && b.start < a.end;
-    const inOrder = timeline.slice().sort((a, b) => a.start - b.start || a.clip.lane - b.clip.lane || a.index - b.index);
-    const entries = {};
-    channels.forEach((channel) => {
-      const list = [];
-      let cursor = 0;
-      inOrder.forEach((timed) => {
-        const notes = hasNotes(timed, channel);
-        if (!notes && (placed || inOrder.some((other) => other !== timed && hasNotes(other, channel) && overlap(other, timed)))) return;
-        if (timed.start < cursor) {
-          if (!notes) return;
-          throw new Error(`Two patterns of the song "${song.name || id}" play on channel ${channel} at the same time: ` +
-            'move one of them, or set its instruments to another channel.');
-        }
-        if (timed.start > cursor) list.push({rest: timed.start - cursor});
-        // (A clip cut short: its whole plays, then the cut one; the clip's events are told at the end of the last.)
-        if (timed.clip.count) list.push({key: timed.clip.key, count: timed.clip.count, ...(timed.clip.cutKey ? {} : {clipIndex: timed.index})});
-        if (timed.clip.cutKey) list.push({key: timed.clip.cutKey, count: 1, clipIndex: timed.index});
-        cursor = timed.end;
-      });
-      if (songEnd > cursor) list.push({rest: songEnd - cursor});
-      entries[channel] = list;
-    });
-    // A rest: silent events of at most MAX_EVENT_FRAMES each (a duration byte holds no more, see flattenPatternEvents), stored once for each
-    // length, as the units are.
-    const restEvent = (frames) => ({audv: 0, audc: 0, audf: 0, frames, envelope: false, arpeggioSpeed: 0, arpeggioInterval: 0, arpeggioRange: 0,
-      notePlayedIndex: 0, envelopeAttack: 0, envelopeDecay: 0, envelopeDecayEnd: 0, envelopeRelease: 0, envelopeSustainLength: 0,
-      envelopeReleaseStart: 0, instrumentNp: 0, instrumentAudv: 0, hitPitch: 255, envelopeAttackEnd: 100, speech: null, speechFrames: 0});
-    const restEvents = (frames) => Array.from({length: Math.ceil(frames / MAX_EVENT_FRAMES)},
-        (_, i) => restEvent(Math.min(MAX_EVENT_FRAMES, frames - i * MAX_EVENT_FRAMES)));
+    const {timeline, hasNotes, entries} = songChannelLists(song, id, clips, placed, channels, unitFrames, unitNotes);
     channels.forEach((channel) => {
       entries[channel].filter((entry) => entry.rest !== undefined).forEach((entry) => {
-        if (unitStartPage[channel][`rest${entry.rest}`] === undefined) storeUnit(channel, `rest${entry.rest}`, restEvents(entry.rest));
+        if (unitStartPage[channel][`rest${entry.rest}`] === undefined) storeUnit(channel, `rest${entry.rest}`, musicRestEvents(entry.rest));
       });
     });
     const startPageOf = (channel, entry) => unitStartPage[channel][entry.rest !== undefined ? `rest${entry.rest}` : entry.key] ?? 0;

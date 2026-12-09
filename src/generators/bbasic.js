@@ -1993,6 +1993,7 @@ Blockly.BBasic.init = function(workspace) {
   // Titlescreen Kernel files a project no longer uses at all.
   this.titleScreenUsedKernelKeys = undefined;
   this.titleScreenHasScoreCard = false;
+  this.soundPlayLabelCount = 0;
   this.titleScreenAsmFiles = {};
   // Same "reset every compile" reasoning as the two lines just above, for
   // the exact same "HAD one, then removed it" gap - this one is only ever
@@ -5808,7 +5809,7 @@ Blockly.BBasic.extraPlayerNusizLine = function(n) {
 // The lines a Wait block puts after each frame of its wait (see runOnceKeepLines): what the reset left fired stays touched, so a Run once block that contains the wait,
 // or is before it, does not run again after it. The same bytes and guard as the reset.
 Blockly.BBasic.generateRunOnceWaitKeep = function() {
-  if (this.runOnceRamBytes) return runOnceKeepLines(this.runOnceRamBytes).join(String.fromCharCode(10));
+  if (this.runOnceRamBytes) return runOnceKeepLines(this.runOnceRamBytes, this.blockNumbers.next('runOnceKeep')).join(String.fromCharCode(10));
   const bytes = this.runOnceByteLetters || [];
   if (!bytes.length) return '';
   const hostedNames = this.runOnceHostedBytes || new Set();

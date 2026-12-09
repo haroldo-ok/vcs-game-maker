@@ -126,8 +126,10 @@
                 >
                   <v-icon>{{ isCollapsed(entry) ? 'mdi-chevron-down' : 'mdi-chevron-up' }}</v-icon>
                 </v-btn>
-                <div class="text-id-badge" title="The number to use with &quot;Show text ID&quot; - stays the same no matter how cards are rearranged below.">
-                  ID:{{ entry.id }}
+                <div class="text-id-badge">
+                  <span title="The number to use with &quot;Show text ID&quot; - stays the same no matter how cards are rearranged below.">ID:{{ entry.id }}</span><graphic-bytes
+                    :measured="measuredGraphicBytes.text[entry.id]" :graphic="entry" :estimate="textEntryBytesEstimate(entry)" what="text"
+                    estimate-title="About how many ROM bytes this text takes in the text table: a row of 12 characters for each line, and its characters again for the scrolling blocks when it is longer than the text shows; a build measures it" />
                 </div>
                 <div class="text-toolbar-top-right">
                   <confirm-delete-menu
@@ -253,6 +255,9 @@ import {max} from 'lodash';
 import CardFolderBar from '../components/CardFolderBar.vue';
 import ColorSwatchPicker from '../components/ColorSwatchPicker.vue';
 import ConfirmDeleteMenu from '../components/ConfirmDeleteMenu.vue';
+import GraphicBytes from '../components/GraphicBytes.vue';
+import {useMeasuredGraphicBytes} from '../utils/graphic-bytes';
+import {textEntryBytes} from '../generators/bbasic/text-minikernel';
 import TextFontEditor from '../components/TextFontEditor.vue';
 import {useCollapsedIds} from '../hooks/collapse';
 import {tryRedoReorder, tryUndoReorder} from '../hooks/reorder-history';
@@ -272,7 +277,7 @@ import {pronunciationsFor} from '../utils/speakjet-dictionary';
 import {speakBytes, stopSpeech, speechTimeHint, setSpeechDurationListener} from '../utils/speech-preview';
 
 export default defineComponent({
-  components: {CardFolderBar, ColorSwatchPicker, ConfirmDeleteMenu, TextFontEditor},
+  components: {CardFolderBar, ColorSwatchPicker, ConfirmDeleteMenu, GraphicBytes, TextFontEditor},
   setup() {
     const textStringsStorage = useTextStringsStorage();
     const configurationStorage = useConfigurationStorage();
@@ -588,7 +593,11 @@ export default defineComponent({
     onMounted(() => window.addEventListener('keydown', handleHistoryHotkey));
     onBeforeUnmount(() => window.removeEventListener('keydown', handleHistoryHotkey));
 
+    // The ROM bytes of each entry (see utils/graphic-bytes.js), beside its ID.
+    const measuredGraphicBytes = useMeasuredGraphicBytes();
+    const textEntryBytesEstimate = (entry) => textEntryBytes(entry.text, entry.justify);
     return {
+      measuredGraphicBytes, textEntryBytesEstimate,
       selectedCardId, selectedCardIds, selectCard, deselectCard, deleteQuestion,
       state, handleChildChange, handleAddEntry, handleDeleteEntry, handleDuplicateEntry, handleTextChange,
       isCollapsed, toggleCollapsed, textBkColor, enableTextScrollCursor,

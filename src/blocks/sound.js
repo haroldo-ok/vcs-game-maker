@@ -57,10 +57,11 @@ export const DPC_PLUS_CHANNEL_OPTIONS = [
   ['Ch1 (TIA)', '1'],
 ];
 
-// Whether the project's sounds are played by the DPC+ sound chip.
+// Whether the project's sounds are played by the DPC+ sound chip (not on PXE: its build has no chip and plays channels 2 and 3 on channel 0,
+// so it has channels 0 and 1 only; a block set to 2 or 3 shows channel 0, as on the standard kernel).
 export const dpcPlusChipOn = () => {
   const config = (useConfigurationStorage() && useConfigurationStorage().value) || {};
-  return config.kernel === 'dpcplus' && config.enableDpcPlusAudio !== false;
+  return config.kernel === 'dpcplus' && !config.pxe && config.enableDpcPlusAudio !== false;
 };
 
 // The channel choices of a sound block or a Music tab track.

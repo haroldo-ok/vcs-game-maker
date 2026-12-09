@@ -1711,7 +1711,7 @@ Blockly.defineBlocksWithJsonArray([
     'args0': [],
     'output': 'Number',
     'colour': BACKGROUND_COLOR,
-    'tooltip': 'The playfield column (0-31, 0-39, 0-63 or 0-119 with a wider PXE playfield) found by the last "Find playfield pixel collided with" block. Meaningless before that block has run this frame.',
+    'tooltip': 'The playfield column (0-31, 0-39, 0-63 or 0-119 with a wider PXE playfield) found by the last "Find playfield pixel collided with" block. Meaningless before that block has run this frame. 255 when nothing new was hit: when the sprite has a Bounce block, from the second frame of the same collision on (so a hit counts once). Leave 255 out of a check such as "column > 20" (column > 20 and column < 255).',
   },
   {
     'type': `background_collision_pixel_row`,
@@ -1719,7 +1719,7 @@ Blockly.defineBlocksWithJsonArray([
     'args0': [],
     'output': 'Number',
     'colour': BACKGROUND_COLOR,
-    'tooltip': 'The playfield row found by the last "Find playfield pixel collided with" block. Meaningless before that block has run this frame.',
+    'tooltip': 'The playfield row found by the last "Find playfield pixel collided with" block. Meaningless before that block has run this frame. 255 when nothing new was hit: when the sprite has a Bounce block, from the second frame of the same collision on (so a hit counts once). Leave 255 out of a check such as "row > 18" (row > 18 and row < 255).',
   },
   // Per-row color noise for the playfield, the background twin of the player
   // "rainbow colors" block.

@@ -94,7 +94,9 @@
                 >
                   <v-icon>{{ isCollapsed(scene.table) ? 'mdi-chevron-down' : 'mdi-chevron-up' }}</v-icon>
                 </v-btn>
-                <div class="scene-id-badge" title="The ID for the Set scene by ID block">ID:{{ scene.table.id }}</div>
+                <div class="scene-id-badge"><span title="The ID for the Set scene by ID block">ID:{{ scene.table.id }}</span><graphic-bytes
+                  :measured="measuredGraphicBytes.data[scene.table.id]" :graphic="scene.table" :estimate="dataTableBytesEstimate(scene.table)" what="table"
+                  :estimate-title="DATA_BYTES_ESTIMATE_TITLE" /></div>
 
                 <div class="scene-toolbar-top-right">
                   <confirm-delete-menu
@@ -677,6 +679,8 @@ import {max} from 'lodash';
 import ColorSwatchPicker from '../components/ColorSwatchPicker.vue';
 import CardFolderBar from '../components/CardFolderBar.vue';
 import ConfirmDeleteMenu from '../components/ConfirmDeleteMenu.vue';
+import GraphicBytes from '../components/GraphicBytes.vue';
+import {dataTableBytesEstimate, DATA_BYTES_ESTIMATE_TITLE, useMeasuredGraphicBytes} from '../utils/graphic-bytes';
 import EditorZoom from '../components/EditorZoom.vue';
 import PixelGridToggle from '../components/PixelGridToggle.vue';
 import {useEditorZoom} from '../hooks/zoom';
@@ -758,7 +762,7 @@ const PLAYER_WIDTH_LABELS = ['1 copy', '2 copies, close', '2 copies, medium', '3
   '3 copies, medium', 'Quad-sized'];
 
 export default defineComponent({
-  components: {CardFolderBar, ColorSwatchPicker, ConfirmDeleteMenu, EditorZoom, PixelGridToggle},
+  components: {CardFolderBar, ColorSwatchPicker, ConfirmDeleteMenu, EditorZoom, GraphicBytes, PixelGridToggle},
   setup() {
     const dataStorage = useDataTablesStorage();
     const configurationStorage = useConfigurationStorage();
@@ -1994,7 +1998,10 @@ export default defineComponent({
       if (scrollContainer) scrollContainer.removeEventListener('scroll', handleScroll);
     });
 
+    // The ROM bytes of each scene's table (see utils/graphic-bytes.js), beside its ID.
+    const measuredGraphicBytes = useMeasuredGraphicBytes();
     return {
+      measuredGraphicBytes, dataTableBytesEstimate, DATA_BYTES_ESTIMATE_TITLE,
       scenes, selected, zoom, showGrid, showGridLabels, cardColumns, backgroundItems, animationItems, selectedCardId, selectedCardIds, selectCard, deleteQuestion, isCollapsed, handleToggle,
       visibleScenes, foldersOf, openFolderId, openFolder, refresh, handleAddFolder, handleDeleteFolder, handleDropCards, draggingCardIndex, cardHandleListeners,
       folderToolbar, folderToolbarHeight, folderToolbarPinned,
