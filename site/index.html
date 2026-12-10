@@ -101,23 +101,23 @@
 
     <section class="downloads" id="download">
       <h2>Download VCS GAME MAKER</h2>
-      <p class="count" id="dl-version">Version 0.55.4</p>
+      <p class="count" id="dl-version">Version 0.55.5</p>
       <div class="dl-groups">
         <div class="dl-group">
           <p class="dl-title">Windows</p>
-          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.4/VCS-Game-Maker-0.55.4-Windows-Setup.msi" data-asset="Windows-Setup.msi">Intel / AMD (installer)</a>
-          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.4/VCS-Game-Maker-0.55.4-Windows-arm64-Setup.msi" data-asset="Windows-arm64-Setup.msi">ARM (installer)</a>
+          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.5/VCS-Game-Maker-0.55.5-Windows-Setup.msi" data-asset="Windows-Setup.msi">Intel / AMD (installer)</a>
+          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.5/VCS-Game-Maker-0.55.5-Windows-arm64-Setup.msi" data-asset="Windows-arm64-Setup.msi">ARM (installer)</a>
         </div>
         <div class="dl-group">
           <p class="dl-title">macOS</p>
-          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.4/VCS-Game-Maker-0.55.4-macOS-arm64.dmg" data-asset="macOS-arm64.dmg">Apple silicon (dmg)</a>
-          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.4/VCS-Game-Maker-0.55.4-macOS-x64.dmg" data-asset="macOS-x64.dmg">Intel (dmg)</a>
+          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.5/VCS-Game-Maker-0.55.5-macOS-arm64.dmg" data-asset="macOS-arm64.dmg">Apple silicon (dmg)</a>
+          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.5/VCS-Game-Maker-0.55.5-macOS-x64.dmg" data-asset="macOS-x64.dmg">Intel (dmg)</a>
         </div>
         <div class="dl-group">
           <p class="dl-title">Linux</p>
-          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.4/VCS-Game-Maker-0.55.4-Linux-x64.AppImage.tar.gz" data-asset="Linux-x64.AppImage.tar.gz">Intel / AMD (AppImage)</a>
-          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.4/VCS-Game-Maker-0.55.4-Linux-arm64.AppImage.tar.gz" data-asset="Linux-arm64.AppImage.tar.gz">ARM (AppImage)</a>
-          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.4/VCS-Game-Maker-0.55.4-Linux-x64-VCS-portable.tar.gz" data-asset="Linux-x64-VCS-portable.tar.gz">2021 VCS (portable)</a>
+          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.5/VCS-Game-Maker-0.55.5-Linux-x64.AppImage.tar.gz" data-asset="Linux-x64.AppImage.tar.gz">Intel / AMD (AppImage)</a>
+          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.5/VCS-Game-Maker-0.55.5-Linux-arm64.AppImage.tar.gz" data-asset="Linux-arm64.AppImage.tar.gz">ARM (AppImage)</a>
+          <a class="button" href="https://github.com/haroldo-ok/vcs-game-maker/releases/download/0.55.5/VCS-Game-Maker-0.55.5-Linux-x64-VCS-portable.tar.gz" data-asset="Linux-x64-VCS-portable.tar.gz">2021 VCS (portable)</a>
         </div>
       </div>
     </section>
@@ -234,7 +234,9 @@
 
     <section class="feature wide" id="updates">
       <h2>Latest updates</h2>
-      <p><strong>Version 0.55.4</strong> (<a href="https://github.com/haroldo-ok/vcs-game-maker/releases/latest">release page</a>)</p>
+      <p><strong>Version 0.55.5</strong> (<a href="https://github.com/haroldo-ok/vcs-game-maker/releases/latest">release page</a>)</p>
+      <p>Songs go to and from MIDI files: a .MID file becomes a new song or replaces the current one, with a channel and an instrument for each of its tracks, the highest note kept where notes sound together, and notes moved by octaves to ones the instrument plays. The Data, Scene, Sound, Text and Music tabs show each item's size in ROM beside its ID, the Title tab shows the whole title screen's size, and its graphic sizes are closer to what the build uses. PXE plays every sound on the TIA: its sounds, previews and channel lists follow it. The playfield editor warns when a number of color rows gives uneven color bands. Fixed: a DPC+ project with Run once and two Wait frames blocks that did not build.</p>
+      <p><strong>Version 0.55.4</strong></p>
       <p>PXE is in the Kernel list as PXE (alpha 0.1). New Variables blocks: two bits of a variable as 0 to 3; add or subtract with blocks that run when it wraps past 255 or below 0, or for a variable read as -128 to 127 when it goes past 127 or below -128; "is negative"; and decimal counters that count 00 to 99 like the score, shown in two score digits with a new Score block. The Playfield transition works on DPC+ and PXE. Each graphic on the Sprites, Playfield and Title tabs shows its size in ROM beside its ID. With two scores, the score bars and lives are drawn on a separate line, 2, 4 or 8 scanlines tall. The piano roll plays and records from a MIDI keyboard, opens at middle C and is faster; a new option spreads music pattern changes over frames, and the DPC+ music routine is smaller and faster. Optimize for speed now writes multiplies and divides out in place. Fixed: DPC+ background colors a row off when a scroll starts, standard kernel transition colors, and builds that fit or not depending on what was built before.</p>
       <p><strong>Version 0.55.3</strong></p>
       <p>The two score layouts (3 + 3, 4 + 2 and 5 + 1) and the Set score layout block work on the DPC+ kernel too, drawn the same as on the standard kernel. A data table read from several banks is kept once, in the bank that reads it most, and the tables move out of a full main bank. The bank planner can move an event together with the table it reads, and the build log says when one event is bigger than any bank. The Score digit tooltips say how to show the extra glyphs of the score font.</p>
