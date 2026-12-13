@@ -16,6 +16,7 @@ import './display-ram';
 import './event';
 import './input';
 import './label';
+import './list';
 import './loops';
 import './math';
 import './music';

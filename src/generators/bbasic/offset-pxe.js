@@ -1,5 +1,7 @@
 'use strict';
 
+import {listDefinitions, displayRamListPlacement} from './list';
+
 // The Playfield offset block on the PXE kernel. The DPC+ kernel does it with a program of the project on the coprocessor (offset-arm.js), and the
 // PXE ROM can not hold one, so the 6502 does it a cell at a time through the two functions the ARM program has: pfread (24) and pfpixel (12 sets, 13
 // clears). It moves the pixels as the coprocessor's pass() and columns() do (public/bb19/includes/custom/armprog.c):
@@ -16,8 +18,8 @@ export const PXE_OFFSET_VARS = ['pxoDir', 'pxoX1', 'pxoX2', 'pxoY1', 'pxoY2', 'p
 
 // The bytes of the Display RAM (the extended RAM from $0400 to $06FF, six areas of 128 bytes) that the blocks of the project use, with the data
 // stream pointers ($06F8 to $06FD), which are never taken. A fill, a copy or a data stream pointer with a start or count that is not a number can
-// reach any later byte, so it takes its area and all the areas after it.
-export const pxeExtendedRamUsed = (blocks) => {
+// reach any later byte, so it takes its area and all the areas after it. The lists (see generators/bbasic/list.js) go in the bytes these leave.
+export const displayRamBlocksUsed = (blocks) => {
   const used = new Set();
   const take = (from, to) => {
     for (let at = from; at <= Math.min(to, 0x6ff); at++) used.add(at);
@@ -51,6 +53,22 @@ export const pxeExtendedRamUsed = (blocks) => {
     }
   });
   take(0x6f8, 0x6fd);
+  return used;
+};
+
+// The positions (area * 128 + byte) of the bytes the Display RAM blocks use, for placing the lists.
+export const displayRamBlocksUsedPositions = (blocks) => new Set([...displayRamBlocksUsed(blocks)].map((at) => at - 0x400));
+
+// Where each list of the project goes in Display RAM (name to start position), the same in init() and here.
+export const displayRamListPlaces = (blocks) => displayRamListPlacement(listDefinitions(blocks), displayRamBlocksUsedPositions(blocks));
+
+// Those bytes and the lists'.
+export const pxeExtendedRamUsed = (blocks) => {
+  const used = displayRamBlocksUsed(blocks);
+  const counts = new Map(listDefinitions(blocks).map(({name, count}) => [name, count]));
+  displayRamListPlaces(blocks).forEach((start, name) => {
+    for (let k = 0; k < counts.get(name); k++) used.add(0x400 + start + k);
+  });
   return used;
 };
 

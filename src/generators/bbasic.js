@@ -270,7 +270,7 @@ export const SUPERCHIP_VAR_START = 12;
 
 // The blocks whose generated code reads the display memory into a scratch byte (see readScratchNames in init()), and how many extra
 // scratch bytes a statement with many such reads can be given.
-const READ_SCRATCH_BLOCK_TYPES = ['display_ram_get', 'data_stream_read', 'palette_get', 'palette_is_pal', 'pxe_pf_scroll_get', 'pxe_pf_column_row_get'];
+const READ_SCRATCH_BLOCK_TYPES = ['display_ram_get', 'data_stream_read', 'palette_get', 'palette_is_pal', 'pxe_pf_scroll_get', 'pxe_pf_column_row_get', 'list_get'];
 const MAX_EXTRA_READ_SCRATCH = 6;
 
 // The Variables blocks a user variable may be used by and still live in the display memory (see displayRamEligibleNames in init()),
@@ -3762,6 +3762,35 @@ Blockly.BBasic.init = function(workspace) {
   Blockly.BBasic.dpcPlusScrollFor = this.dpcPlusScrollFor;
   Blockly.BBasic.dpcPlusScroll = this.dpcPlusScroll;
   Blockly.BBasic.dpcPlusScrollRows = this.dpcPlusScrollRows;
+  // The lists of the project (see generators/bbasic/list.js): in Display RAM on PXE, and on DPC+ when it is there (127 playfield rows or fewer, no
+  // scrolling background); else, or when Display RAM has no room left for one, in variables side by side. listDisplayRamTop: the positions up to the
+  // top byte of the lists in Display RAM, which the DPC+ variables that go in the display memory leave alone (see displayRamSpillLayout).
+  this.listPlacements = new Map();
+  this.listDisplayRamTop = 0;
+  this.listBlockHints = new Map();
+  {
+    const allBlocks = workspace.getAllBlocks(false);
+    const lists = listDefinitions(allBlocks);
+    const pxeOn = isPxe(config);
+    const inDisplayRam = pxeOn || (config.kernel === 'dpcplus' && !this.dpcPlusScroll && dpcPlusPfresOf(config) <= 127);
+    const places = lists.length && inDisplayRam ? displayRamListPlaces(allBlocks) : new Map();
+    lists.forEach(({name, count}) => {
+      if (places.has(name)) {
+        const position = places.get(name);
+        this.listPlacements.set(name, {kind: pxeOn ? 'pxe' : 'dpc', position, count});
+        this.listDisplayRamTop = Math.max(this.listDisplayRamTop, position + count);
+        return;
+      }
+      reserveDevVarBlock(`_list_${name}_`, count, `list ${name}`);
+      const names = this.devVarBlocks[this.devVarBlocks.length - 1];
+      this.listPlacements.set(name, {kind: 'ram', names, count});
+      this.listBlockHints.set(names[0], `the List block "${name}" takes ${count} variable${count === 1 ? '' : 's'} side by side` +
+        (config.kernel === 'dpcplus' && !pxeOn ? (inDisplayRam ? ' (Display RAM has no room left for it)' :
+          ' (with 127 playfield rows or fewer and no scrolling background it goes in Display RAM instead)') :
+          !superchipOn(config) ? ' (enable Superchip RAM on the Options tab for more, or give the list fewer items)' : ' (give the list fewer items)'));
+    });
+  }
+  Blockly.BBasic.listPlacements = this.listPlacements;
   if (this.dpcPlusScrollRows) {
     const colorOnlyBlocks = workspace.getAllBlocks(false).filter((block) => block.isEnabled() &&
       block.type === 'background_scroll_colors');
@@ -4282,6 +4311,8 @@ Blockly.BBasic.init = function(workspace) {
       let start = front.length;
       while (start + names.length <= availableLetters.length && !side(names.map((_, i) => availableLetters[start + i]))) start++;
       if (start + names.length > availableLetters.length) {
+        const listHint = this.listBlockHints && this.listBlockHints.get(names[0]);
+        if (listHint) throw new Error(`There is no room for a list: ${listHint}.`);
         throw new Error(`The ${names.length} bytes of ${names[0]} to ${names[names.length - 1]} could not be placed side by side.`);
       }
       // (The letters of a gap before the run are given names nothing uses.)
@@ -5791,7 +5822,8 @@ Blockly.BBasic.displayRamSpillLayout = function(config, workspace) {
   // (The build's pushes are a few bytes deep; each push block of the project may be inside another, so 8 for each, at least 32 in all.)
   this.displayRamStackBytes = positioned ? 0 : Math.max(0, DPC_STACK_BYTES - Math.min(DPC_STACK_BYTES, 32 + pushes * 8));
   this.displayRamTablesFree = !this.dpcPlusScroll && dpcPlusPfresOf(config) <= 127;
-  this.displayRamSpillCapacity = this.displayRamStackBytes + (this.displayRamTablesFree ? DISPLAY_RAM_VAR_CAPACITY : 0);
+  // (The lists in Display RAM are at the bottom of it, see listPlacements in init(): the variables are given the bytes above them.)
+  this.displayRamSpillCapacity = this.displayRamStackBytes + (this.displayRamTablesFree ? DISPLAY_RAM_VAR_CAPACITY - (this.listDisplayRamTop || 0) : 0);
 };
 // The place of the variable number `index` in the display memory (see displayRamSpillLayout): the stack's bytes first, then the tables' from the last
 // table's top byte down.
@@ -7257,6 +7289,8 @@ Blockly.BBasic.generateDpcPlusBankPreamble = function() {
     'end\n' +
     // The variables that went in the display memory start at 0 too (see displayRamVars in init()).
     this.generateDisplayRamVarClears() +
+    // The lists in Display RAM start at 0 as well.
+    listClearLines(this.listPlacements) +
     // The Score tab's 5 digits option: the leftmost digit reads these 8 bytes of display memory, which have to hold zeros (see
     // SCOREBLANK in DPCplus_kernel.asm; an immediate load of 0 would read a data fetcher in the kernel).
     // A secondary score font: the coprocessor starts with the primary one's table.
@@ -10606,7 +10640,8 @@ import random from './bbasic/random';
 import score from './bbasic/score';
 import sound from './bbasic/sound';
 import avoxMemory, {PXE_SAVE_STATEMENT} from './bbasic/avox-memory';
-import {reservePxeOffsetDevVars, pxeOffsetPlacement} from './bbasic/offset-pxe';
+import {reservePxeOffsetDevVars, pxeOffsetPlacement, displayRamListPlaces} from './bbasic/offset-pxe';
+import list, {listDefinitions, listClearLines} from './bbasic/list';
 import speech, {prepareSpeech, generateSpeechChecks, SPEECH_POSITION_VAR, SPEECH_POSITION_HIGH_VAR, SPEECH_QUEUE_VARS,
   HIGH_SCORE_VARS, voiceNoteCounterVar, voiceNoteTimerVar} from './bbasic/speech';
 import soundfx, {envelopeFlatOn, envelopeFlatOverflowed, setEnvelopeFlatDisabled, soundEffectChannelHasEnvelope, resetEnvelopeConfigs, resetSoundDescriptions, getSoundDescriptions, resetPitchTables,
@@ -10626,7 +10661,8 @@ import {runOnceResetLines, runOnceKeepLines, runOnceClearLines, runOnceStartupLi
 import {collectChipChannels, createDpcPlusAudioPlan, DPC_AUDIO_SUBROUTINE_NAME, dpcAudioVars, redirectSoundRegisters} from './bbasic/dpcplus-audio';
 
 [background, bit, collision, color, colour, data, event, functionGenerators, input, logic, loops, math, music,
-  palette, random, score, sound, soundfx, speech, avoxMemory, sprites, spritePool, spriteLock, spriteOverlap, subroutine, text, textMinikernel, titlescreen, triggers, variables]
+  palette, random, score, sound, soundfx, speech, avoxMemory, sprites, spritePool, spriteLock, spriteOverlap, subroutine, text, textMinikernel, titlescreen, triggers, variables,
+  list]
     .forEach((init) => init(Blockly));
 // (After the generators are in: "Colliding sprite" wraps some of them, see bbasic/colliding-sprite.js.)
 installCollidingSprite(Blockly);

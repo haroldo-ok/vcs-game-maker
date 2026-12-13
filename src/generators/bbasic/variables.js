@@ -148,6 +148,8 @@ export default (Blockly) => {
     const waiting = (Blockly.BBasic.pendingPreambleLines || []).join('\n');
     return names.find((name) => !(`${waiting}\n`).includes(`sta ${name}\n`)) || names[names.length - 1];
   };
+  // (The List get block reads into one too: generators/bbasic/list.js.)
+  Blockly.BBasic.freeReadScratch = freeReadScratch;
   Blockly.BBasic['display_ram_get'] = function(block) {
     if (displayRamProblem()) return ['0', Blockly.BBasic.ORDER_ATOMIC];
     const result = freeReadScratch();

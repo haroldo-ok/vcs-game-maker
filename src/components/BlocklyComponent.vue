@@ -410,6 +410,13 @@ if (!Blockly.Variables.flyoutCategory.isExtraBlocksPatch) {
         '<value name="VALUE"><shadow type="math_number"><field name="NUM">0</field></shadow></value>' +
         '</block>' +
         '<block type="system_variable_get"></block>' +
+        '<block type="list_define"></block>' +
+        '<block type="list_set"><value name="INDEX"><shadow type="math_number"><field name="NUM">0</field></shadow></value>' +
+        '<value name="VALUE"><shadow type="math_number"><field name="NUM">0</field></shadow></value></block>' +
+        '<block type="list_change"><value name="INDEX"><shadow type="math_number"><field name="NUM">0</field></shadow></value>' +
+        '<value name="VALUE"><shadow type="math_number"><field name="NUM">1</field></shadow></value></block>' +
+        '<block type="list_get"><value name="INDEX"><shadow type="math_number"><field name="NUM">0</field></shadow></value></block>' +
+        '<block type="list_length"></block>' +
         '<block type="display_ram_set"><value name="VALUE"><shadow type="math_number"><field name="NUM">0</field></shadow></value></block>' +
         '<block type="display_ram_change"><value name="VALUE"><shadow type="math_number"><field name="NUM">1</field></shadow></value></block>' +
         '<block type="display_ram_get"></block>' +
