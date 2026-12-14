@@ -9,6 +9,61 @@
         Reset to Defaults
       </v-btn>
 
+      <v-select
+        v-model="consoleChoice"
+        :items="consoleOptions"
+        label="Console"
+        hint="The Atari 7800 (alpha) builds with 7800basic and runs in a 7800 emulator. For now every 7800 project builds a template program (a sprite moved with the joystick); the blocks come in later versions."
+        persistent-hint
+
+      />
+
+      <template v-if="consoleIs7800">
+        <v-divider class="my-2" />
+        <div class="option-section-header" @click="() => toggleSection('console7800')">
+          <v-btn icon small :title="isSectionCollapsed('console7800') ? 'Expand this section' : 'Collapse this section'">
+            <v-icon>{{ isSectionCollapsed('console7800') ? 'mdi-chevron-right' : 'mdi-chevron-down' }}</v-icon>
+          </v-btn>
+          <span class="text-subtitle-1">Atari 7800 Options</span>
+        </div>
+        <div v-if="!isSectionCollapsed('console7800')" class="option-section-content">
+          <v-select
+            v-model="configurationState.romSize7800"
+            @change="handleChangeConfiguration"
+            :items="romSizes7800"
+            label="ROM size"
+            hint="Sizes over 48k switch banks; RAM adds 16K of RAM at $4000, BANKRAM two banks of it."
+            persistent-hint
+          />
+          <v-select
+            v-model="configurationState.zoneHeight7800"
+            @change="handleChangeConfiguration"
+            :items="zoneHeights7800"
+            label="Zone height"
+            hint="The screen is drawn in bands (zones) this many lines tall; sprites and characters are made of zones."
+            persistent-hint
+          />
+          <v-select
+            v-model="configurationState.screenHeight7800"
+            @change="handleChangeConfiguration"
+            :items="screenHeights7800"
+            label="Screen height"
+            hint="Lines of picture. 208 and 224 leave the game less time each frame."
+            persistent-hint
+          />
+          <v-select
+            v-model="configurationState.displayMode7800"
+            @change="handleChangeConfiguration"
+            :items="displayModes7800"
+            label="Display mode"
+            hint="160A: 160 pixels across, 3 colors a sprite. 320A: 320 across, 1 color. 320B: 320 across, 3 colors."
+            persistent-hint
+          />
+        </div>
+      </template>
+
+      <template v-if="!consoleIs7800">
+      <v-divider class="my-2" />
       <div class="option-section-header" @click="() => toggleSection('kernel')">
         <v-btn icon small :title="isSectionCollapsed('kernel') ? 'Expand this section' : 'Collapse this section'">
           <v-icon>{{ isSectionCollapsed('kernel') ? 'mdi-chevron-right' : 'mdi-chevron-down' }}</v-icon>
@@ -372,6 +427,8 @@
         />
       </div>
 
+      </template>
+
       <v-divider class="my-2" />
       <div class="option-section-header" @click="() => toggleSection('vcsgm')">
         <v-btn icon small :title="isSectionCollapsed('vcsgm') ? 'Expand this section' : 'Collapse this section'">
@@ -528,6 +585,9 @@ import {MAX_UNDO_LIMIT, MIN_UNDO_LIMIT, useUndoLimitStorage} from '../hooks/undo
 import {useEmulatorSettings} from '../hooks/emulator-settings';
 import {optionToReveal} from '../hooks/option-reveal';
 import {BANK_COUNT_BY_ROMSIZE, countUsedVariables, usesPlayer0RainbowColors} from '../hooks/rom';
+import {CONSOLE_7800, DEFAULTS_7800, DISPLAY_MODES_7800, ROM_SIZES_7800, SCREEN_HEIGHTS_7800, ZONE_HEIGHTS_7800,
+  applyEmulatorConsole} from '../hooks/rom-7800';
+import {clearEmulatorRom} from '../hooks/emulator';
 
 // 64k compiles correctly (see generators/bbasic.js's  SUPPORTED_ROM_SIZES/
 // BANK_COUNT_BY_ROMSIZE_MINI) - used to be left out of this list because the
@@ -551,13 +611,16 @@ const MIN_SUPERCHIP_ROM_SIZE_INDEX = ROM_SIZE_OPTIONS.indexOf('8k');
 // tab and back (Vue Router destroys and recreates this whole component on navigation, which would otherwise
 // reset any state kept inside setup()). It is not saved, so every section starts collapsed each time the
 // app is loaded.
-const collapsedSections = ref(new Set(['rom', 'kernel', 'compiler', 'vcsgm']));
+const collapsedSections = ref(new Set(['rom', 'kernel', 'compiler', 'vcsgm', 'console7800']));
 
 // Hoisted out of configurationState's  getter (module scope, like
 // collapsedSections above) so handleResetToDefaults can reuse the exact
 // same values rather than keeping a second, easily-drifting copy of every
 // default in sync by hand.
 const DEFAULT_CONFIGURATION = {
+  // '2600', or '7800' for an Atari 7800 project (alpha, see hooks/rom-7800.js), which has the 7800 options below instead of the rest.
+  console: '2600',
+  ...DEFAULTS_7800,
   kernel: 'standard',
   dpcPlusRowScanlines: 16,
   dpcPlusPfres: 12,
@@ -601,6 +664,11 @@ const DEFAULT_CONFIGURATION = {
 // The Kernel select's items - a plain, static list (not a computed) since it
 // doesn't depend on any other config value, unlike romSizeOptions below.
 // PXE is kept as kernel 'dpcplus' with pxe on (see kernelChoice).
+const CONSOLE_OPTIONS = [
+  {text: 'Atari 2600', value: '2600'},
+  {text: 'Atari 7800 (alpha 0.1)', value: CONSOLE_7800},
+];
+
 const KERNEL_OPTIONS = [
   {text: 'Standard', value: 'standard'},
   {text: 'DPC+ (beta 1.2)', value: 'dpcplus'},
@@ -1010,6 +1078,10 @@ export default defineComponent({
       state.avoxFileEnd = DEFAULT_CONFIGURATION.avoxFileEnd;
       state.showVariableComments = DEFAULT_CONFIGURATION.showVariableComments;
       state.previewShowNames = DEFAULT_CONFIGURATION.previewShowNames;
+      // (The console is left as it is: the reset is of its options.)
+      Object.keys(DEFAULTS_7800).forEach((key) => {
+        state[key] = DEFAULTS_7800[key];
+      });
       configurationState.value = state;
 
       loadLastProject.value = false;
@@ -1021,6 +1093,22 @@ export default defineComponent({
       hideToolbarLabels.value = false;
       projectAutoIncrementVersion.value = false;
     };
+
+    // The Console select. The ROM built before is of the other console, so it is forgotten (and the emulator emptied), and the
+    // emulator page runs the other console's emulator.
+    const consoleIs7800 = computed(() => configurationState.value.console === CONSOLE_7800);
+    const consoleChoice = computed({
+      get: () => (consoleIs7800.value ? CONSOLE_7800 : '2600'),
+      set: (choice) => {
+        const state = configurationState.value;
+        if ((state.console === CONSOLE_7800) === (choice === CONSOLE_7800)) return;
+        state.console = choice === CONSOLE_7800 ? CONSOLE_7800 : '2600';
+        configurationState.value = state;
+        handleChangeConfiguration();
+        clearEmulatorRom();
+        applyEmulatorConsole(state);
+      },
+    });
 
     // The Kernel select: PXE is the DPC+ kernel with pxe on. Leaving PXE puts the backgrounds back to 32 columns, the width
     // of the other kernels (as picking 32 under Playfield width does).
@@ -1069,6 +1157,9 @@ export default defineComponent({
       player0RainbowColorsActive,
       kernelIsDpcPlus,
       kernelOptions: KERNEL_OPTIONS, kernelChoice,
+      consoleOptions: CONSOLE_OPTIONS, consoleChoice, consoleIs7800,
+      romSizes7800: ROM_SIZES_7800, zoneHeights7800: ZONE_HEIGHTS_7800, screenHeights7800: SCREEN_HEIGHTS_7800,
+      displayModes7800: DISPLAY_MODES_7800,
       enableMissile0BlankLines,
       loadLastProject, showStartupTips, checkForUpdates, undoLimit, MIN_UNDO_LIMIT, MAX_UNDO_LIMIT,
       muteBlocklySounds, adaptiveFrameSkip, emulatorSettings, previewShowNames, hideSidebar, hideTopToolbar, darkMode, desaturateBlocklyColors, colorblindMode,

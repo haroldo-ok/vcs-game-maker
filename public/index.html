@@ -139,7 +139,8 @@
       // dead until the user reloads the page.
       const GOPHER2600_API = [
         'loadRom', 'powerOn', 'clearRom', 'powerOff', 'pressReset', 'releaseReset',
-        'pressSelect', 'releaseSelect', 'setColorMode', 'setDifficulty', 'setKeypadMode', 'setKeyMapping',
+        'pressSelect', 'releaseSelect', 'pressPause', 'releasePause', 'setColorMode', 'setDifficulty', 'setKeypadMode',
+        'setKeyMapping',
       ];
       let gopher2600Worker = null;
       let gopher2600Ready = false;
@@ -163,6 +164,9 @@
       const EMULATOR_WORKERS = {
         stellerator: 'js/stellerator-worker.js',
         gopher2600: 'js/gopher2600-worker.js',
+        // The Atari 7800 (JS7800, GPL v2: public/js7800/LICENSE). Not a choice of the Emulator
+        // settings dialog: it runs while the project is a 7800 one (see setConsole below).
+        js7800: 'js7800/js7800-worker.js',
       };
       const EMULATOR_SETTINGS_KEY = 'vcs-game-maker.emulatorSettings';
       const EMULATOR_SETTINGS_DEFAULTS = {
@@ -192,7 +196,18 @@
       // A ROM of a project with the AtariVox option on (Options tab) has the AtariVox plugged in for as long as it is loaded. Both emulators have one, so it never decides which emulator runs.
       let gopher2600AtariVoxRequired = false;
       const atariVoxWanted = () => gopher2600AtariVoxRequired;
+      // The console of the open project ('2600' or '7800', see window.gopher2600.setConsole), first as the saved project has it, so a
+      // 7800 project's ROM (restored after a reload) goes straight to the 7800 emulator.
+      let gopher2600Console = (() => {
+        try {
+          const config = JSON.parse(window.localStorage.getItem('vcs-game-maker.configuration'));
+          return config && config.console === '7800' ? '7800' : '2600';
+        } catch (error) {
+          return '2600';
+        }
+      })();
       const activeEmulatorBackend = () => {
+        if (gopher2600Console === '7800') return 'js7800';
         if (gopher2600KeypadFallback) return 'gopher2600';
         return EMULATOR_WORKERS[emulatorSettings.backend] ? emulatorSettings.backend : 'stellerator';
       };
@@ -220,13 +235,16 @@
       // The pixel aspect ratio of NTSC (width over height of a pixel) is 0.91, and a TIA color clock is two such pixels wide.
       const NTSC_PIXEL_ASPECT = 0.91;
       const NTSC_CLOCK_ASPECT = 2 * NTSC_PIXEL_ASPECT;
-      const gopher2600SizeCanvas = (canvas, width, height) => {
-        if (canvas.width === width && canvas.height === height) return;
+      // aspect: how wide a pixel of the frame is shown over how tall (the 7800 worker sends it: its pixels are half a color clock).
+      const gopher2600SizeCanvas = (canvas, width, height, aspect) => {
+        const pixelAspect = aspect || NTSC_CLOCK_ASPECT;
+        if (canvas.width === width && canvas.height === height && canvas.dataset.aspect === String(pixelAspect)) return;
         canvas.width = width;
         canvas.height = height;
+        canvas.dataset.aspect = String(pixelAspect);
         // TIA color clocks are not square pixels: a color clock is two pixels of an NTSC picture, each 0.91 as wide as tall (the pixel aspect
         // ratio of NTSC), so a clock is 1.82 times as wide as a line is tall. App.vue scales the canvas by this CSS box.
-        canvas.style.width = Math.round(width * NTSC_CLOCK_ASPECT) + 'px';
+        canvas.style.width = Math.round(width * pixelAspect) + 'px';
         canvas.style.height = height + 'px';
       };
 
@@ -345,7 +363,7 @@
               break;
             }
             closeStelleratorDriver();
-            gopher2600SizeCanvas(canvas, message.width, message.height);
+            gopher2600SizeCanvas(canvas, message.width, message.height, message.aspect);
             gopher2600Context().putImageData(
                 new ImageData(new Uint8ClampedArray(message.pixels), message.width, message.height), 0, 0);
             break;
@@ -357,7 +375,7 @@
               canvas.width = message.width;
               canvas.height = message.height;
             } else {
-              gopher2600SizeCanvas(canvas, message.width, message.height);
+              gopher2600SizeCanvas(canvas, message.width, message.height, message.aspect);
             }
             // Filled black, not cleared (which leaves it transparent and shows
             // whatever is behind it instead of a dark "no signal" screen).
@@ -476,8 +494,17 @@
       document.addEventListener('fullscreenchange', () => {
         stelleratorTargetSize = '';
       });
+      // Which console the open project is for: '7800' runs the JS7800 worker, anything else the 2600 emulator the
+      // settings pick. The app calls it before it loads a ROM (src/hooks/emulator.js); a switch starts the other worker.
+      window.gopher2600.setConsole = (name) => {
+        const wanted = name === '7800' ? '7800' : '2600';
+        if (wanted === gopher2600Console) return;
+        gopher2600Console = wanted;
+        switchGopher2600Worker();
+      };
       window.gopher2600.getEmulatorInfo = () => ({
         backend: activeEmulatorBackend(),
+        console: gopher2600Console,
         keypadFallback: gopher2600KeypadFallback,
       });
 

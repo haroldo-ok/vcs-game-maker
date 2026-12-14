@@ -1,0 +1,7 @@
+js7800-worker.js is JS7800 (https://github.com/raz0red/js7800), commit 2c1b91468a63dc56b6a2350c5dd3e585ed10dffe,
+built together with tools/js7800/worker-entry.js and tools/js7800/stubs of the VCS Game Maker
+repository by tools/js7800/build.js. It is under the GNU General Public License, version 2 or
+later (LICENSE); the parts JS7800 is made from are listed in LICENSE-third-party.
+
+To build it again: clone https://github.com/raz0red/js7800, check out the commit above, and
+run `npm run build:js7800 -- <folder of the clone>` in the VCS Game Maker repository.

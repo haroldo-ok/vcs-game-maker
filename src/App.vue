@@ -433,7 +433,19 @@
           >
             <v-icon small>mdi-restore</v-icon>
           </v-btn>
+          <!-- The Atari 7800 has a Pause button where the 2600 has its Color/B&W switch: held down while the mouse is, as Select is. -->
           <v-btn
+            v-if="console7800"
+            small
+            title="Pause button - press to pause the game (and again to go on), if the game reads it"
+            @mousedown="handlePressPause"
+            @mouseup="handleReleasePause"
+            @mouseleave="handleReleasePause"
+          >
+            Pause
+          </v-btn>
+          <v-btn
+            v-else
             small
             :color="emulatorColorMode ? 'primary' : undefined"
             title="Color/B&W switch"
@@ -503,7 +515,7 @@
           </v-btn>
           <v-menu v-model="romSaveMenuOpen" top offset-y>
             <template v-slot:activator="{ attrs }">
-              <!-- The button opens this small menu to pick .bin or .a26. -->
+              <!-- The button opens this small menu to pick .bin or .a26 (.a78 for an Atari 7800 project). -->
               <v-btn
                 color="primary"
                 small
@@ -514,7 +526,12 @@
                 Save ROM
               </v-btn>
             </template>
-            <v-list dense>
+            <v-list v-if="console7800" dense>
+              <v-list-item @click="handleRomDownload('a78')">
+                <v-list-item-title>Save as .a78</v-list-item-title>
+              </v-list-item>
+            </v-list>
+            <v-list v-else dense>
               <v-list-item @click="handleRomDownload('bin')">
                 <v-list-item-title>Save as .bin</v-list-item-title>
               </v-list-item>
@@ -536,7 +553,7 @@
           </v-btn>
         </div>
         <!-- The desktop app can also open the ROM in Stella: its button is on a row under the ROM buttons. -->
-        <div v-if="isElectron" class="rom-buttons-row mt-2">
+        <div v-if="isElectron && !console7800" class="rom-buttons-row mt-2">
           <v-btn
             color="primary"
             small
@@ -810,6 +827,7 @@ import {appendCompileLogOnce, clearCompileLog, useColorblindModeStorage, useComp
 import {buildRom, cancelBuild, useRomCapacity, useRomOutdated, useHasCompiledRom, useCompiledRomBytes,
   useBuildInProgress} from './hooks/rom';
 import {restartEmulatorRom, safeWithGopher2600} from './hooks/emulator';
+import {applyEmulatorConsole, is7800} from './hooks/rom-7800';
 import {useLastLoadedRomBytes} from './hooks/rom-status';
 import {useRemountKey} from './hooks/delete-history';
 import {useEmulatorSettings, saveEmulatorSettings} from './hooks/emulator-settings';
@@ -1103,9 +1121,14 @@ export default {
         return null;
       }
     },
-    // PXE projects do not run on a Harmony Cart.
+    // PXE projects do not run on a Harmony Cart, nor do Atari 7800 ones.
     harmonyDisabledReason() {
+      if (this.console7800) return 'Atari 7800 ROMs do not run on a Harmony Cart';
       return isPxe(this.configurationStorage) ? 'PXE ROMs do not run on a Harmony Cart' : '';
+    },
+    // An Atari 7800 project (Options tab: Console): its ROM is an .a78, and Stella and the Harmony Cart are for the 2600.
+    console7800() {
+      return is7800(this.configurationStorage);
     },
     debugText() {
       const info = this.debugInfo;
@@ -1338,6 +1361,13 @@ export default {
     },
     // Sounds follow the kernel: Standard sounds become DPC+ sounds when DPC+ is chosen (and back again), including
     // sounds that arrive from an imported project or sound bank.
+    // The emulator page runs the console's emulator (the 7800 one for a 7800 project).
+    'configurationStorage.console': {
+      immediate: true,
+      handler() {
+        applyEmulatorConsole(this.configurationStorage || {});
+      },
+    },
     'configurationStorage.kernel': {
       immediate: true,
       handler() {
@@ -1829,7 +1859,8 @@ export default {
       }, 'image/png');
     },
     // The button's menu picks .bin or .a26 (the same raw ROM image either way; a26 is
-    // the usual name for an Atari 2600 ROM). A browser with a save dialog (Chrome and
+    // the usual name for an Atari 2600 ROM; an Atari 7800 project has .a78 only, the ROM with
+    // its header). A browser with a save dialog (Chrome and
     // Edge) opens it for that type; others download the file.
     // The ROM's file name (without the extension): the Project tab's Title followed
     // by its Version (0.0.0 when none is set), dots as dashes like the saved
@@ -1892,17 +1923,21 @@ export default {
         return;
       }
       const blob = new Blob([this.compiledRomBytes.output], {type: 'application/octet-stream'});
+      const fileExtension = ['a26', 'a78'].includes(extension) ? extension : 'bin';
+      const FILE_TYPES = {
+        bin: {description: 'Atari 2600 ROM (.bin)', accept: {'application/x-atari-2600-rom-bin': ['.bin']}},
+        a26: {description: 'Atari 2600 ROM (.a26)', accept: {'application/x-atari-2600-rom-a26': ['.a26']}},
+        a78: {description: 'Atari 7800 ROM (.a78)', accept: {'application/x-atari-7800-rom-a78': ['.a78']}},
+      };
       if (window.showSaveFilePicker) {
         try {
           const handle = await window.showSaveFilePicker({
-            suggestedName: `${this.romBaseName()}.${extension === 'a26' ? 'a26' : 'bin'}`,
+            suggestedName: `${this.romBaseName()}.${fileExtension}`,
             // Each type has its own made-up MIME type. A shared one is merged into a
             // single entry, and a real one such as application/octet-stream is
             // expanded by the browser into every extension it knows for it (the
             // dialog then showed .bin on its own, or both extensions on each entry).
-            types: extension === 'a26' ?
-              [{description: 'Atari 2600 ROM (.a26)', accept: {'application/x-atari-2600-rom-a26': ['.a26']}}] :
-              [{description: 'Atari 2600 ROM (.bin)', accept: {'application/x-atari-2600-rom-bin': ['.bin']}}],
+            types: [FILE_TYPES[fileExtension]],
             excludeAcceptAllOption: true,
           });
           const writable = await handle.createWritable();
@@ -1922,7 +1957,7 @@ export default {
       }
       const link = document.createElement('a');
       link.href = URL.createObjectURL(blob);
-      link.download = `${this.romBaseName()}.${extension === 'a26' ? 'a26' : 'bin'}`;
+      link.download = `${this.romBaseName()}.${fileExtension}`;
       link.click();
     },
     // "Test in Stella" - launches the user's  local Stella install
@@ -1984,6 +2019,13 @@ export default {
     },
     handleReleaseSelect() {
       safeWithGopher2600((gopher2600) => gopher2600.releaseSelect());
+    },
+    // The 7800 console's Pause button (see the panel's Pause button; the 2600 emulators have no such call and ignore it).
+    handlePressPause() {
+      safeWithGopher2600((gopher2600) => gopher2600.pressPause());
+    },
+    handleReleasePause() {
+      safeWithGopher2600((gopher2600) => gopher2600.releasePause());
     },
     handleToggleColorMode(color) {
       this.emulatorColorMode = color;

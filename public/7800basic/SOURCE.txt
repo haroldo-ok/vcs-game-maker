@@ -1,0 +1,9 @@
+The .wasm tools and includes-manifest.json in this folder are 7800basic v0.41 as released
+at https://github.com/7800-devtools/7800basic/releases (the wasm zip), copied by
+tools/7800basic/install.js of the VCS Game Maker repository.
+
+Licenses: LICENSE.txt (7800basic: GPL v2 for the compiler, CC0 for the 6502 assembly it
+includes and makes; 7800sign: LGPL v2), dasm.LICENSE.txt (dasm: GPL v2), lzsa.LICENSE.txt.
+
+Source code: 7800basic at https://github.com/7800-devtools/7800basic (tag v0.41), dasm at
+https://github.com/dasm-assembler/dasm.

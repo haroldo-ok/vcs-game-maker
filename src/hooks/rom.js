@@ -17,6 +17,7 @@ import {cycleScoreOn, fixFracIncs, flattenBanks, isPxe, pfBuffersOf, pfIsWide, p
 import {setMeasuredGraphicBytes, useMeasuredGraphicBytes} from '../utils/graphic-bytes';
 import {legalizeForPxe} from '../utils/pxe-legalize';
 import {preprocessBatariBasic, compileBatariBasicToAsm, assembleBatariBasic, getIncludeIdentifiers} from './bb-compiler';
+import {build7800Rom, is7800} from './rom-7800';
 
 import '../blocks';
 import BlocklyBB, {RELOCATABLE_EVENT_NAMES, SYSTEM_VARIABLES} from '../generators/bbasic';
@@ -1876,6 +1877,15 @@ export const buildRom = async () => {
   setEmulatorPaused(true);
   const screenshotRef = useLastBuildScreenshot();
   screenshotRef.value = null;
+  // An Atari 7800 project is built with 7800basic instead (see hooks/rom-7800.js).
+  if (is7800(useConfigurationStorage().value)) {
+    try {
+      return await build7800Rom();
+    } finally {
+      buildInProgress.value = false;
+      setEmulatorPaused(false);
+    }
+  }
   try {
     // A title screen too big for its bank has its 48x2 graphics share one setup routine (about 50 bytes less for each, but each
     // graphic starts up to a line lower: see 48x2_S_kernel.asm). It is used when the title screen cannot fit without it: when the
