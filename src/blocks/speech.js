@@ -1,6 +1,7 @@
 import * as Blockly from 'blockly/core';
 
 import {SPEECH_ICON} from './icon';
+import {PICK_BY, appendIdInput, isIdMode, nameOrIdMixin, pickByField} from './name-or-id';
 import {buildTextStringOptions, processTextStringsStorageDefaults} from './text-strings';
 import {useTextStringsStorage} from '../hooks/project';
 import {encodeSpeech, voiceBytes, voiceById} from '../utils/speakjet';
@@ -33,34 +34,52 @@ const SPEECH_COLOR = 'rgb(158, 157, 36)';
 
 // The tooltip of a block that says a phrase: the text, and how long the phrase takes (once that is worked out: the first hover starts it).
 const timedTooltip = (text, words) => () => {
+  const base = typeof text === 'function' ? text() : text;
   let hint = null;
   try {
     hint = speechTimeHint(encodeSpeech(words()).bytes);
   } catch (e) {
     hint = null;
   }
-  return hint ? `${text} ${hint}` : text;
+  return hint ? `${base} ${hint}` : base;
 };
 
 // The AtariVox's SpeakJet speech chip (see generators/bbasic/speech.js). "say text" reads a message of the Text tab (turned into speech when
 // the project is built, see utils/speakjet-text.js); "say phonemes" takes a phrase typed as SpeakJet words (see utils/speakjet.js).
+// By name the message of the Text tab and the voice to say it in; by ID the message whose ID is a value (every message goes in the ROM as
+// speech then, and it is said in the voice the chip is in).
 Blockly.Blocks['speech_say_text'] = {
-  init: function() {
-    this.appendDummyInput()
-        .appendField(`${SPEECH_ICON} AtariVox say text`)
+  ...nameOrIdMixin({
+    name: (block) => block.appendDummyInput('TEXT_NAME')
         .appendField(new Blockly.FieldDropdown(buildTextStringOptions), 'TEXT_ID')
         .appendField('voice')
-        .appendField(sayVoiceField(), 'VOICE')
-        .appendField(modeField(), 'MODE')
+        .appendField(sayVoiceField(), 'VOICE'),
+    id: (block) => appendIdInput(block, 'VALUE', 1),
+  }),
+  init: function() {
+    this.appendDummyInput('PICK')
+        .appendField(`${SPEECH_ICON} AtariVox say text`)
+        .appendField(pickByField(), PICK_BY);
+    this.updatePick_('name');
+    this.appendDummyInput('END').appendField(modeField(), 'MODE')
         .appendField(playButton(() => {
           const strings = processTextStringsStorageDefaults(useTextStringsStorage());
-          const id = this.getFieldValue('TEXT_ID');
-          return speechWordsFor(strings.textStrings.find((entry) => `${entry.id}` === `${id}`), strings);
-        }, () => this.getFieldValue('VOICE')));
+          if (!isIdMode(this)) {
+            const id = this.getFieldValue('TEXT_ID');
+            return speechWordsFor(strings.textStrings.find((entry) => `${entry.id}` === `${id}`), strings);
+          }
+          // only a number typed in the block can be heard here (a variable has no value until the game runs)
+          const target = this.getInputTargetBlock('VALUE');
+          if (!target || target.type !== 'math_number') return '';
+          return speechWordsFor(strings.textStrings.find((entry) => Number(entry.id) === Number(target.getFieldValue('NUM'))), strings);
+        }, () => (isIdMode(this) ? null : this.getFieldValue('VOICE'))));
+    this.setInputsInline(true);
     this.setPreviousStatement(true, null);
     this.setNextStatement(true, null);
     this.setColour(SPEECH_COLOR);
-    this.setTooltip('Speaks a Text tab message through an AtariVox (a speech chip in the Player 2 controller port). English rules turn the text into speech: most plain words work, not all (numbers are said as words); for an exact phrase use "AtariVox say phonemes". Sent a byte a frame while the game goes on. Max 254 phrases in a project (each message, phrase of sounds, voice change and number word is one). The Player 2 joystick cannot be used with the AtariVox.');
+    this.setTooltip(() => (isIdMode(this) ?
+      'Speaks the Text tab message whose ID is the value (number or variable). Every card goes in the ROM as speech, so it takes more room than picking the message by name. An ID no card has says nothing.' :
+      'Speaks a Text tab message through an AtariVox (a speech chip in the Player 2 controller port). English rules turn the text into speech: most plain words work, not all (numbers are said as words); for an exact phrase use "AtariVox say phonemes". Sent a byte a frame while the game goes on. Max 254 phrases in a project (each message, phrase of sounds, voice change and number word is one). The Player 2 joystick cannot be used with the AtariVox.'));
   },
 };
 
@@ -98,48 +117,22 @@ Blockly.Blocks['speech_effect'] = {
 // A voice of the Vox tab (see generators/bbasic/speech.js): the chip goes into its volume, speed, pitch and bend, from the next phrase, in the queue of the
 // speech blocks like a change of one control. By the list of the voices, or by the ID of the voice (the 'ID:n' on its card; a number or a variable).
 Blockly.Blocks['speech_use_voice'] = {
+  ...nameOrIdMixin({
+    name: (block) => block.appendDummyInput('VOICE_NAME').appendField(voiceField(), 'VOICE'),
+    id: (block) => appendIdInput(block, 'VALUE', 1),
+  }),
   init: function() {
-    this.appendDummyInput()
+    this.appendDummyInput('PICK')
         .appendField(`${SPEECH_ICON} AtariVox use voice`)
-        .appendField(voiceField(), 'VOICE');
-    this.setPreviousStatement(true, null);
-    this.setNextStatement(true, null);
-    this.setColour(SPEECH_COLOR);
-    this.setTooltip('Sets the AtariVox voice from the Vox tab from the next phrase on, until another voice is set. Queued in order with the phrases.');
-  },
-};
-
-Blockly.Blocks['speech_use_voice_id'] = {
-  init: function() {
-    this.appendValueInput('VALUE')
-        .setCheck('Number')
-        .appendField(`${SPEECH_ICON} AtariVox use voice ID`);
+        .appendField(pickByField(), PICK_BY);
+    this.updatePick_('name');
     this.setInputsInline(true);
     this.setPreviousStatement(true, null);
     this.setNextStatement(true, null);
     this.setColour(SPEECH_COLOR);
-    this.setTooltip('Sets the AtariVox voice whose ID (the "ID:n" on its card) is the value (number or variable), from the next phrase on. An ID no voice has does nothing. Every voice goes in the ROM.');
-  },
-};
-
-Blockly.Blocks['speech_say_card'] = {
-  init: function() {
-    this.appendValueInput('VALUE')
-        .setCheck('Number')
-        .appendField(`${SPEECH_ICON} AtariVox say text card ID`);
-    this.appendDummyInput().appendField(modeField(), 'MODE')
-        .appendField(playButton(() => {
-          // only a number typed in the block can be heard here (a variable has no value until the game runs)
-          const target = this.getInputTargetBlock('VALUE');
-          if (!target || target.type !== 'math_number') return '';
-          const strings = processTextStringsStorageDefaults(useTextStringsStorage());
-          return speechWordsFor(strings.textStrings.find((entry) => Number(entry.id) === Number(target.getFieldValue('NUM'))), strings);
-        }));
-    this.setInputsInline(true);
-    this.setPreviousStatement(true, null);
-    this.setNextStatement(true, null);
-    this.setColour(SPEECH_COLOR);
-    this.setTooltip('Speaks the Text tab message whose ID is the value (number or variable). Every card goes in the ROM as speech, so it takes more room than "AtariVox say text". An ID no card has says nothing.');
+    this.setTooltip(() => (isIdMode(this) ?
+      'Sets the AtariVox voice whose ID (the "ID:n" on its card) is the value (number or variable), from the next phrase on. An ID no voice has does nothing. Every voice goes in the ROM.' :
+      'Sets the AtariVox voice from the Vox tab from the next phrase on, until another voice is set. Queued in order with the phrases.'));
   },
 };
 
@@ -291,14 +284,13 @@ const withTime = (type, words) => {
 };
 withTime('speech_say_text', (block) => {
   const strings = processTextStringsStorageDefaults(useTextStringsStorage());
-  const id = block.getFieldValue('TEXT_ID');
-  return speechWordsFor(strings.textStrings.find((entry) => `${entry.id}` === `${id}`), strings);
+  if (!isIdMode(block)) {
+    const id = block.getFieldValue('TEXT_ID');
+    return speechWordsFor(strings.textStrings.find((entry) => `${entry.id}` === `${id}`), strings);
+  }
+  const target = block.getInputTargetBlock('VALUE');
+  if (!target || target.type !== 'math_number') return '';
+  return speechWordsFor(strings.textStrings.find((entry) => Number(entry.id) === Number(target.getFieldValue('NUM'))), strings);
 });
 withTime('speech_say', (block) => block.getFieldValue('TEXT'));
 withTime('speech_effect', (block) => block.getFieldValue('EFFECT'));
-withTime('speech_say_card', (block) => {
-  const target = block.getInputTargetBlock('VALUE');
-  if (!target || target.type !== 'math_number') return '';
-  const strings = processTextStringsStorageDefaults(useTextStringsStorage());
-  return speechWordsFor(strings.textStrings.find((entry) => Number(entry.id) === Number(target.getFieldValue('NUM'))), strings);
-});

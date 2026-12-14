@@ -13,6 +13,7 @@ import {TEXT_MESSAGE_LENGTH, CHAR_TO_GLYPH, listTextStringsForBuild,
   resolveTextMaxDisplayWidth, isTextListFiltered, builtPositionOfPlace, byTextPlace} from '../../blocks/text-strings';
 import {functionCallDiscardVarName} from '../../blocks/function';
 import {bankSuffixedTableName} from '../../blocks/data';
+import {isIdMode} from '../../blocks/name-or-id';
 import {getNamedScrollLayout, registerFreeTypedScrollMessage, buildTextScrollSetupLines, namedScrollRegionEnd, scrollableReservedLength,
   trackTextByIdScrollUsage, textScrollFarEndVarName,
   textScrollBaseVarName, textScrollStateVarName,
@@ -113,7 +114,7 @@ const KERNEL_BANK_BY_ROMSIZE = {'8k': 2, '16k': 4, '32k': 8, '64k': 16, 'dpcplus
 // Resolves a literal "math_number" field's  text to a real JS number, or
 // null if it isn't one of the literal forms that block's  field
 // validator accepts (see blocks/math.js) - decimal, $1F/0x1F hex, or
-// %1010/0b1010 binary. Used by text_minikernel_show_by_id_scroll below to
+// %1010/0b1010 binary. Used by text_minikernel_show_named_scroll (by ID) below to
 // recognize "Scroll text ID [a literal number]" specifically, so that ONE
 // exact entry's  maxOffset can be checked instead of falling back to
 // "does anything in the whole project scroll."
@@ -256,13 +257,13 @@ export const trackTextRow2OffsetUsage = (Blockly, bank) => {
   Blockly.BBasic.trackDataTableBank(TEXT_ROW2_OFFSET_TABLE_ID, bank);
 };
 
-// "Show text row 2 ID [n]" (text_minikernel_show_by_id_row, ROW=2) needs a
+// "Show text row 2 ID [n]" (text_minikernel_show_named_row (by ID), ROW=2) needs a
 // row 1 it can point TextIndex at that's ALWAYS blank, immediately followed
 // by whichever entry's  first line the runtime id picks - text12b.asm's
 // row 2 is always read from TextIndex+TEXT_MESSAGE_LENGTH (see
 // text_minikernel_show_row's  comment), so there's no shortcut here the
 // way ROW=1 gets (its  row 1 already comes from text_static_offsets
-// unmodified - see text_minikernel_show_by_id_row's  comment - and ROW=1
+// unmodified - see text_minikernel_show_named_row (by ID)'s  comment - and ROW=1
 // just forces row 2 off instead of needing new data at all). One [blank,
 // entry's first line] PAIR is built here for every Text tab entry (id-order,
 // position 0 = the same blank guard row text_static_offsets itself reserves
@@ -331,11 +332,11 @@ export default (Blockly) => {
     const text = (block) => block.getFieldValue('TEXT') || '';
     const room = blocks.reduce((sum, block) => {
       if (block.type === 'text_minikernel_show') return sum + TEXT_MESSAGE_LENGTH;
-      if (block.type === 'text_minikernel_show_row' || block.type === 'text_minikernel_show_named_row') return sum + 2 * TEXT_MESSAGE_LENGTH;
+      if (block.type === 'text_minikernel_show_row' || (block.type === 'text_minikernel_show_named_row' && !isIdMode(block))) return sum + 2 * TEXT_MESSAGE_LENGTH;
       if (block.type === 'text_minikernel_show_scroll') return sum + scrollableReservedLength(text(block)) + TEXT_MESSAGE_LENGTH;
       return sum;
     }, 0);
-    const row2Pairs = blocks.some((block) => block.type === 'text_minikernel_show_by_id_row' && block.getFieldValue('ROW') === '2') ?
+    const row2Pairs = blocks.some((block) => block.type === 'text_minikernel_show_named_row' && isIdMode(block) && block.getFieldValue('ROW') === '2') ?
       2 * TEXT_MESSAGE_LENGTH * (listTextStringsForBuild().length + 1) : 0;
     return namedScrollRegionEnd() + room + row2Pairs > 256;
   };
@@ -511,6 +512,7 @@ export default (Blockly) => {
   // - a multi-row entry with it off still has real, scrollable row 2+ data
   // (setTextLinesRangeCode below), just never shown without scrolling to it.
   Blockly.BBasic['text_minikernel_show_named'] = function(block) {
+    if (isIdMode(block)) return showById(block);
     markTextMinikernelUsed();
     const id = block.getFieldValue('TEXT_ID');
     const offset = namedMessageOffset(id);
@@ -536,6 +538,7 @@ export default (Blockly) => {
   // (Left, Center, Right on the Text tab) is applied here, by padding the line with the
   // spaces encodeTextMessage would put in front of it.
   Blockly.BBasic['text_minikernel_show_named_row'] = function(block) {
+    if (isIdMode(block)) return showRowById(block);
     markTextMinikernelUsed();
     const row = block.getFieldValue('ROW');
     const id = block.getFieldValue('TEXT_ID');
@@ -564,6 +567,7 @@ export default (Blockly) => {
   // with a horizontally-scrolling message, rather than acting on a stale
   // range left over from some earlier wrapping message.
   Blockly.BBasic['text_minikernel_show_named_scroll'] = function(block) {
+    if (isIdMode(block)) return scrollById(block);
     markTextMinikernelUsed();
     const position = namedMessagePosition(block.getFieldValue('TEXT_ID'));
     const layout = getNamedScrollLayout();
@@ -602,7 +606,7 @@ export default (Blockly) => {
       setTextLinesRangeCode(entry.offset, entry.offset);
   };
 
-  Blockly.BBasic['text_minikernel_show_by_id'] = function(block) {
+  const showById = function(block) {
     markTextMinikernelUsed();
     const argument0 = Blockly.BBasic.valueToCode(block, 'VALUE', Blockly.BBasic.ORDER_NONE) || '0';
     // argument0 captured into a dedicated dev var first, rather than
@@ -672,7 +676,7 @@ export default (Blockly) => {
       (Blockly.BBasic.isTextRow2Used() ? `TextRow2Active = ${hasRow2}\n` : '') +
       setTextLinesRangeCode(staticOffsets, linesMax);
   };
-  // Same runtime-id lookup as text_minikernel_show_by_id above, but shows
+  // Same runtime-id lookup as text_minikernel_show_named (by ID) above, but shows
   // just one row (1 or 2) of whichever entry the id picks - the OTHER row
   // always comes out blank, same limitation every other "show row" block
   // has (see text_minikernel_show_row's  comment).
@@ -680,7 +684,7 @@ export default (Blockly) => {
   // ROW=1 is essentially "free": an entry's  row 1 IS its  first line
   // already (by construction - see getStaticMessageLayout's  comment),
   // so this reuses the EXACT SAME text_static_offsets[id] lookup (and its
-  // fast/slow path split) text_minikernel_show_by_id already has,
+  // fast/slow path split) text_minikernel_show_named (by ID) already has,
   // just always forcing TextRow2Active off afterward instead of ever
   // reading that entry's  real "has row 2" flag - blanking row 2
   // regardless of whether the picked entry happens to wrap.
@@ -693,7 +697,7 @@ export default (Blockly) => {
   // purpose-built text_row2_offsets[id] table instead (see
   // generateTextRow2OffsetsTable's  comment above) - only ever built at
   // all when this specific ROW=2 case is actually used somewhere.
-  Blockly.BBasic['text_minikernel_show_by_id_row'] = function(block) {
+  const showRowById = function(block) {
     markTextMinikernelUsed();
     const row = block.getFieldValue('ROW');
     const argument0 = Blockly.BBasic.valueToCode(block, 'VALUE', Blockly.BBasic.ORDER_NONE) || '0';
@@ -747,7 +751,7 @@ export default (Blockly) => {
   // trackTextByIdScrollUsage (which pulls the scrollable append-region data
   // into the ROM at all) is only ever called on the genuine fallback path,
   // where a real runtime table lookup is unavoidable.
-  Blockly.BBasic['text_minikernel_show_by_id_scroll'] = function(block) {
+  const scrollById = function(block) {
     markTextMinikernelUsed();
     const argument0 = Blockly.BBasic.valueToCode(block, 'VALUE', Blockly.BBasic.ORDER_NONE) || '0';
     const layout = getNamedScrollLayout();
@@ -789,13 +793,13 @@ export default (Blockly) => {
     // reads plug the exact same value in. temp1 itself (not this dedicated
     // var) was used here originally and reverted: this block can sit INSIDE
     // a function whose argument is also read via temp1 (see
-    // text_minikernel_show_by_id's  identical comment just above, and
+    // text_minikernel_show_named (by ID)'s  identical comment just above, and
     // functionCallDiscardVarName's in blocks/function.js for the same class
     // of risk) - confirmed as a real build failure, clobbering that
     // function's  live argument. Reuses that same shared var directly
     // rather than a second dedicated one (see its  comment).
     // functionCallDiscardVarName now routes through reserveDevVarRW (see
-    // this file's  identical comment on text_minikernel_show_by_id
+    // this file's  identical comment on text_minikernel_show_named (by ID)
     // above) - .write to capture, .read for every use after.
     const argPair = Blockly.BBasic.superchipRwPairs[functionCallDiscardVarName()];
     const captureArg = `${argPair.write} = ${argument0}\n`;
@@ -1271,7 +1275,7 @@ ${body}
     // second row (and for DPC+ its lines).
     const wrapping = listTextStringsForBuild().filter((entry) => entry.wrapToLine2);
     const wrappingShown = wrapping.length && (this.textEntryShowBlocks || []).some((block) =>
-      block.type === 'text_minikernel_show_by_id' ||
+      block.byId ||
       wrapping.some((entry) => `${entry.id}` === `${block.textId}`));
     return this.isTextMinikernelActive() && (!!wrappingShown || !!this.textRowSetUsed);
   };
@@ -1298,7 +1302,7 @@ ${body}
   // plain overlong message word-wraps into row 2+ too, it just never draws
   // automatically without that toggle - see namedMessageWrapToLine2's
   // comment). Drives whether the static region's  byte offsets are still
-  // a uniform TEXT_MESSAGE_LENGTH stride (text_minikernel_show_by_id's
+  // a uniform TEXT_MESSAGE_LENGTH stride (text_minikernel_show_named (by ID)'s
   // fast/slow path) and whether text_static_offsets/text_has_row2/
   // text_lines_max get reserved/generated at all (generateTextStaticOffsetTables) -
   // a project where every message fits on one line pays nothing for any of

@@ -691,7 +691,7 @@ Blockly.BBasic.init = function(workspace) {
   // all, a real reported bug ("why are text scroll variables reserved when
   // there are no text scroll blocks in the project").
   const TEXT_SCROLL_BLOCK_TYPES = ['text_minikernel_show_named_scroll', 'text_minikernel_show_scroll',
-    'text_minikernel_show_by_id_scroll', 'text_minikernel_scroll_control', 'text_minikernel_scroll_at'];
+    'text_minikernel_scroll_control', 'text_minikernel_scroll_at'];
   this.textScrollUsed = workspace.getAllBlocks(false).some((block) => TEXT_SCROLL_BLOCK_TYPES.includes(block.type));
   // When every scrolling message uses the same speed and the same pause, those are compiled in as numbers
   // instead of kept in two variables.
@@ -738,18 +738,15 @@ Blockly.BBasic.init = function(workspace) {
   // textkernel2ndrow row-2-drawing kernel feature turned on.
   // Same "always compiles in a real 2-row entry" reasoning as
   // text_minikernel_show_row just above, for its named-dropdown and
-  // runtime-id counterparts (text_minikernel_show_named_row/
-  // text_minikernel_show_by_id_row) - any of the three needs TextRow2Active
-  // real and dimmed.
-  const TEXT_SHOW_ROW_BLOCK_TYPES = ['text_minikernel_show_row', 'text_minikernel_show_named_row',
-    'text_minikernel_show_by_id_row'];
+  // runtime-id counterpart (text_minikernel_show_named_row, by name or by
+  // ID) - either needs TextRow2Active real and dimmed.
+  const TEXT_SHOW_ROW_BLOCK_TYPES = ['text_minikernel_show_row', 'text_minikernel_show_named_row'];
   this.textRowSetUsed = workspace.getAllBlocks(false).some((block) => TEXT_SHOW_ROW_BLOCK_TYPES.includes(block.type));
   // The blocks that can show a Text tab entry that wraps (see isTextRow2Used): the ones picking an entry by name
   // and the ones picking one by a number worked out while the game runs.
   // (Kept as plain notes, not the blocks: the build reads this again after the workspace is gone, and a block that is gone has no fields.)
-  this.textEntryShowBlocks = workspace.getAllBlocks(false).filter((block) =>
-    block.type === 'text_minikernel_show_named' || block.type === 'text_minikernel_show_by_id')
-      .map((block) => ({type: block.type, textId: block.type === 'text_minikernel_show_named' ? block.getFieldValue('TEXT_ID') : null}));
+  this.textEntryShowBlocks = workspace.getAllBlocks(false).filter((block) => block.type === 'text_minikernel_show_named')
+      .map((block) => ({byId: isIdMode(block), textId: isIdMode(block) ? null : block.getFieldValue('TEXT_ID')}));
   // Whether a "Show text row ID" block's  ROW dropdown is specifically
   // set to "2" - unlike ROW=1 (which reuses text_static_offsets[id]
   // unmodified, since an entry's row 1 already IS its  first line), ROW=2
@@ -759,7 +756,7 @@ Blockly.BBasic.init = function(workspace) {
   // pays for that second, parallel copy of every Text tab entry's  first
   // line.
   this.textShowByIdRow2Used = workspace.getAllBlocks(false).some((block) =>
-    block.type === 'text_minikernel_show_by_id_row' && block.getFieldValue('ROW') === '2');
+    block.type === 'text_minikernel_show_named_row' && isIdMode(block) && block.getFieldValue('ROW') === '2');
   const textScrollCursorConfig = (useConfigurationStorage().value || {});
   this.textScrollCursorUsed = !!textScrollCursorConfig.enableTextScrollCursor;
   this.textLineScrollUsed =
@@ -772,7 +769,7 @@ Blockly.BBasic.init = function(workspace) {
   // this reuses that shared var rather than a dedicated one) -
   // has to be known before reserveDevVar hands out user variable letters.
   this.textShowByIdUsed = workspace.getAllBlocks(false)
-      .some((block) => block.type === 'text_minikernel_show_by_id' || block.type === 'text_minikernel_show_by_id_scroll');
+      .some((block) => (block.type === 'text_minikernel_show_named' || block.type === 'text_minikernel_show_named_scroll') && isIdMode(block));
 
   // Same early block-type pre-scan reasoning as textMinikernelUsed just
   // above, for sprite_player_rom_noise (Player 0/1 share this combined
@@ -1526,21 +1523,21 @@ Blockly.BBasic.init = function(workspace) {
     }
     return null;
   };
-  const byNumberPlaces = codeBlocks(['text_minikernel_show_by_id', 'text_minikernel_show_by_id_row', 'text_minikernel_show_by_id_scroll']).map(placesOf);
+  const showTextTypes = ['text_minikernel_show_named', 'text_minikernel_show_named_row', 'text_minikernel_show_named_scroll'];
+  const byNumberPlaces = codeBlocks(showTextTypes).filter((block) => isIdMode(block)).map(placesOf);
   // (Whether the text can need more than one page is worked out once these are set: see textNeedsPages below.)
   setTextPaged(false);
   const allTexts = listTextStrings();
   setBuiltTextStringIds(byNumberPlaces.some((places) => places === null) ? null : [
     ...byNumberPlaces.flat().filter((place) => place >= 1 && place <= allTexts.length).map((place) => allTexts[place - 1].id),
-    ...codeBlocks(['text_minikernel_show_named', 'text_minikernel_show_named_row', 'text_minikernel_show_named_scroll'])
-        .map((block) => block.getFieldValue('TEXT_ID')),
+    ...codeBlocks(showTextTypes).filter((block) => !isIdMode(block)).map((block) => block.getFieldValue('TEXT_ID')),
     ...(this.titleScreenDrawUsed ? processTitleScreenStorageForBuild(useTitleScreenStorage()).screens.flatMap((screen) =>
       (screen.cards || []).filter((card) => card.type === 'text').map((card) => card.textId)) : []),
   ].filter((id) => id !== undefined && id !== null && id !== ''));
   // The text in pages of 256 bytes when it can be more than one (see isTextPaged in generators/bbasic/text-minikernel-layout.js): the offsets
   // past 255 are a page and an offset in it, and the high byte of the kernel's pointer to the table is the page of the message shown.
   setTextPaged(Blockly.BBasic.textNeedsPages(codeBlocks(['text_minikernel_show', 'text_minikernel_show_row', 'text_minikernel_show_named_row',
-    'text_minikernel_show_scroll', 'text_minikernel_show_by_id_row'])));
+    'text_minikernel_show_scroll'])));
   // Whether any block sets or changes where a sprite is (or fires a missile or ball from a spot).
   this.spritePositionBlocksUsed = workspace.getAllBlocks(false).some((block) => block.isEnabled() &&
     ((/^sprite_(player|missile|ball)_(set|change)$/.test(block.type) &&
@@ -1754,7 +1751,7 @@ Blockly.BBasic.init = function(workspace) {
         .map((block) => functionCallsOfStatement(block).length).filter((count) => count > 1));
   }
 
-  // data_get_bit_by_id's  dynamic-TABLE_ID path (see generators/bbasic/
+  // data_get_bit (by ID)'s  dynamic-TABLE_ID path (see generators/bbasic/
   // data.js) reuses that exact same discarded-return-value var, rather than
   // reserving a second dedicated one - both hold nothing but a
   // just-returned function value, written and immediately consumed on the
@@ -1763,25 +1760,25 @@ Blockly.BBasic.init = function(workspace) {
   // functionCallStatementUsed above) since ONLY functionCallDiscardVarName
   // itself is shared - the _fnCallArgN vars function_call_statement also
   // reserves below are its, unrelated to this path, and reserving
-  // those too for a project that only uses data_get_bit_by_id dynamically
+  // those too for a project that only uses data_get_bit (by ID) dynamically
   // would be the opposite of using fewer variables.
   this.dataBitDispatchByIdUsed = workspace.getAllBlocks(false)
-      .some((block) => block.type === 'data_get_bit_by_id' && block.getInputTargetBlock('TABLE_ID'));
+      .some((block) => block.type === 'data_get_bit' && isIdMode(block) && block.getInputTargetBlock('TABLE_ID'));
 
-  // Same idea, for data_get_element_by_id's  dynamic-TABLE_ID path (see
+  // Same idea, for data_get_element (by ID)'s  dynamic-TABLE_ID path (see
   // generators/bbasic/data.js's  registerDataDispatchCallWrapper) - ALSO
   // reuses functionCallDiscardVarName for its  result now that it's
   // routed through a bank-tagged "gosub" wrapper instead of a bare function
   // call, same reasoning as dataBitDispatchByIdUsed just above.
   this.dataElementDispatchByIdUsed = workspace.getAllBlocks(false)
-      .some((block) => block.type === 'data_get_element_by_id' && block.getInputTargetBlock('TABLE_ID'));
+      .some((block) => block.type === 'data_get_element' && isIdMode(block) && block.getInputTargetBlock('TABLE_ID'));
 
-  // Same idea again, for music_song_playing_by_number's  dynamic-SONG_ID
+  // Same idea again, for music_song_playing (by ID)'s  dynamic-SONG_ID
   // dispatch (see generators/bbasic/music.js) - also reuses
   // functionCallDiscardVarName rather than a dedicated var, same
   // reasoning as dataBitDispatchByIdUsed just above.
   this.musicSongPlayingByNumberUsed = workspace.getAllBlocks(false)
-      .some((block) => block.type === 'music_song_playing_by_number');
+      .some((block) => block.type === 'music_song_playing' && isIdMode(block));
 
   // Same idea, for function_param_get's  snapshot vars (see
   // functionParamVarName's  comment in blocks/function.js and
@@ -1871,7 +1868,7 @@ Blockly.BBasic.init = function(workspace) {
   // reserved when at least one such watch really exists.
   this.backgroundFadeFinishedWatches = resolveBackgroundFadeFinishedWatches(workspace);
 
-  // Every "note played by instrument" watch (music_note_played/_by_id in
+  // Every "note played by instrument" watch (music_note_played (by name and by ID) in
   // blocks/music.js) resolved to its  small packed index - needed even
   // earlier than this.projectMusic below, since resolveProjectMusic itself
   // needs this map to actually bake each watched instrument's  index
@@ -2069,7 +2066,7 @@ Blockly.BBasic.init = function(workspace) {
 
   // Every one-shot music event watch - "sequence chip finished"
   // (music_sequence_chip_finished/_by_id) AND "note played by instrument"
-  // (music_note_played/_by_id), pooled into ONE shared flag-bit assignment
+  // (music_note_played (by name and by ID)), pooled into ONE shared flag-bit assignment
   // (see resolveMusicEventFlags'  comment for why sharing the pool
   // matters) - needed this early (same reasoning as this.projectMusic just
   // above) since it may need to reserve a new dev var (see
@@ -2150,7 +2147,7 @@ Blockly.BBasic.init = function(workspace) {
   // same small overhead alone, on a project already down to its last few
   // free bytes.
   this.musicPlayResetShared = workspace.getAllBlocks(false)
-      .filter((block) => block.type === 'music_play_song' || block.type === 'music_play_song_by_id')
+      .filter((block) => block.type === 'music_play_song')
       .length >= 2;
 
   if (!this.nameDB_) {
@@ -2652,7 +2649,7 @@ Blockly.BBasic.init = function(workspace) {
   // since only one such call is ever in flight at a time (same "written
   // once, read back immediately, never held across another nested call"
   // lifetime functionCallDiscardVarName's  comment documents); the "bit"
-  // arg only exists for data_get_bit_by_id's  dynamic path.
+  // arg only exists for data_get_bit (by ID)'s  dynamic path.
   if (this.dataElementDispatchByIdUsed || this.dataBitDispatchByIdUsed || dataTableFarUsed) {
     reserveDevVarRW(dataDispatchArg1VarName(), 'a Data table element/bit lookup by runtime id: the table id argument; the index of a far read');
   }
@@ -10659,6 +10656,7 @@ import {findGameplayOnlyNames} from '../utils/title-liveness';
 import {dpcTileMarker, dpcTransitionLabel, dpcTransitionMarker} from '../utils/dpc-tile';
 import {runOnceResetLines, runOnceKeepLines, runOnceClearLines, runOnceStartupLines} from '../utils/dpc-ram-flags';
 import {collectChipChannels, createDpcPlusAudioPlan, DPC_AUDIO_SUBROUTINE_NAME, dpcAudioVars, redirectSoundRegisters} from './bbasic/dpcplus-audio';
+import {isIdMode} from '../blocks/name-or-id';
 
 [background, bit, collision, color, colour, data, event, functionGenerators, input, logic, loops, math, music,
   palette, random, score, sound, soundfx, speech, avoxMemory, sprites, spritePool, spriteLock, spriteOverlap, subroutine, text, textMinikernel, titlescreen, triggers, variables,

@@ -2,6 +2,7 @@ import * as Blockly from 'blockly/core';
 
 import {COLOR_ICON, TEXT_ICON} from './icon';
 import {buildTextStringOptions} from './text-strings';
+import {PICK_BY, appendIdInput, isIdMode, nameOrIdMixin, pickByField} from './name-or-id';
 
 // Was '#795548' - identical (down to the exact RGB triplet) to Data's
 // 'rgb(121, 85, 72)', making Text and Data blocks indistinguishable by
@@ -33,43 +34,63 @@ const appendScrollInputs = (block) => {
   block.setInputsInline(true);
 };
 
+// The message: picked from the entries defined on the Text tab by name, or
+// by a number expression (a variable, computed value, or literal) - the
+// number is the message's position on the Text tab (1 = the first message
+// listed there, 2 = the second, and so on), so the message shown can be
+// picked at runtime instead of always being the same fixed one. The name
+// dropdown is backed by a function: that lets Blockly rebuild the option
+// list every time the dropdown opens, so messages added, renamed or deleted
+// on the Text tab show up without reloading the page (same reasoning as
+// data_get_element's TABLE dropdown in blocks/data.js).
+const pickText = nameOrIdMixin({
+  name: (block) => block.appendDummyInput('TEXT_NAME').appendField(new Blockly.FieldDropdown(buildTextStringOptions), 'TEXT_ID'),
+  id: (block) => appendIdInput(block, 'VALUE', 1),
+});
+const appendTextPick = (block, input) => {
+  input.appendField(pickByField(), PICK_BY);
+  block.updatePick_('name');
+};
+
 // Shows a message using the Text Minikernel (a five-line message drawn in
-// place of the score digits - see generators/bbasic/text-minikernel.js), the
-// message picked from the entries defined on the Text tab. Defined in JS
-// rather than the JSON array below so the dropdown can be backed by a
-// function: that lets Blockly rebuild the option list every time the
-// dropdown opens, so messages added, renamed or deleted on the Text tab show
-// up without reloading the page (same reasoning as data_get_element's TABLE
-// dropdown in blocks/data.js).
+// place of the score digits - see generators/bbasic/text-minikernel.js).
 Blockly.Blocks['text_minikernel_show_named'] = {
+  ...pickText,
   init: function() {
-    this.appendDummyInput()
-        .appendField(`${TEXT_ICON} Show text`)
-        .appendField(new Blockly.FieldDropdown(buildTextStringOptions), 'TEXT_ID');
+    appendTextPick(this, this.appendDummyInput('PICK').appendField(`${TEXT_ICON} Show text`));
+    this.setInputsInline(true);
     this.setPreviousStatement(true, null);
     this.setNextStatement(true, null);
     this.setColour(TEXT_COLOR);
-    this.setTooltip('Shows a message from the Text tab in place of the score. If longer than the Text tab\'s max display width, it wraps to a second line when that entry\'s "Wrap to line 2" is on, otherwise it scrolls back and forth. "Scroll text" adds scroll speed/pause and always scrolls on one line.');
+    this.setTooltip(() => (isIdMode(this) ?
+      'Shows the Text tab message at this position (1 = first listed); the number can be a variable or calculation. If longer than the max display width, it wraps to a second line when that entry\'s "Wrap to line 2" is on, otherwise it scrolls.' :
+      'Shows a message from the Text tab in place of the score. If longer than the Text tab\'s max display width, it wraps to a second line when that entry\'s "Wrap to line 2" is on, otherwise it scrolls back and forth. "Scroll text" adds scroll speed/pause and always scrolls on one line.'));
   },
 };
 
-// Same dropdown as text_minikernel_show_named above, but puts just that
-// entry's  FIRST line on the chosen row (1 or 2) - the OTHER row always
+// Same message picking as text_minikernel_show_named above, but puts just
+// that entry's  FIRST line on the chosen row (1 or 2) - the OTHER row always
 // comes out blank, same "no way to update just one row" limitation as
 // text_minikernel_show_row (see its  comment). Only the first line is
 // ever used here (no word-wrap/"Wrap to line 2"/scrolling) - for an entry
 // that needs more than a single row's worth of text, use plain "Show text"
-// instead.
+// instead. By ID, ROW=2 costs extra ROM (a second, parallel copy of every
+// Text tab entry's  first line - see generateTextRow2OffsetsTable's
+// comment in generators/bbasic/text-minikernel.js) - ROW=1 doesn't, since
+// an entry's row 1 IS its  first line already.
 Blockly.Blocks['text_minikernel_show_named_row'] = {
+  ...pickText,
   init: function() {
-    this.appendDummyInput()
+    appendTextPick(this, this.appendDummyInput('PICK')
         .appendField(`${TEXT_ICON} Show text row`)
-        .appendField(new Blockly.FieldDropdown([['1', '1'], ['2', '2']]), 'ROW')
-        .appendField(new Blockly.FieldDropdown(buildTextStringOptions), 'TEXT_ID');
+        .appendField(new Blockly.FieldDropdown([['1', '1'], ['2', '2']]), 'ROW'));
+    this.setInputsInline(true);
     this.setPreviousStatement(true, null);
     this.setNextStatement(true, null);
     this.setColour(TEXT_COLOR);
-    this.setTooltip('Shows only the first line of a Text tab message on row 1 or 2; the other row is blank. Use "Show text" for a message needing both rows.');
+    this.setTooltip(() => (isIdMode(this) ?
+      'Shows only the first line of the Text tab message at this position (1 = first listed) on row 1 or 2; the other row is blank. The number can be a variable or calculation.' :
+      'Shows only the first line of a Text tab message on row 1 or 2; the other row is blank. Use "Show text" for a message needing both rows.'));
   },
 };
 
@@ -79,17 +100,23 @@ Blockly.Blocks['text_minikernel_show_named_row'] = {
 // statically - a separate block, rather than the two extra fields just
 // being added onto text_minikernel_show_named directly, so a project that
 // never needs to tune scrolling never has to look at (or account for) those
-// fields at all.
+// fields at all. By ID, which message this ends up showing isn't known
+// until runtime, so whether it scrolls (and how far) is also resolved at
+// runtime, from a small lookup table generated alongside text_strings
+// itself (see generateTextOffsetTables in generators/bbasic/text-scroll.js)
+// - the scroll speed/pause fields still apply at compile time, since those
+// aren't part of what the runtime lookup needs to resolve.
 Blockly.Blocks['text_minikernel_show_named_scroll'] = {
+  ...pickText,
   init: function() {
-    this.appendDummyInput()
-        .appendField(`${TEXT_ICON} Scroll text`)
-        .appendField(new Blockly.FieldDropdown(buildTextStringOptions), 'TEXT_ID');
+    appendTextPick(this, this.appendDummyInput('PICK').appendField(`${TEXT_ICON} Scroll text`));
     appendScrollInputs(this);
     this.setPreviousStatement(true, null);
     this.setNextStatement(true, null);
     this.setColour(TEXT_COLOR);
-    this.setTooltip('Shows a Text tab message in place of the score, with a set scroll speed/pause. Only has an effect when the message is longer than the max display width. Always scrolls on one line, ignoring "Wrap to line 2"; use "Show text" to wrap.');
+    this.setTooltip(() => (isIdMode(this) ?
+      'Shows the Text tab message at this position, with a set scroll speed/pause; the number can be a variable or calculation. Only has an effect when the message is longer than the max display width. Always scrolls on one line, ignoring "Wrap to line 2"; use "Show text" to wrap.' :
+      'Shows a Text tab message in place of the score, with a set scroll speed/pause. Only has an effect when the message is longer than the max display width. Always scrolls on one line, ignoring "Wrap to line 2"; use "Show text" to wrap.'));
   },
 };
 
@@ -141,55 +168,7 @@ Blockly.defineBlocksWithJsonArray([
     'previousStatement': null,
     'nextStatement': null,
     'colour': TEXT_COLOR,
-    'tooltip': 'Shows text on row 1 or 2 in place of the score; the other row is blank. Use "Show text" or "Show text ID" to fill both rows.',
-  },
-  // Sets the displayed message from a number expression (a variable,
-  // computed value, or literal) rather than a fixed choice - the number is
-  // the message's position on the Text tab (1 = the first message listed
-  // there, 2 = the second, and so on), so the message shown can be picked at
-  // runtime instead of always being the same fixed one.
-  {
-    'type': 'text_minikernel_show_by_id',
-    'message0': `${TEXT_ICON} Show text ID %1`,
-    'args0': [
-      {
-        'type': 'input_value',
-        'name': 'VALUE',
-        'check': 'Number',
-      },
-    ],
-    'previousStatement': null,
-    'nextStatement': null,
-    'colour': TEXT_COLOR,
-    'tooltip': 'Shows the Text tab message at this position (1 = first listed); the number can be a variable or calculation. If longer than the max display width, it wraps to a second line when that entry\'s "Wrap to line 2" is on, otherwise it scrolls.',
-  },
-  // Same runtime id lookup as text_minikernel_show_by_id above, but shows
-  // only that entry's  first line, on just one row (1 or 2) - the OTHER
-  // row always comes out blank, same limitation every other "show row"
-  // block has (see text_minikernel_show_row's  comment). ROW=2 costs
-  // extra ROM (a second, parallel copy of every Text tab entry's  first
-  // line - see generateTextRow2OffsetsTable's  comment in generators/
-  // bbasic/text-minikernel.js) - ROW=1 doesn't, since an entry's row 1 IS
-  // its  first line already.
-  {
-    'type': 'text_minikernel_show_by_id_row',
-    'message0': `${TEXT_ICON} Show text row %1 ID %2`,
-    'args0': [
-      {
-        'type': 'field_dropdown',
-        'name': 'ROW',
-        'options': [['1', '1'], ['2', '2']],
-      },
-      {
-        'type': 'input_value',
-        'name': 'VALUE',
-        'check': 'Number',
-      },
-    ],
-    'previousStatement': null,
-    'nextStatement': null,
-    'colour': TEXT_COLOR,
-    'tooltip': 'Shows only the first line of the Text tab message at this position (1 = first listed) on row 1 or 2; the other row is blank. The number can be a variable or calculation.',
+    'tooltip': 'Shows text on row 1 or 2 in place of the score; the other row is blank. Use "Show text" (by name or ID) to fill both rows.',
   },
   // Clears whatever message is currently shown, without displaying a new
   // one - equivalent to "Show text" with an empty message, but reads clearer
@@ -495,27 +474,6 @@ Blockly.Blocks['text_minikernel_show_scroll'] = {
     this.setNextStatement(true, null);
     this.setColour(TEXT_COLOR);
     this.setTooltip('Shows a message in place of the score, with a set scroll speed/pause. Only has an effect when the message is longer than the Text tab\'s max display width.');
-  },
-};
-
-// Runtime-ID version of text_minikernel_show_named_scroll above - see
-// text_minikernel_show_by_id's  comment for the ID-lookup mechanics.
-// Since which message this ends up showing isn't known until runtime,
-// whether it scrolls (and how far) is also resolved at runtime, from a
-// small lookup table generated alongside text_strings itself (see
-// generateTextOffsetTables in generators/bbasic/text-scroll.js) - the
-// scroll speed/pause fields below still apply at compile time, since those
-// aren't part of what the runtime lookup needs to resolve.
-Blockly.Blocks['text_minikernel_show_by_id_scroll'] = {
-  init: function() {
-    this.appendValueInput('VALUE')
-        .setCheck('Number')
-        .appendField(`${TEXT_ICON} Scroll text ID`);
-    appendScrollInputs(this);
-    this.setPreviousStatement(true, null);
-    this.setNextStatement(true, null);
-    this.setColour(TEXT_COLOR);
-    this.setTooltip('Shows the Text tab message at this position, with a set scroll speed/pause; the number can be a variable or calculation. Only has an effect when the message is longer than the max display width. Always scrolls on one line, ignoring "Wrap to line 2"; use "Show text ID" to wrap.');
   },
 };
 

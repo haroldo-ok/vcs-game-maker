@@ -216,7 +216,7 @@ export default (Blockly) => {
   // subroutine_call's "gosub" (a statement). Always inline (never routed
   // through registerFunctionCallWrapper below): a value block can't inject a
   // preceding "gosub" statement (same constraint documented on
-  // data_get_element_by_id's dynamic path in generators/bbasic/data.js), so
+  // data_get_element (by ID)'s dynamic path in generators/bbasic/data.js), so
   // there's no way to relocate the surrounding code out from under a call
   // used this way regardless - only function_call_statement's standalone
   // call needs (or can use) the wrapper.

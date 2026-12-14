@@ -22,6 +22,7 @@ import {settingsForChannel} from '../../utils/chip-settings';
 import {buildVolumeStaircase} from '../../utils/staircase';
 import {noteAudf, noteAudv, soundHasTunableNotes, rawFrequencyOf} from '../../utils/music-notes';
 import {isVoiceInstrument} from '../../utils/note-speech';
+import {isIdMode} from '../../blocks/name-or-id';
 import {envelopeFlatOn, envelopeStartPosition, registerEnvelopeConfig, NO_ENVELOPE_SENTINEL, volumeLimitAsm, soundPitchValues,
   getEnvelopeConfigs} from './soundfx';
 
@@ -511,7 +512,7 @@ export const resolveMusicEventFlags = (workspace, music, notePlayedIndexById = n
 export const MAX_WATCHED_NOTE_PLAYED_INSTRUMENTS = 14;
 
 // Resolves every "note played by instrument" watch a project's  blocks
-// reference - music_note_played (dropdown) and music_note_played_by_id
+// reference - music_note_played (dropdown) and music_note_played (by ID)
 // (typed ID) - into one shared index-per-instrument assignment, used ONLY
 // to bake each watched instrument's  compile-time-known index straight
 // into every one of its  note events' AUDV byte (see eventsToPages),
@@ -545,8 +546,7 @@ export const resolveNotePlayedInstruments = (workspace) => {
 
   const seenIds = [];
   workspace.getAllBlocks(false).forEach((block) => {
-    if (block.type === 'music_note_played') seenIds.push(`${block.getFieldValue('INSTRUMENT')}`);
-    if (block.type === 'music_note_played_by_id') seenIds.push(`${block.getFieldValue('INSTRUMENT_ID')}`);
+    if (block.type === 'music_note_played') seenIds.push(`${block.getFieldValue(isIdMode(block) ? 'INSTRUMENT_ID' : 'INSTRUMENT')}`);
   });
   // The AtariVox instruments (sound effects of the SpeakJet chip) that a note of any song uses are watched too: the music is silent for the
   // console at their notes and the program says the effect (see generateAvoxInstrumentChecks in speech.js), when the AtariVox is on.
@@ -729,16 +729,16 @@ export const musicSongIndexVarName = () => 'musicSongIndex';
 // Snapshots musicSongIndexVarName's  value at the exact moment a song
 // naturally finishes (see generateMusicChecks'  finishCheck, right
 // alongside where it sets musicJustStoppedBit) - lets music_song_stopped_by_
-// id/_by_number (see their  generators below) tell WHICH song just
+// id, by name and by ID (see its generators below), tell WHICH song just
 // stopped apart from "a song, some song, stopped", without needing a
 // dedicated pooled bit per watched song the way music_sequence_chip_
 // finished_by_id does (that system exists because MULTIPLE chip-finished
 // watches can be genuinely simultaneous/overlapping; only one song is ever
 // playing - and so ever stopping - at a time, so one shared "which song"
 // byte is enough. Stays correctly matched to musicJustStoppedBit even if
-// left unconsumed for a while - see the two "by" blocks'  comments - a
+// left unconsumed for a while - see the two generators'  comments - a
 // later real stop always overwrites both together. Only reserved once the
-// project actually has a music_song_stopped_by_id/_by_number block AND more
+// project actually has a music_song_stopped_by_id block AND more
 // than one song (see usesFilteredSongStopped/multiSong in
 // reserveMusicDevVars) - a single-song project has nothing to distinguish.
 export const musicJustStoppedSongVarName = () => 'musicJustStoppedSong';
@@ -1753,7 +1753,7 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
   const configurationStorage = useConfigurationStorage();
   if (((configurationStorage && configurationStorage.value) || {}).muteAllAudio) return null;
 
-  const usesSongById = workspace.getAllBlocks(false).some((block) => block.type === 'music_play_song_by_id');
+  const usesSongById = workspace.getAllBlocks(false).some((block) => block.type === 'music_play_song' && isIdMode(block));
   // Same "no compile-time target, so every song has to be available at
   // runtime" reasoning as usesSongById above, for music_song_playing_by_
   // number's  dynamic SONG_ID - kept as its  flag (not folded into
@@ -1764,18 +1764,18 @@ export const resolveProjectMusic = (workspace, notePlayedIndexById = new Map()) 
   // widening usesSongById itself would reserve both for a project that only
   // ever uses this block, never actually plays a song by dynamic ID.
   const usesSongPlayingByNumber = workspace.getAllBlocks(false)
-      .some((block) => block.type === 'music_song_playing_by_number');
+      .some((block) => block.type === 'music_song_playing' && isIdMode(block));
   const needsEverySong = usesSongById || usesSongPlayingByNumber;
   // Whether this project's "When song has stopped playing" watches ever
-  // need to filter by which specific song stopped (music_song_stopped_by_id/
-  // _by_number), rather than firing for whichever song happens to stop -
+  // need to filter by which specific song stopped (music_song_stopped_by_id,
+  // by name or by ID), rather than firing for whichever song happens to stop -
   // gates musicJustStoppedSongVarName's  reservation below (see its
   // comment) the same way usesSongById gates musicPlayByIdArgVarName's.
   const usesFilteredSongStopped = workspace.getAllBlocks(false)
-      .some((block) => block.type === 'music_song_stopped_by_id' || block.type === 'music_song_stopped_by_number');
+      .some((block) => block.type === 'music_song_stopped_by_id');
   const referencedIds = new Set();
   workspace.getAllBlocks(false).forEach((block) => {
-    if (block.type === 'music_play_song') referencedIds.add(`${block.getFieldValue('SONG')}`);
+    if (block.type === 'music_play_song' && !isIdMode(block)) referencedIds.add(`${block.getFieldValue('SONG')}`);
   });
   const songRefs = needsEverySong ?
     processSongsStorageDefaults(useSongsStorage()).songs.map(({id}) => `${id}`) :
@@ -2467,7 +2467,7 @@ export default (Blockly) => {
   // convention as generators/bbasic/function.js's resolveRW.
   const resolveRW = (canonicalName) => Blockly.BBasic.superchipRwPairs[canonicalName];
 
-  // Shared by both music_play_song and music_play_song_by_id below.
+  // "Play song", by name and by ID.
   const generatePlaySong = (block) => {
     const music = Blockly.BBasic.projectMusic;
     if (!music) return 'rem Song not found\n';
@@ -2478,8 +2478,8 @@ export default (Blockly) => {
     if (music.songs.length === 1) {
       // Exactly the pre-multi-song behavior - one song, no per-song
       // dispatch needed at all regardless of which block type triggered it
-      // (see music_play_song_by_id's  comment in blocks/music.js for why
-      // its SONG_ID isn't even read in this case). The per-channel reset is
+      // (a song picked by ID - see pickSong's  comment in blocks/music.js -
+      // doesn't even have its SONG_ID read in this case). The per-channel reset is
       // shared as its  subroutine (see MUSIC_PLAY_RESET_NAME) once the
       // project has more than one "Play song" call site targeting this one
       // song - a single call site is cheaper left plain inline, since a
@@ -2490,7 +2490,7 @@ export default (Blockly) => {
         `gosub ${MUSIC_PLAY_RESET_NAME}${Blockly.BBasic.bankJumpSuffix(
             Blockly.BBasic.getCurrentBank(), Blockly.BBasic.getSubroutineBank(MUSIC_PLAY_RESET_NAME))}\n` :
         buildMusicPlayResetBody(Blockly, music.songs[0], music);
-    } else if (block.type === 'music_play_song_by_id') {
+    } else if (isIdMode(block)) {
       // A genuine runtime value (see its  comment in blocks/music.js) -
       // written into a shared scratch var (bB subroutines don't take
       // parameters) before gosub-ing into the shared if-chain dispatch (see
@@ -2526,7 +2526,6 @@ export default (Blockly) => {
       `${flagsVar}{${musicPausedBit}} = 0\n`;
   };
   Blockly.BBasic['music_play_song'] = generatePlaySong;
-  Blockly.BBasic['music_play_song_by_id'] = generatePlaySong;
 
   // Whether the NAMED song is the one currently playing - musicPlayingBit
   // alone (see musicFlagsVarName's  comment) can't answer that on its
@@ -2545,6 +2544,7 @@ export default (Blockly) => {
   // same leniency generateMusicEventCheck's "target is null" case uses
   // elsewhere in this file.
   Blockly.BBasic['music_song_playing'] = function(block) {
+    if (isIdMode(block)) return songPlayingById(block);
     const music = Blockly.BBasic.projectMusic;
     if (!music) return ['0', Blockly.BBasic.ORDER_ATOMIC];
     const playingBit = `${resolveVar(musicFlagsVarName())}{${musicPlayingBit}}`;
@@ -2560,25 +2560,25 @@ export default (Blockly) => {
   // runtime VALUE (a variable or computed expression), not a fixed
   // dropdown - there's no single compile-time songIndex to compare
   // musicSongIndexVarName() against directly. Dispatches the other way
-  // instead, same shape music_song_stopped_by_number already uses for the
+  // instead, same shape music_song_stopped_by_id (by ID) already uses for the
   // identical problem: for whichever song musicSongIndexVarName() says is
   // CURRENTLY LOADED, compares THAT song's  real id against the runtime
   // value.
   //
-  // Unlike music_song_stopped_by_number (an event-watch STATEMENT, free to
+  // Unlike music_song_stopped_by_id (by ID) (an event-watch STATEMENT, free to
   // "goto" straight into an if-chain), this is a plain VALUE block - a
   // value block can't inject a preceding "goto" (same
-  // constraint data_get_bit_by_id's  dynamic path hits, see its comment
+  // constraint data_get_bit (by ID)'s  dynamic path hits, see its comment
   // in generators/bbasic/data.js), so the dispatch instead builds its
   // result into a var across several ordinary "if...then" lines, newline-
   // joined ahead of that var's  name as the real value - same preamble
-  // convention background_get_pixel/data_get_bit_by_id already use, which
+  // convention background_get_pixel/data_get_bit (by ID) already use, which
   // controls_if already knows how to hoist in front of an "if". Reuses
   // functionCallDiscardVarName's  scratch var (see musicSongPlayingByNumberUsed's
   // comment in generators/bbasic.js) rather than a dedicated one - same
   // "written and immediately consumed on the very next few lines, never
   // held across anything else" lifetime as every other use of that var.
-  Blockly.BBasic['music_song_playing_by_number'] = function(block) {
+  const songPlayingById = function(block) {
     const music = Blockly.BBasic.projectMusic;
     if (!music) return ['0', Blockly.BBasic.ORDER_ATOMIC];
     const playingBit = `${resolveVar(musicFlagsVarName())}{${musicPlayingBit}}`;
@@ -2642,7 +2642,7 @@ export default (Blockly) => {
   // (see its  comment in blocks/music.js for why it's a separate block
   // rather than an added field on this one). Used directly for the plain
   // music_song_stopped block (fires for ANY song), and as the fallback for
-  // music_song_stopped_by_id/_by_number on a single-song project (see their
+  // music_song_stopped_by_id (by name and by ID) on a single-song project (see their
   // comments below) - nothing to filter by there either way.
   const generateSongStopped = (block) => {
     const music = Blockly.BBasic.projectMusic;
@@ -2668,8 +2668,9 @@ export default (Blockly) => {
   // block, firing for whichever song happened to stop regardless of this
   // one's  SONG dropdown, a real reported bug. Target is known at
   // COMPILE time here (a fixed dropdown), so this only needs one constant
-  // comparison, unlike music_song_stopped_by_number below.
+  // comparison, unlike music_song_stopped_by_id (by ID) below.
   Blockly.BBasic['music_song_stopped_by_id'] = function(block) {
+    if (isIdMode(block)) return songStoppedById(block);
     const music = Blockly.BBasic.projectMusic;
     if (!music) return '';
     // Nothing to filter by on a single-song project - there's only ever
@@ -2718,11 +2719,11 @@ export default (Blockly) => {
   // direction, and the same "if A then if B then C" nested-single-line-if
   // batari Basic syntax already used elsewhere (e.g. real bB reference code:
   // "if joy0left then if player0x > 1 then gosub move_left").
-  Blockly.BBasic['music_song_stopped_by_number'] = function(block) {
+  const songStoppedById = function(block) {
     const music = Blockly.BBasic.projectMusic;
     if (!music) return '';
     if (music.songs.length <= 1) return generateSongStopped(block);
-    // Same ORDER_NONE as music_play_song_by_id's  identical SONG_ID
+    // Same ORDER_NONE as music_play_song (by ID)'s  identical SONG_ID
     // field, for the same reason - this substitutes into a plain "if X = Y"
     // comparison here rather than an assignment, but needs the same loose
     // precedence either way.
@@ -2875,7 +2876,7 @@ export default (Blockly) => {
       return [playingBit, Blockly.BBasic.ORDER_ATOMIC];
     }
     // Same "build into a scratch var across several plain ifs" shape
-    // music_song_playing_by_number already uses - a value block can't
+    // music_song_playing (by ID) already uses - a value block can't
     // inject a preceding "goto" of its  to dispatch across several
     // songs the way an event-watch STATEMENT (music_sequence_chip_finished_
     // current_song) can.
@@ -2896,12 +2897,7 @@ export default (Blockly) => {
   };
   Blockly.BBasic['music_note_played'] = function(block) {
     const flags = Blockly.BBasic.musicEventFlags;
-    const target = flags && flags.notePlayed.get(`${block.getFieldValue('INSTRUMENT')}`);
-    return generateMusicEventCheck(block, target, 'noteplayed');
-  };
-  Blockly.BBasic['music_note_played_by_id'] = function(block) {
-    const flags = Blockly.BBasic.musicEventFlags;
-    const target = flags && flags.notePlayed.get(`${block.getFieldValue('INSTRUMENT_ID')}`);
+    const target = flags && flags.notePlayed.get(`${block.getFieldValue(isIdMode(block) ? 'INSTRUMENT_ID' : 'INSTRUMENT')}`);
     return generateMusicEventCheck(block, target, 'noteplayed');
   };
 

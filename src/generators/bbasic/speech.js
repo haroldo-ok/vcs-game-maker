@@ -10,6 +10,7 @@ import {registerMemorySubroutine} from './avox-memory';
 import {isPxe} from '../../utils/pxe';
 import {isVoiceInstrument, noteSpeechBytes} from '../../utils/note-speech';
 import {musicSongIndexVarName} from './music';
+import {isIdMode} from '../../blocks/name-or-id';
 
 // The AtariVox's SpeakJet speech chip is fed serially through the right controller port: the program writes the bits of each byte to bit 0 of
 // SWCHA (bit 0 of SWACNT makes it an output), at 19200 baud (62 cycles a bit), and bit 1 of SWCHA reads high while the chip can take more.
@@ -50,6 +51,8 @@ const voiceOfBlock = (block, strings) => (Number(block.getFieldValue('VOICE')) >
 
 // The key of the phrase a block says in the table: the same message, words or voice are kept once (with the voice it is said in).
 const speechKey = (block) => {
+  // (A block picking by ID says a phrase of the ones made for every ID: see the tables of the voices and the cards in prepareSpeech.)
+  if (isIdMode(block)) return `id:${block.type}`;
   const voiceId = () => {
     const voice = voiceOfBlock(block, processTextStringsStorageDefaults(useTextStringsStorage()));
     return voice ? voice.id : 0;
@@ -74,7 +77,7 @@ export const prepareSpeech = (Blockly, workspace) => {
   Blockly.BBasic.avoxEnabled = !!config.enableAtariVox && !isPxe(config);
   // The PXE kernel keeps the memory blocks' bytes in its save data, so they work without the AtariVox (the speech blocks still need one).
   Blockly.BBasic.pxeMemory = isPxe(config);
-  const speechTypes = ['speech_say', 'speech_use_voice', 'speech_use_voice_id', 'speech_effect', 'speech_say_text', 'speech_say_card', 'speech_say_number', 'speech_voice', 'speech_stop', 'speech_busy'];
+  const speechTypes = ['speech_say', 'speech_use_voice', 'speech_effect', 'speech_say_text', 'speech_say_number', 'speech_voice', 'speech_stop', 'speech_busy'];
   const avoxBlockTypes = (block) => speechTypes.includes(block.type) ||
     (block.type.startsWith('avox_') && !(Blockly.BBasic.pxeMemory && /^avox_(memory|highscore)_/.test(block.type)));
   const allBlocks = workspace.getAllBlocks(false).filter((block) => block.isEnabled());
@@ -135,7 +138,7 @@ export const prepareSpeech = (Blockly, workspace) => {
   };
   blocks.forEach((block) => {
     const key = speechKey(block);
-    if (block.type === 'speech_say_text') {
+    if (block.type === 'speech_say_text' && !isIdMode(block)) {
       const id = block.getFieldValue('TEXT_ID');
       const entry = strings.textStrings.find((candidate) => `${candidate.id}` === `${id}`);
       const found = encodeSpeech(speechWordsFor(entry, strings));
@@ -148,7 +151,7 @@ export const prepareSpeech = (Blockly, workspace) => {
       add(key, found.bytes, voiceOfBlock(block, strings));
     } else if (block.type === 'speech_effect') {
       add(key, encodeSpeech(String(block.getFieldValue('EFFECT') || '')).bytes);
-    } else if (block.type === 'speech_use_voice') {
+    } else if (block.type === 'speech_use_voice' && !isIdMode(block)) {
       add(key, voiceBytes(voiceById(strings.voices, block.getFieldValue('VOICE')), VOICE_CONTROLS));
     } else if (block.type === 'speech_voice') {
       const [code, largest] = SPEECH_VOICE_CODES[block.getFieldValue('KIND')] || SPEECH_VOICE_CODES.volume;
@@ -193,7 +196,7 @@ export const prepareSpeech = (Blockly, workspace) => {
   // Using a voice by its ID: a phrase for every voice, from the first ID to the largest (an ID no voice has is an empty phrase).
   let voiceBase = 0;
   let voiceMax = 0;
-  if (blocks.some((block) => block.type === 'speech_use_voice_id')) {
+  if (blocks.some((block) => block.type === 'speech_use_voice' && isIdMode(block))) {
     voiceBase = phrases.length;
     voiceMax = strings.voices.reduce((most, voice) => Math.max(most, Number(voice.id) || 0), 0);
     for (let id = 1; id <= voiceMax; id++) {
@@ -204,7 +207,7 @@ export const prepareSpeech = (Blockly, workspace) => {
   // Saying a card by its ID: a phrase for every ID from 1 to the largest (an ID no card has is an empty phrase).
   let cardBase = 0;
   let cardMax = 0;
-  if (blocks.some((block) => block.type === 'speech_say_card')) {
+  if (blocks.some((block) => block.type === 'speech_say_text' && isIdMode(block))) {
     cardBase = phrases.length;
     cardMax = strings.textStrings.reduce((most, entry) => Math.max(most, Number(entry.id) || 0), 0);
     for (let id = 1; id <= cardMax; id++) {
@@ -526,7 +529,9 @@ export default (Blockly) => {
     const index = (Blockly.BBasic.speechNumbers || {})[`avox:${id}`];
     return index === undefined ? '' : `${sayLines(index + 1, 'now').join('\n')}\n`;
   };
-  Blockly.BBasic['speech_say_text'] = say;
+  Blockly.BBasic['speech_say_text'] = function(block) {
+    return isIdMode(block) ? sayCard(block) : say(block);
+  };
   // A change of voice goes in the queue like a phrase, so it comes in its place between the phrases.
   Blockly.BBasic['speech_voice'] = function(block) {
     const index = (Blockly.BBasic.speechNumbers || {})[speechKey(block)];
@@ -537,11 +542,12 @@ export default (Blockly) => {
   // Puts the chip in a voice: by the list the phrase is known when building, by the ID the voice is picked by the program (the phrase of the voice is at
   // the first voice phrase + ID, the number + 1 that the queue holds). In the queue like a change of one control.
   Blockly.BBasic['speech_use_voice'] = function(block) {
+    if (isIdMode(block)) return useVoiceById(block);
     const index = (Blockly.BBasic.speechNumbers || {})[speechKey(block)];
     if (index === undefined) return '';
     return sayLines(index + 1, 'after').join('\n') + '\n';
   };
-  Blockly.BBasic['speech_use_voice_id'] = function(block) {
+  const useVoiceById = function(block) {
     const value = Blockly.BBasic.valueToCode(block, 'VALUE', Blockly.BBasic.ORDER_ASSIGNMENT) || '0';
     const skip = label('novoice');
     const lines = [` temp1 = ${value}`, ` if temp1 = 0 then goto ${skip}`, ` if temp1 > ${Blockly.BBasic.speechVoiceMax || 0} then goto ${skip}`,
@@ -554,7 +560,7 @@ export default (Blockly) => {
   };
 
   // Says the Text card whose ID is the value: the phrase of the card is at (the first card phrase + ID), the number + 1 that the queue holds.
-  Blockly.BBasic['speech_say_card'] = function(block) {
+  const sayCard = function(block) {
     const value = Blockly.BBasic.valueToCode(block, 'VALUE', Blockly.BBasic.ORDER_ASSIGNMENT) || '0';
     const max = Blockly.BBasic.speechCardMax || 0;
     const skip = label('nocard');

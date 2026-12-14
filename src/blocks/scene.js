@@ -7,6 +7,7 @@ import {playerCount} from '../utils/pxe';
 import {processDataTablesStorageDefaults} from './data';
 import {availableSceneObjects, decodeScene, isSceneTable, sceneObjectLabel, sceneOfTable} from '../utils/scene';
 import {SCENE_ICON} from './icon';
+import {PICK_BY, appendIdInput, isIdMode, nameOrIdMixin, pickByField} from './name-or-id';
 
 const SCENE_COLOR = 'rgb(0, 137, 123)';
 
@@ -23,28 +24,24 @@ export const buildSceneOptions = () => {
   }
 };
 
-// The generator never sees these two: they are replaced by the blocks of the scene when the project is built (utils/scene.js).
+// The generator never sees this block: it is replaced by the blocks of the scene when the project is built (utils/scene.js). Picked by name,
+// or by its ID (the ID on its card on the Data tab; a number or any value).
 Blockly.Blocks['scene_set'] = {
+  ...nameOrIdMixin({
+    name: (block) => block.appendDummyInput('SCENE_NAME').appendField(new Blockly.FieldDropdown(buildSceneOptions), 'SCENE'),
+    id: (block) => appendIdInput(block, 'ID', 1),
+  }),
   init: function() {
-    this.appendDummyInput()
+    this.appendDummyInput('PICK')
         .appendField(`${SCENE_ICON} Set scene`)
-        .appendField(new Blockly.FieldDropdown(buildSceneOptions), 'SCENE');
+        .appendField(pickByField(), PICK_BY);
+    this.updatePick_('name');
+    this.setInputsInline(true);
     this.setPreviousStatement(true, null);
     this.setNextStatement(true, null);
     this.setColour(SCENE_COLOR);
-    this.setTooltip('Sets up the background and sprites of a scene made on the Scene tab.');
-  },
-};
-
-Blockly.Blocks['scene_set_by_id'] = {
-  init: function() {
-    this.appendValueInput('ID')
-        .setCheck('Number')
-        .appendField(`${SCENE_ICON} Set scene by ID`);
-    this.setPreviousStatement(true, null);
-    this.setNextStatement(true, null);
-    this.setColour(SCENE_COLOR);
-    this.setTooltip('Sets up a scene by its ID, the ID on its card on the Data tab.');
+    this.setTooltip(() => (isIdMode(this) ? 'Sets up a scene by its ID, the ID on its card on the Data tab.' :
+      'Sets up the background and sprites of a scene made on the Scene tab.'));
   },
 };
 
@@ -126,36 +123,32 @@ export const buildTriggerOptions = () => {
 };
 
 // "On trigger": the blocks inside run when a trigger of the scene that is showing acts (once, for the one frame): the project's actions for it.
+// Picked by name (and which sprite set it off), or by number: the place of the trigger in the list on the card of the scene, starting at 1,
+// and the ID of the scene (0 for the scene that is showing); both can be any value. (The number's input is TRIGGER_NUM: the name is the
+// TRIGGER field.)
 Blockly.Blocks['trigger_on'] = {
-  init: function() {
-    this.appendDummyInput()
-        .appendField(`${SCENE_ICON} On trigger`)
+  ...nameOrIdMixin({
+    name: (block) => block.appendDummyInput('TRIGGER_NAME')
         .appendField(new Blockly.FieldDropdown(buildTriggerOptions), 'TRIGGER')
-        .appendField(new Blockly.FieldDropdown(TRIGGER_BY_OPTIONS), 'BY');
-    this.appendStatementInput('DO');
-    this.setPreviousStatement(true, null);
-    this.setNextStatement(true, null);
-    this.setColour(SCENE_COLOR);
-    this.setTooltip('Runs the blocks inside once when a sprite touches a trigger (a rectangle on the Scene tab) of the showing scene, and not again until the sprite has left it. Triggers are picked by name, so scenes can reuse names; "any trigger" runs for each. Set which sprites trigger it on the Scene tab.');
-  },
-};
-
-// The same by number: the place of the trigger in the list on the card of the scene, starting at 1, and the ID of the scene (0 for the scene that
-// is showing); both can be any value.
-Blockly.Blocks['trigger_on_by_number'] = {
+        .appendField(new Blockly.FieldDropdown(TRIGGER_BY_OPTIONS), 'BY'),
+    id: (block) => {
+      appendIdInput(block, 'TRIGGER_NUM', 1);
+      appendIdInput(block, 'SCENE', 0, 'of scene ID');
+    },
+  }),
   init: function() {
-    this.appendValueInput('TRIGGER')
-        .setCheck('Number')
-        .appendField(`${SCENE_ICON} On trigger number`);
-    this.appendValueInput('SCENE')
-        .setCheck('Number')
-        .appendField('of scene ID');
+    this.appendDummyInput('PICK')
+        .appendField(`${SCENE_ICON} On trigger`)
+        .appendField(pickByField(), PICK_BY);
+    this.updatePick_('name');
     this.appendStatementInput('DO');
     this.setInputsInline(true);
     this.setPreviousStatement(true, null);
     this.setNextStatement(true, null);
     this.setColour(SCENE_COLOR);
-    this.setTooltip('Like "On trigger", picking the trigger by its number (its place in the scene card\'s list, from 1) and the scene ID (the ID on the card; 0 is the showing scene). Both can be variables or calculations.');
+    this.setTooltip(() => (isIdMode(this) ?
+      'Like "On trigger" by name, picking the trigger by its number (its place in the scene card\'s list, from 1) and the scene ID (the ID on the card; 0 is the showing scene). Both can be variables or calculations.' :
+      'Runs the blocks inside once when a sprite touches a trigger (a rectangle on the Scene tab) of the showing scene, and not again until the sprite has left it. Triggers are picked by name, so scenes can reuse names; "any trigger" runs for each. Set which sprites trigger it on the Scene tab.'));
   },
 };
 

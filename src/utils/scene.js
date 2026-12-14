@@ -612,7 +612,7 @@ const replaceBlockXml = (node, chainXml, Blockly) => {
   }
 };
 
-// Puts the blocks of the scenes in place of the "Set scene" and "Set scene by ID" blocks of a workspace's XML (the DOM Blockly reads), so that
+// Puts the blocks of the scenes in place of the "Set scene" blocks (by name and by ID) of a workspace's XML (the DOM Blockly reads), so that
 // the generator only ever meets the ordinary blocks a scene is made of, and the project builds the same as if they had been put there by hand.
 // tables: the Data tables of the project.
 export const expandSceneBlocks = (dom, tables, Blockly, config = {}) => {
@@ -630,14 +630,18 @@ export const expandSceneBlocks = (dom, tables, Blockly, config = {}) => {
   const mark = triggers || offsets || points;
   // (The project's variables, for the tests of the sprites: name -> id.)
   const variables = new Map([...dom.querySelectorAll('variables > variable')].map((node) => [node.textContent, node.getAttribute('id')]));
-  const usesScenes = !!dom.querySelector('block[type="scene_set"], block[type="scene_set_by_id"]');
+  const usesScenes = !!dom.querySelector('block[type="scene_set"]');
   const replace = (node, chainXml) => replaceBlockXml(node, chainXml, Blockly);
-  [...dom.querySelectorAll('block[type="scene_set"]')].forEach((node) => {
-    const field = elementChildren(node, 'field').find((candidate) => candidate.getAttribute('name') === 'SCENE');
-    const table = field && sceneTables.get(field.textContent);
+  const fieldText = (node, name) => {
+    const field = elementChildren(node, 'field').find((candidate) => candidate.getAttribute('name') === name);
+    return field ? field.textContent : null;
+  };
+  const sceneSets = [...dom.querySelectorAll('block[type="scene_set"]')];
+  sceneSets.filter((node) => fieldText(node, 'PICK_BY') !== 'id').forEach((node) => {
+    const table = sceneTables.get(fieldText(node, 'SCENE'));
     replace(node, table ? sceneBlocksXml(table, config, mark, variables) : '');
   });
-  [...dom.querySelectorAll('block[type="scene_set_by_id"]')].forEach((node) => {
+  sceneSets.filter((node) => fieldText(node, 'PICK_BY') === 'id').forEach((node) => {
     const input = elementChildren(node, 'value').find((candidate) => candidate.getAttribute('name') === 'ID');
     const ifs = [...sceneTables.values()].map((table) => {
       const body = sceneBlocksXml(table, config, mark, variables);

@@ -4,6 +4,7 @@ import {findDataTableById, dataTableSymbolName, processDataTablesStorageDefaults
 import {functionCallDiscardVarName} from '../../blocks/function';
 import {useDataTablesStorage, useConfigurationStorage} from '../../hooks/project';
 import {isPxe} from '../../utils/pxe';
+import {isIdMode} from '../../blocks/name-or-id';
 
 // Auto-generated bB function name (see registerDataDispatchFunction below) -
 // resolved through nameDB_/PROCEDURE_CATEGORY_NAME the same way a real
@@ -69,8 +70,8 @@ const registerDataDispatchFunction = (Blockly) => {
   // Whichever bank this dispatch function's body ends up compiled into -
   // NOT hardcoded to 1, and NOT Blockly.BBasic.getCurrentBank() either (an
   // earlier version of this used getCurrentBank(), on the assumption that
-  // WHICHEVER caller triggers this registration - a data_get_element_by_id/
-  // data_get_bit_by_id block with a dynamic TABLE_ID - is always somewhere
+  // WHICHEVER caller triggers this registration - a data_get_element (by ID)/
+  // data_get_bit (by ID) block with a dynamic TABLE_ID - is always somewhere
   // inside this function's  eventual relocation family (see
   // computeFunctionFamilies in hooks/rom.js), so the caller's  current
   // bank would always match. That's true for a caller that's ITSELF a real
@@ -137,7 +138,7 @@ const registerDataDispatchFunction = (Blockly) => {
 };
 
 // Same idea as registerDataDispatchFunction above, but a SINGLE function for
-// every dynamic-TABLE_ID data_get_bit_by_id block regardless of which bit
+// every dynamic-TABLE_ID data_get_bit (by ID) block regardless of which bit
 // each one checks - one call, taking the bit index as a genuine 3rd runtime
 // argument (temp3), rather than one whole function per distinct bit value.
 // An earlier version registered one function per bit (each duplicating the
@@ -232,9 +233,9 @@ const registerDataBitDispatchFunction = (Blockly) => {
 // emulator ("Auto: failed") the instant it ran, since the call jumped into
 // whatever happened to be paged in at the function's old address instead.
 //
-// The wrapper's  call site (data_get_element_by_id below) needs to
+// The wrapper's  call site (data_get_element (by ID) below) needs to
 // smuggle its "write args, gosub, read result" preamble ahead of its real
-// expression the same way data_get_bit_by_id already does just below - see
+// expression the same way data_get_bit (by ID) already does just below - see
 // Blockly.BBasic.scrub_'s  top comment in generators/bbasic.js for how
 // that's now handled centrally for EVERY consumer (a plain assignment, an
 // if condition, deeply nested inside another expression, ...), not just
@@ -396,7 +397,7 @@ const registerDataSizeDispatchCallWrapper = (Blockly) => {
 };
 
 export default (Blockly) => {
-  // data_get_element_by_id/data_get_bit_by_id's  TABLE_ID is a plain
+  // data_get_element (by ID)/data_get_bit (by ID)'s  TABLE_ID is a plain
   // Number value SOCKET (see its  comment in blocks/data.js), not a
   // typed-in field. A literal (a bare math_number) resolves to a real
   // compile-time table, the same fast, zero-cost way TABLE's  dropdown
@@ -452,6 +453,7 @@ export default (Blockly) => {
   };
 
   Blockly.BBasic['data_table_size'] = function(block) {
+    if (isIdMode(block)) return tableSizeById(block);
     const table = findDataTableById(block.getFieldValue('TABLE'));
     const size = table && Array.isArray(table.values) ? table.values.length : 0;
     return [String(size), Blockly.BBasic.ORDER_ATOMIC];
@@ -459,7 +461,7 @@ export default (Blockly) => {
 
   // The size of a table chosen by its id: a plain number when the id is a literal, otherwise looked up
   // while the game runs (registerDataSizeDispatchCallWrapper above).
-  Blockly.BBasic['data_table_size_by_id'] = function(block) {
+  const tableSizeById = function(block) {
     const literalId = resolveTableIdLiteral(block);
     if (literalId != null) {
       const table = findDataTableById(literalId);
@@ -478,6 +480,7 @@ ${result.read}`, Blockly.BBasic.ORDER_ATOMIC];
   };
 
   Blockly.BBasic['data_get_element'] = function(block) {
+    if (isIdMode(block)) return elementById(block);
     const element = elementCode(block, block.getFieldValue('TABLE'));
     return element ? elementValue(element) : ['0', Blockly.BBasic.ORDER_ATOMIC];
   };
@@ -493,7 +496,7 @@ ${result.read}`, Blockly.BBasic.ORDER_ATOMIC];
   // Blockly.BBasic.scrub_'s  top comment in generators/bbasic.js for how
   // that preamble reaches whichever statement actually consumes this value,
   // however deeply nested this block itself ends up.
-  Blockly.BBasic['data_get_element_by_id'] = function(block) {
+  const elementById = function(block) {
     const literalId = resolveTableIdLiteral(block);
     if (literalId != null) {
       const element = elementCode(block, literalId);
@@ -553,6 +556,7 @@ ${result.read}`, Blockly.BBasic.ORDER_ATOMIC];
   const humanBitIndex = (block) => 7 - Number(block.getFieldValue('BIT'));
 
   Blockly.BBasic['data_get_bit'] = function(block) {
+    if (isIdMode(block)) return bitById(block);
     const element = elementCode(block, block.getFieldValue('TABLE'));
     if (!element) return ['0', Blockly.BBasic.ORDER_ATOMIC];
     return elementValue(element, (value) => bitCode(value, humanBitIndex(block)));
@@ -560,13 +564,13 @@ ${result.read}`, Blockly.BBasic.ORDER_ATOMIC];
 
   // Same bit-check as data_get_bit above, just keyed off TABLE_ID instead of
   // a TABLE dropdown field - same literal-fast-path/dispatch-fallback split
-  // as data_get_element_by_id above, EXCEPT the dynamic path calls
+  // as data_get_element (by ID) above, EXCEPT the dynamic path calls
   // registerDataBitDispatchFunction (not registerDataDispatchFunction +
   // bitCode) - see that function's  comment for why: bitCode wrapping a
   // function call in arithmetic is illegal bB (confirmed against the
   // reference compiler's  source), so the dynamic path always returns a
   // bare function call, never a compound expression built around one.
-  Blockly.BBasic['data_get_bit_by_id'] = function(block) {
+  const bitById = function(block) {
     const literalId = resolveTableIdLiteral(block);
     const bit = humanBitIndex(block);
     if (literalId != null) {

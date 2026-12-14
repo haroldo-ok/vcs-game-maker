@@ -6,6 +6,7 @@ import {BIT_OPTIONS} from './bit';
 import {useDataTablesStorage} from '../hooks/project';
 import {cardOptions} from '../utils/card-refs';
 import {BIT_ICON, DATA_ICON} from './icon';
+import {PICK_BY, appendIdInput, isIdMode, nameOrIdMixin, pickByField} from './name-or-id';
 import {sceneOfTable, sceneValueNotes, sceneHasTriggerExtra} from '../utils/scene';
 
 const DATA_COLOR = 'rgb(121, 85, 72)';
@@ -99,75 +100,48 @@ export const findDataTableById = (id) => {
   }
 };
 
-// Defined here instead of in a JSON array below, because a JSON definition can
-// only take a fixed list of dropdown options. Passing the function to
-// FieldDropdown lets Blockly rebuild the list every time the dropdown opens,
-// so renamed, added and deleted tables show up without reloading the page.
+// The table: picked from the Data tab's cards by name, or by its ID number (the ID badge on its card), a plain number or any value worked out
+// while the game runs. Which table is read is baked into the code when the ID is a plain number, the same way the name's choice is (see
+// resolveTableIdLiteral in generators/bbasic/data.js); any other value is looked up while the game runs. The name dropdown is defined in JS
+// rather than a JSON array, because a JSON definition can only take a fixed list of options: passing the function to FieldDropdown lets
+// Blockly rebuild the list every time the dropdown opens, so renamed, added and deleted tables show up without reloading the page.
+const pickTable = nameOrIdMixin({
+  name: (block) => block.appendDummyInput('TABLE_NAME').appendField(new Blockly.FieldDropdown(buildDataTableOptions), 'TABLE'),
+  id: (block) => appendIdInput(block, 'TABLE_ID', 1),
+});
+const appendTablePick = (block, label) => {
+  block.appendDummyInput('PICK').appendField(`${DATA_ICON} ${label}`).appendField(pickByField(), PICK_BY);
+  block.updatePick_('name');
+};
+
 Blockly.Blocks['data_get_element'] = {
+  ...pickTable,
   init: function() {
+    appendTablePick(this, 'Data table');
     this.appendValueInput('INDEX')
         .setCheck('Number')
-        .appendField(`${DATA_ICON} Data table`)
-        .appendField(new Blockly.FieldDropdown(buildDataTableOptions), 'TABLE')
         .appendField('at index');
+    this.setInputsInline(true);
     this.setOutput(true, 'Number');
     this.setColour(DATA_COLOR);
-    this.setTooltip('Reads a value from a read-only data table.');
+    this.setTooltip(() => (isIdMode(this) ?
+      'Reads a value from a read-only data table chosen by ID (the ID badge on its Data tab card, a plain number).' :
+      'Reads a value from a read-only data table.'));
   },
 };
 
-// The number of values in a data table. The count is known when the project is built, so the
-// block compiles to a plain number: no ROM, no variable and no table read.
+// The number of values in a data table. Picked by name (or by a plain number for its ID), the count is known when the project is built, so
+// the block compiles to a plain number: no ROM, no variable and no table read.
 Blockly.Blocks['data_table_size'] = {
+  ...pickTable,
   init: function() {
-    this.appendDummyInput()
-        .appendField(`${DATA_ICON} Size of data table`)
-        .appendField(new Blockly.FieldDropdown(buildDataTableOptions), 'TABLE');
-    this.setOutput(true, 'Number');
-    this.setColour(DATA_COLOR);
-    this.setTooltip('The number of values in a data table. The last index is one less.');
-  },
-};
-
-// The same size, for a table chosen by its ID number (a plain number, or any value worked out while the
-// game runs).
-Blockly.Blocks['data_table_size_by_id'] = {
-  init: function() {
-    this.appendValueInput('TABLE_ID')
-        .setCheck('Number')
-        .appendField(`${DATA_ICON} Size of data table ID`);
+    appendTablePick(this, 'Size of data table');
     this.setInputsInline(true);
     this.setOutput(true, 'Number');
     this.setColour(DATA_COLOR);
-    this.setTooltip('The number of values in the table with this ID (the ID badge on its Data tab card). A table with 256 values reports 255 when the ID is not a plain number.');
-  },
-};
-
-// Same table lookup as data_get_element above, just chosen by its ID number
-// (see the ID badge shown on each table card on the Data tab) instead of
-// picking it from a name dropdown - lets a project with many similarly-
-// structured tables be built generically (e.g. a formula elsewhere
-// computing which table's  ID to read) rather than hardcoding one
-// specific table by name at edit time. TABLE_ID is a plain "Number" value
-// SOCKET (a math_number shadow, like every other numeric input in this
-// app), not a typed-in field - still has to resolve to a real, compile-time
-// literal though (see resolveTableIdLiteral in generators/bbasic/data.js):
-// which physical data table gets read is baked into the generated code at
-// compile time, the same way TABLE's  dropdown choice already is, so
-// only a plain number actually plugged in here (not a variable or computed
-// expression) can resolve to a table at all.
-Blockly.Blocks['data_get_element_by_id'] = {
-  init: function() {
-    this.appendValueInput('TABLE_ID')
-        .setCheck('Number')
-        .appendField(`${DATA_ICON} Data table ID`);
-    this.appendValueInput('INDEX')
-        .setCheck('Number')
-        .appendField('at index');
-    this.setInputsInline(true);
-    this.setOutput(true, 'Number');
-    this.setColour(DATA_COLOR);
-    this.setTooltip('Reads a value from a read-only data table chosen by ID (the ID badge on its Data tab card, a plain number).');
+    this.setTooltip(() => (isIdMode(this) ?
+      'The number of values in the table with this ID (the ID badge on its Data tab card). A table with 256 values reports 255 when the ID is not a plain number.' :
+      'The number of values in a data table. The last index is one less.'));
   },
 };
 
@@ -180,32 +154,10 @@ Blockly.Blocks['data_get_element_by_id'] = {
 // arithmetic (see its  comment there) - no "{n}" syntax, no temp
 // variable, so it never runs into that limitation at all.
 Blockly.Blocks['data_get_bit'] = {
+  ...pickTable,
   init: function() {
-    this.appendValueInput('INDEX')
-        .setCheck('Number')
-        .appendField(`${DATA_ICON} Data table`)
-        .appendField(new Blockly.FieldDropdown(buildDataTableOptions), 'TABLE')
-        .appendField(`${BIT_ICON} bit`)
-        .appendField(new Blockly.FieldDropdown(BIT_OPTIONS), 'BIT')
-        .appendField('at index');
-    this.setOutput(true, 'Boolean');
-    this.setColour(DATA_COLOR);
-    this.setTooltip('Checks one bit (0-7) of a value read from a read-only data table.');
-  },
-};
-
-// Same bit-check as data_get_bit above, just choosing its table by ID
-// number (see the ID badge on its card on the Data tab) instead of picking
-// it from a name dropdown - same relationship data_get_element_by_id has to
-// data_get_element, including TABLE_ID being a plain Number value socket
-// (see its  comment on data_get_element_by_id above) rather than a
-// typed-in field.
-Blockly.Blocks['data_get_bit_by_id'] = {
-  init: function() {
-    this.appendValueInput('TABLE_ID')
-        .setCheck('Number')
-        .appendField(`${DATA_ICON} Data table ID`);
-    this.appendDummyInput()
+    appendTablePick(this, 'Data table');
+    this.appendDummyInput('BITS')
         .appendField(`${BIT_ICON} bit`)
         .appendField(new Blockly.FieldDropdown(BIT_OPTIONS), 'BIT');
     this.appendValueInput('INDEX')
@@ -214,6 +166,8 @@ Blockly.Blocks['data_get_bit_by_id'] = {
     this.setInputsInline(true);
     this.setOutput(true, 'Boolean');
     this.setColour(DATA_COLOR);
-    this.setTooltip('Checks one bit (0-7) of a value read from a read-only data table chosen by ID (the ID badge on its Data tab card, a plain number).');
+    this.setTooltip(() => (isIdMode(this) ?
+      'Checks one bit (0-7) of a value read from a read-only data table chosen by ID (the ID badge on its Data tab card, a plain number).' :
+      'Checks one bit (0-7) of a value read from a read-only data table.'));
   },
 };

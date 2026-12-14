@@ -17,6 +17,7 @@ import {migrateLegacyJoystickBlocksInLocalStorage} from './hooks/migrate-joystic
 import {migrateLegacyKeypadBlocksInLocalStorage} from './hooks/migrate-keypad-blocks';
 import {migrateRainbowRangeInLocalStorage} from './hooks/migrate-rainbow-range';
 import {migrateSpritePoolIdsInLocalStorage} from './hooks/migrate-sprite-pool-ids';
+import {migrateNameIdBlocksInLocalStorage} from './hooks/migrate-name-id-blocks';
 import {installTitleTooltips} from './utils/title-tooltips';
 import './registerServiceWorker';
 
@@ -86,6 +87,9 @@ migrateRainbowRangeInLocalStorage();
 
 // The Sprite pool blocks name a pool by id (made by a "Sprite pool ID" block) instead of carrying the players: see that file.
 migrateSpritePoolIdsInLocalStorage();
+
+// The "by ID" blocks are the ID choice of the name / ID dropdown of the blocks that pick by name now: see that file.
+migrateNameIdBlocksInLocalStorage();
 
 // Whether to restore the last saved project on startup is a user preference
 // (see the Options tab) rather than always-on - when disabled, every launch

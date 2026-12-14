@@ -1,5 +1,6 @@
 import * as Blockly from 'blockly/core';
 import {registerExtension, numberDefaultsExtension} from './extension';
+import {PICK_BY, appendIdInput, isIdMode, nameOrIdMixin, pickByField} from './name-or-id';
 
 // The gravity block's direction starts at 128: down.
 registerExtension('object_gravity_defaults', numberDefaultsExtension({PULL: 3, MAXFALL: 4, ANGLE: 128}));
@@ -78,22 +79,38 @@ const buildAnimationSelectBlock = ({icon, colour, storageFactory}) => {
 // the Player 0/1 combination everywhere else - every other property still
 // benefits from the generic get/set/change pattern; only "pick an animation
 // by name" is common/awkward enough to deserve this shortcut.
+//
+// The animation is picked by name, or by its raw numeric list position (its
+// 0-based index, matching sprite_player_animation_select's VAR value): a
+// plugged expression/variable/Data table lookup can't be resolved to a fixed
+// name the way the dropdown needs, so "ID" takes a VALUE input instead of
+// the VAR dropdown. The frame to restart at is only there for a name: it is
+// counted from the frames of that animation when the project is built.
 const buildAnimationSetBlock = ({icon, colour, storageFactory}) => {
   Blockly.Blocks['sprite_player_set_animation'] = {
+    ...nameOrIdMixin({
+      name: (block) => block.appendDummyInput('ANIMATION_NAME')
+          .appendField(new Blockly.FieldDropdown(buildAnimationOptions(storageFactory)), 'VAR'),
+      id: (block) => appendIdInput(block, 'VALUE', 0),
+      nameOnlyFields: ['START_LABEL', 'START'],
+    }),
     init: function() {
-      this.appendDummyInput()
+      this.appendDummyInput('PICK')
           .appendField(`${icon} Player`)
           .appendField(new Blockly.FieldDropdown(PLAYER_DROPDOWN_OPTIONS), 'PLAYER')
           .appendField(`${ANIMATION_ICON} set animation to`)
-          .appendField(
-              new Blockly.FieldDropdown(buildAnimationOptions(storageFactory)), 'VAR')
-          .appendField(' ')
+          .appendField(pickByField(), PICK_BY);
+      this.updatePick_('name');
+      this.appendDummyInput('OPTIONS')
+          .appendField(' ')
           .appendField(new Blockly.FieldCheckbox('TRUE'), 'RESTART')
-          .appendField('restart at frame')
+          .appendField('restart')
+          .appendField('at frame', 'START_LABEL')
           .appendField(new Blockly.FieldNumber(1, 1, 255, 1), 'START')
-          .appendField(' ')
+          .appendField(' ')
           .appendField(new Blockly.FieldCheckbox('TRUE'), 'LOOP')
           .appendField('loop');
+      this.setInputsInline(true);
       this.setPreviousStatement(true);
       this.setNextStatement(true);
       this.setColour(colour);
@@ -101,53 +118,20 @@ const buildAnimationSetBlock = ({icon, colour, storageFactory}) => {
       // sprite_player_animation_select's comment just above - VAR here is
       // an animation-list index too, never a "player0..."-prefixed name.
       Blockly.Extensions.apply('sprite_player_field_sync', this, false);
-      this.setTooltip('"restart": play from the first frame (or the frame number given; 1 is the first, past the last starts on the last), else carry on from the current position. "loop" off plays it once and stays on the last frame.');
-    },
-  };
-};
-
-// Same one-step shortcut as buildAnimationSetBlock above, but for an
-// animation's raw numeric list position (its 0-based index, matching
-// sprite_player_animation_select's VAR value) instead of its name - a
-// plugged expression/variable/Data table lookup can't be resolved to a
-// fixed name the way the dropdown block above needs, so this takes a VALUE
-// input instead of a VAR dropdown. The generic sprite_player_set block
-// (VAR = Animation) already supports this too, for a value plugged into
-// ITS VALUE input, but needs picking "Animation" from VAR first - this
-// skips that extra step for the same reason buildAnimationSetBlock skips
-// VAR's dropdown.
-const buildAnimationSetByIdBlock = ({icon, colour}) => {
-  Blockly.Blocks['sprite_player_set_animation_id'] = {
-    init: function() {
-      this.appendValueInput('VALUE')
-          .setCheck('Number')
-          .appendField(`${icon} Player`)
-          .appendField(new Blockly.FieldDropdown(PLAYER_DROPDOWN_OPTIONS), 'PLAYER')
-          .appendField(`${ANIMATION_ICON} set animation to ID`);
-      this.appendDummyInput()
-          .appendField(' ')
-          .appendField(new Blockly.FieldCheckbox('TRUE'), 'RESTART')
-          .appendField('restart')
-          .appendField(' ')
-          .appendField(new Blockly.FieldCheckbox('TRUE'), 'LOOP')
-          .appendField('loop');
-      this.setInputsInline(true);
-      this.setPreviousStatement(true);
-      this.setNextStatement(true);
-      this.setColour(colour);
-      Blockly.Extensions.apply('sprite_player_field_sync', this, false);
-      this.setTooltip('Sets the animation by its list position (0-based, top to bottom). "restart": play from the first frame, else carry on from the current position. "loop" off plays it once and stays on the last frame.');
+      this.setTooltip(() => (isIdMode(this) ?
+        'Sets the animation by its list position (0-based, top to bottom). "restart": play from the first frame, else carry on from the current position. "loop" off plays it once and stays on the last frame.' :
+        '"restart": play from the first frame (or the frame number given; 1 is the first, past the last starts on the last), else carry on from the current position. "loop" off plays it once and stays on the last frame.'));
     },
   };
 };
 
 // One-step getter: reads the chosen player's CURRENTLY PLAYING animation as
-// its raw numeric list position - pairs with buildAnimationSetByIdBlock
-// above the same way sprite_player_animation_select (pick a name, get its
-// ID) pairs with buildAnimationSetBlock. The generic sprite_player_get
+// its raw numeric list position - pairs with buildAnimationSetBlock's "ID"
+// choice above the same way sprite_player_animation_select (pick a name, get
+// its ID) pairs with its "name" choice. The generic sprite_player_get
 // block (VAR = Animation) already reads this too, just needing "Animation"
 // picked from VAR first - this skips that extra step for the same reason
-// buildAnimationSetByIdBlock skips sprite_player_set's VAR dropdown.
+// buildAnimationSetBlock skips sprite_player_set's VAR dropdown.
 const buildAnimationIdGetBlock = ({icon, colour}) => {
   Blockly.Blocks['sprite_player_animation_id_get'] = {
     init: function() {
@@ -2031,11 +2015,6 @@ buildAnimationSetBlock({
   icon: PLAYER_ICON,
   colour: 'red',
   storageFactory: usePlayerAnimationsStorage,
-});
-
-buildAnimationSetByIdBlock({
-  icon: PLAYER_ICON,
-  colour: 'red',
 });
 
 buildAnimationIdGetBlock({

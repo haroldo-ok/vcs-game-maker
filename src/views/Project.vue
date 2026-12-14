@@ -580,6 +580,7 @@ import {migrateLegacyJoystickBlocksInWorkspaceXml} from '../hooks/migrate-joysti
 import {migrateLegacyKeypadBlocksInWorkspaceXml} from '../hooks/migrate-keypad-blocks';
 import {migrateRainbowRangeInWorkspaceXml} from '../hooks/migrate-rainbow-range';
 import {migrateSpritePoolIdsInWorkspaceXml} from '../hooks/migrate-sprite-pool-ids';
+import {migrateNameIdBlocksInWorkspaceXml} from '../hooks/migrate-name-id-blocks';
 import {getDateInfix} from '../utils/date';
 import {sanitizeForFilename} from '../utils/file';
 import {resetMusicEditorActiveState} from '../hooks/music-editor-state';
@@ -1457,6 +1458,8 @@ export default defineComponent({
       this.workspaceStorage = migrateRainbowRangeInWorkspaceXml(this.workspaceStorage);
       // The Sprite pool blocks name a pool by id now: see hooks/migrate-sprite-pool-ids.js.
       this.workspaceStorage = migrateSpritePoolIdsInWorkspaceXml(this.workspaceStorage);
+      // The "by ID" blocks are the ID choice of the name / ID dropdown now: see hooks/migrate-name-id-blocks.js.
+      this.workspaceStorage = migrateNameIdBlocksInWorkspaceXml(this.workspaceStorage);
 
       if (project['score-font']) {
         this.scoreFontStorage = {

@@ -36,6 +36,7 @@ const pfRowDivisorFor = (config) => Math.max(1, Math.round(exactRowDivisorFor(co
 import {flagPoolVar, flagPoolBit} from './flag-pool';
 import {PF_BOX_X, PF_BOX_Y, PF_BOX_HIT, callPfBox} from './pf-box-sub';
 import {firstObjectNames} from './collision-names';
+import {isIdMode} from '../../blocks/name-or-id';
 import {fadeFlagsVarName, fadeActiveBit, effectiveBackgroundRows} from '../../blocks/background';
 
 // The high byte of the pointers of the noise (memory read as graphics or colors): DPC+ reads the display memory at $04xx; PXE reads a page of
@@ -191,13 +192,13 @@ export const resolveUsedPlayerAnimations = (workspace) => {
     if (block.type === 'sprite_player_set') {
       const name = animationOf(block.getFieldValue('VAR'));
       if (name) track(name, selectedIndex(block.getInputTargetBlock('VALUE')));
-    } else if (block.type === 'sprite_player_set_animation') {
+    } else if (block.type === 'sprite_player_set_animation' && !isIdMode(block)) {
       // Same reachability tracking as the sprite_player_set + nested
       // sprite_player_animation_select combo above, just read straight off
       // this block's PLAYER/VAR fields directly - no separate VALUE input
       // to dig into, since both are baked into one block here.
       track(playerNameOfValue(block.getFieldValue('PLAYER')), Number(block.getFieldValue('VAR')));
-    } else if (block.type === 'sprite_player_set_animation_id') {
+    } else if (block.type === 'sprite_player_set_animation') {
       // The VALUE is as arbitrary an expression as in sprite_player_set above: provably safe only
       // when a sprite_player_animation_select block is plugged into it.
       track(playerNameOfValue(block.getFieldValue('PLAYER')), selectedIndex(block.getInputTargetBlock('VALUE')));
@@ -2875,8 +2876,8 @@ export const generateInertiaChecks = (Blockly) => {
 
 // Writes the two spare playerNsize bits sprite_player_set/sprite_player_
 // change's "loop" checkbox (see blocks/sprites.js's LOOP_INPUT comment) and
-// the new one-step sprite_player_set_animation/sprite_player_set_animation_id
-// blocks all share: bit 4 ("loop disabled" - 0, the power-on/boot default,
+// the one-step sprite_player_set_animation block (by name and by ID)
+// all share: bit 4 ("loop disabled" - 0, the power-on/boot default,
 // means looping IS on, matching the checkbox's default-checked state with
 // no extra init code needed anywhere) and bit 5 ("animation finished" -
 // always cleared here, since assigning a new animation index starts a fresh
@@ -3194,6 +3195,7 @@ ${originLines}`;
     // with the sprite_player_animation_select value block above - including
     // the same LOOP checkbox/animationLoopBitsCode handling that branch has.
     Blockly.BBasic['sprite_player_set_animation'] = function(block) {
+      if (isIdMode(block)) return setAnimationById(block);
       const varName = animationVarOf(resolvePlayerName(block));
       const index = block.getFieldValue('VAR') || '0';
       // Starting at a frame other than the first: the counter of the animation (the durations of the frames added up) is put where that frame starts.
@@ -3202,15 +3204,15 @@ ${originLines}`;
         (startTicks > 0 ? `${varName.replace('animation', 'frame')} = ${startTicks}\n` + animNextClear(varName.replace('animation', '')) : '');
     };
 
-    // Same assignment, for buildAnimationSetByIdBlock's VALUE-input sibling -
-    // an arbitrary plugged expression instead of a fixed dropdown value.
-    Blockly.BBasic['sprite_player_set_animation_id'] = function(block) {
+    // Same assignment, for the "ID" choice's VALUE input - an arbitrary
+    // plugged expression instead of a fixed dropdown value.
+    const setAnimationById = function(block) {
       const varName = animationVarOf(resolvePlayerName(block));
       const argument0 = Blockly.BBasic.valueToCode(block, 'VALUE', Blockly.BBasic.ORDER_ASSIGNMENT) || '0';
       return assignAndReload(varName, argument0, animationFixedAtZero(varName)) + loopBitsCode(block, varName);
     };
 
-    // One-step getter pairing with sprite_player_set_animation_id above -
+    // One-step getter pairing with "set animation to ID" above -
     // same raw read sprite_player_get's generic getter emits for VAR =
     // "Animation" (nameDB_.getName resolves straight to the real
     // player0animation/player1animation variable, same as there).

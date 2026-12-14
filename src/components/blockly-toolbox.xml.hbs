@@ -399,13 +399,6 @@
 
         <category name="Animation" colour="rgb(33, 150, 243)">
             <block type="sprite_player_set_animation"></block>
-            <block type="sprite_player_set_animation_id">
-                <value name="VALUE">
-                    <shadow type="math_number">
-                        <field name="NUM">0</field>
-                    </shadow>
-                </value>
-            </block>
             <block type="sprite_player_animation_id_get"></block>
             <block type="sprite_player_animation_select"></block>
             <block type="sprite_player_animation_playback"></block>
@@ -1128,14 +1121,7 @@
     </category>
     <category name="Scene" colour="rgb(0, 137, 123)">
         <block type="scene_set"></block>
-        <block type="scene_set_by_id">
-            <value name="ID"><shadow type="math_number"><field name="NUM">1</field></shadow></value>
-        </block>
         <block type="trigger_on"></block>
-        <block type="trigger_on_by_number">
-            <value name="TRIGGER"><shadow type="math_number"><field name="NUM">1</field></shadow></value>
-            <value name="SCENE"><shadow type="math_number"><field name="NUM">0</field></shadow></value>
-        </block>
         <block type="trigger_fired"></block>
         <block type="scene_point_move"></block>
         <block type="scene_point_get"></block>
@@ -1154,36 +1140,14 @@
     </category>
     <category name="Music" colour="rgb(0, 188, 212)">
         <block type="music_play_song"></block>
-        <block type="music_play_song_by_id">
-            <value name="SONG_ID">
-                <shadow type="math_number">
-                    <field name="NUM">1</field>
-                </shadow>
-            </value>
-        </block>
         <block type="music_stop_song"></block>
         <block type="music_pause_song"></block>
         <block type="music_unpause_song"></block>
         <block type="music_song_stopped"></block>
         <block type="music_song_stopped_by_id"></block>
-        <block type="music_song_stopped_by_number">
-            <value name="SONG_ID">
-                <shadow type="math_number">
-                    <field name="NUM">1</field>
-                </shadow>
-            </value>
-        </block>
         <block type="music_song_playing"></block>
-        <block type="music_song_playing_by_number">
-            <value name="SONG_ID">
-                <shadow type="math_number">
-                    <field name="NUM">1</field>
-                </shadow>
-            </value>
-        </block>
         <category name="Note" colour="rgb(0, 188, 212)">
             <block type="music_note_played"></block>
-            <block type="music_note_played_by_id"></block>
         </category>
         <category name="Sequence" colour="rgb(0, 188, 212)">
             <block type="music_sequence_chip_finished"></block>
@@ -1381,17 +1345,11 @@
     {{#if atariVoxOn}}
     <category name="Vox" colour="rgb(158, 157, 36)">
         <block type="speech_say_text"></block>
-        <block type="speech_say_card">
-            <value name="VALUE"><shadow type="math_number"><field name="NUM">1</field></shadow></value>
-        </block>
         <block type="speech_say"></block>
         <block type="speech_say_number">
             <value name="VALUE"><shadow type="math_number"><field name="NUM">10</field></shadow></value>
         </block>
         <block type="speech_use_voice"></block>
-        <block type="speech_use_voice_id">
-            <value name="VALUE"><shadow type="math_number"><field name="NUM">1</field></shadow></value>
-        </block>
         <block type="speech_voice"></block>
         <block type="speech_stop"></block>
         <block type="speech_busy"></block>
@@ -1453,20 +1411,6 @@
         <block type="text_minikernel_show_row"></block>
         <block type="text_minikernel_show_named"></block>
         <block type="text_minikernel_show_named_row"></block>
-        <block type="text_minikernel_show_by_id_row">
-            <value name="VALUE">
-                <shadow type="math_number">
-                    <field name="NUM">1</field>
-                </shadow>
-            </value>
-        </block>
-        <block type="text_minikernel_show_by_id">
-            <value name="VALUE">
-                <shadow type="math_number">
-                    <field name="NUM">1</field>
-                </shadow>
-            </value>
-        </block>
         <block type="text_minikernel_show_scroll">
             <value name="SCROLL_SPEED">
                 <shadow type="math_number">
@@ -1491,27 +1435,10 @@
                 </shadow>
             </value>
         </block>
-        <block type="text_minikernel_show_by_id_scroll">
-            <value name="VALUE">
-                <shadow type="math_number">
-                    <field name="NUM">1</field>
-                </shadow>
-            </value>
-            <value name="SCROLL_SPEED">
-                <shadow type="math_number">
-                    <field name="NUM">20</field>
-                </shadow>
-            </value>
-            <value name="SCROLL_PAUSE">
-                <shadow type="math_number">
-                    <field name="NUM">30</field>
-                </shadow>
-            </value>
-        </block>
         <block type="text_minikernel_set_color">
             <value name="VALUE">
                 <shadow type="color_get">
-                    <field name="COLOR">15</field>
+                    <field name="COLOR">14</field>
                 </shadow>
             </value>
         </block>
@@ -1532,14 +1459,14 @@
         <block type="text_minikernel_set_cursor_color">
             <value name="VALUE">
                 <shadow type="color_get">
-                    <field name="COLOR">15</field>
+                    <field name="COLOR">14</field>
                 </shadow>
             </value>
         </block>
         <block type="text_minikernel_set_end_icon_color">
             <value name="VALUE">
                 <shadow type="color_get">
-                    <field name="COLOR">15</field>
+                    <field name="COLOR">14</field>
                 </shadow>
             </value>
         </block>
@@ -1547,7 +1474,7 @@
         <block type="text_minikernel_fade_to">
             <value name="VALUE">
                 <shadow type="color_get">
-                    <field name="COLOR">15</field>
+                    <field name="COLOR">14</field>
                 </shadow>
             </value>
             <value name="FRAMES">
@@ -1573,13 +1500,6 @@
     </category>
     <category name="Data" colour="rgb(121, 85, 72)">
         <block type="data_table_size"></block>
-        <block type="data_table_size_by_id">
-            <value name="TABLE_ID">
-                <shadow type="math_number">
-                    <field name="NUM">1</field>
-                </shadow>
-            </value>
-        </block>
         <block type="data_get_element">
             <value name="INDEX">
                 <shadow type="math_number">
@@ -1588,30 +1508,6 @@
             </value>
         </block>
         <block type="data_get_bit">
-            <value name="INDEX">
-                <shadow type="math_number">
-                    <field name="NUM">0</field>
-                </shadow>
-            </value>
-        </block>
-        <block type="data_get_element_by_id">
-            <value name="TABLE_ID">
-                <shadow type="math_number">
-                    <field name="NUM">1</field>
-                </shadow>
-            </value>
-            <value name="INDEX">
-                <shadow type="math_number">
-                    <field name="NUM">0</field>
-                </shadow>
-            </value>
-        </block>
-        <block type="data_get_bit_by_id">
-            <value name="TABLE_ID">
-                <shadow type="math_number">
-                    <field name="NUM">1</field>
-                </shadow>
-            </value>
             <value name="INDEX">
                 <shadow type="math_number">
                     <field name="NUM">0</field>

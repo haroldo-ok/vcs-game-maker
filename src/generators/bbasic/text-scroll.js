@@ -603,7 +603,7 @@ export const generateTextScrollAdvance = (Blockly) => {
 // generators/bbasic.js), so these follow that same per-bank-copy scheme
 // data.js's  tables use - trackByIdScrollUsage below records which banks
 // actually read them (called from text-minikernel.js's
-// text_minikernel_show_by_id generator), and generateTextOffsetTables emits
+// text_minikernel_show_named (by ID) generator), and generateTextOffsetTables emits
 // a copy into each one, exactly like generateDataTables(bank) does for a
 // Data tab table.
 const TEXT_OFFSET_TABLE_ID = '__text_offsets';

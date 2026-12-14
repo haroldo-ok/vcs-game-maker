@@ -39,21 +39,22 @@ export const cardOptions = (kind, builder) => {
 
 // What holds a card's number apart from the dropdowns: a number plugged straight into an input ("input"), or a number field
 // ("field"). position: the number is the place of the card in the list, not its id (the same for cards numbered by their places).
+// (These inputs and fields are only in the blocks picking by ID: see blocks/name-or-id.js.)
 const NUMBER_REFS = {
   datatable: [
-    {type: 'data_table_size_by_id', input: 'TABLE_ID'},
-    {type: 'data_get_element_by_id', input: 'TABLE_ID'},
-    {type: 'data_get_bit_by_id', input: 'TABLE_ID'},
+    {type: 'data_table_size', input: 'TABLE_ID'},
+    {type: 'data_get_element', input: 'TABLE_ID'},
+    {type: 'data_get_bit', input: 'TABLE_ID'},
   ],
   music: [
-    {type: 'music_play_song_by_id', input: 'SONG_ID'},
-    {type: 'music_song_playing_by_number', input: 'SONG_ID'},
-    {type: 'music_song_stopped_by_number', input: 'SONG_ID'},
+    {type: 'music_play_song', input: 'SONG_ID'},
+    {type: 'music_song_playing', input: 'SONG_ID'},
+    {type: 'music_song_stopped_by_id', input: 'SONG_ID'},
   ],
-  sound: [{type: 'music_note_played_by_id', field: 'INSTRUMENT_ID'}],
+  sound: [{type: 'music_note_played', field: 'INSTRUMENT_ID'}],
   text: [
-    {type: 'text_minikernel_show_by_id', input: 'VALUE', position: true},
-    {type: 'text_minikernel_show_by_id_scroll', input: 'VALUE', position: true},
+    {type: 'text_minikernel_show_named', input: 'VALUE', position: true},
+    {type: 'text_minikernel_show_named_scroll', input: 'VALUE', position: true},
   ],
 };
 

@@ -20,6 +20,7 @@
 import {flagPoolVar, flagPoolBit} from './flag-pool';
 import {boxWidthLines} from './sprite-box-width';
 import {configurationValue} from '../../hooks/configuration-value';
+import {isIdMode} from '../../blocks/name-or-id';
 
 export const TRIGGER_SCENE_VAR = '_scene';
 const BITS_PER_BYTE = 8;
@@ -190,6 +191,7 @@ export default (Blockly) => {
   // "On trigger": the blocks inside run when the "fired" bit of a trigger with the name is set (the frame a sprite came into it, for as long as the
   // frame goes on: the bit is put back to 0 at the start of the check of the next frame).
   Blockly.BBasic['trigger_on'] = function(block) {
+    if (isIdMode(block)) return triggerOnByNumber(block);
     const refs = firedRefsFor(block);
     if (!refs.length) return '';
     const id = Blockly.BBasic.blockNumbers.next('trigger_on');
@@ -215,7 +217,7 @@ export default (Blockly) => {
   };
   // The ways each trigger can be meant by the two numbers: [{fired, miss: [tests that are false when it is not meant], hit: [tests that are true]}].
   const numberTests = (block) => {
-    const number = Blockly.BBasic.valueToCode(block, 'TRIGGER', Blockly.BBasic.ORDER_ASSIGNMENT) || '0';
+    const number = Blockly.BBasic.valueToCode(block, 'TRIGGER_NUM', Blockly.BBasic.ORDER_ASSIGNMENT) || '0';
     const scene = (Blockly.BBasic.valueToCode(block, 'SCENE', Blockly.BBasic.ORDER_ASSIGNMENT) || '0').trim();
     const ways = [];
     checks().forEach((check, index) => {
@@ -231,7 +233,7 @@ export default (Blockly) => {
     return ways;
   };
 
-  Blockly.BBasic['trigger_on_by_number'] = function(block) {
+  const triggerOnByNumber = function(block) {
     const ways = numberTests(block);
     if (!ways.length) return '';
     const id = Blockly.BBasic.blockNumbers.next('trigger_on_number');

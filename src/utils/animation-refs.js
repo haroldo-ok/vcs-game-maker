@@ -51,8 +51,8 @@ export const remapWorkspaceAnimationIndices = (indexMap) => {
     const type = block.getAttribute('type');
     if (WORKSPACE_FIELDS[type]) {
       directChildren(block, 'field').filter((field) => field.getAttribute('name') === WORKSPACE_FIELDS[type]).forEach(setField);
-    } else if (type === 'sprite_player_set_animation_id') {
-      numberInValue(block, 'VALUE');
+      // ("Set animation" picking by ID: the number in its input.)
+      if (type === 'sprite_player_set_animation') numberInValue(block, 'VALUE');
     } else if (type === 'sprite_player_set') {
       const target = directChildren(block, 'field').find((field) => field.getAttribute('name') === 'VAR');
       if (target && /^player\d+animation$/.test(target.textContent)) numberInValue(block, 'VALUE');

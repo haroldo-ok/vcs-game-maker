@@ -6,6 +6,7 @@ import {buildSoundEffectOptions} from './soundfx';
 import {useSongsStorage} from '../hooks/project';
 import {cardOptions} from '../utils/card-refs';
 import {MUSIC_ICON, STOP_ICON} from './icon';
+import {PICK_BY, isIdMode, nameOrIdMixin, pickByField} from './name-or-id';
 
 const MUSIC_COLOR = 'rgb(255, 87, 34)';
 
@@ -324,86 +325,60 @@ const buildSongOptions = () => {
 
 cardOptions('music', buildSongOptions);
 
+// The song: picked from the Music tab by name, or by its ID number (a variable or a value worked out while the game runs). An ID can not be
+// resolved when the project is built, so a block picking by ID anywhere in the project pulls EVERY song from storage into the compiled ROM,
+// so whatever ID it's given at runtime always has real data to find (see resolveProjectMusic's  usesSongById comment).
+const pickSong = nameOrIdMixin({
+  name: (block) => block.appendDummyInput('SONG_NAME').appendField(new Blockly.FieldDropdown(buildSongOptions), 'SONG'),
+  id: (block) => {
+    block.appendValueInput('SONG_ID').connection.setShadowState({type: 'math_number', fields: {NUM: 1}});
+  },
+});
+const appendSongPick = (block, label) => {
+  block.appendDummyInput('PICK').appendField(label).appendField(pickByField(), PICK_BY);
+  block.updatePick_('name');
+};
+
 // Starts (or restarts) playback of one song created on the Music tab. Any
 // number of distinct songs can be referenced across a project's
-// music_play_song/music_play_song_by_id blocks (see resolveProjectMusic in
-// generators/bbasic/music.js) - each included song gets its  reset
-// subroutine once there's more than one to choose between.
+// "Play song" blocks (see resolveProjectMusic in generators/bbasic/music.js) -
+// each included song gets its  reset subroutine once there's more than one
+// to choose between.
 Blockly.Blocks['music_play_song'] = {
+  ...pickSong,
   init: function() {
-    this.appendDummyInput()
-        .appendField(`${MUSIC_ICON} Play song`)
-        .appendField(new Blockly.FieldDropdown(buildSongOptions), 'SONG')
-        .appendField('Loop')
-        .appendField(new Blockly.FieldCheckbox('TRUE'), 'LOOP');
-    this.setPreviousStatement(true);
-    this.setNextStatement(true);
-    this.setColour(MUSIC_COLOR);
-    this.setTooltip('Starts (or restarts) a song from the Music tab. With Loop unchecked it plays once and stops.');
-  },
-};
-
-// Same start/restart behavior as music_play_song above, but picks the song
-// by a runtime VALUE (a variable or computed expression) instead of a fixed
-// dropdown choice - since this can't be resolved at compile time, using this
-// block anywhere in the project pulls EVERY song from storage into the
-// compiled ROM, so whatever ID it's given at runtime always has real data to
-// find (see resolveProjectMusic's  usesSongById comment). A separate
-// block (not an added input on music_play_song) so existing projects using
-// that one aren't disturbed.
-Blockly.Blocks['music_play_song_by_id'] = {
-  init: function() {
-    this.appendDummyInput()
-        .appendField(`${MUSIC_ICON} Play song`);
-    this.appendValueInput('SONG_ID');
-    this.appendDummyInput()
+    appendSongPick(this, `${MUSIC_ICON} Play song`);
+    this.appendDummyInput('LOOP_ROW')
         .appendField('Loop')
         .appendField(new Blockly.FieldCheckbox('TRUE'), 'LOOP');
     this.setInputsInline(true);
     this.setPreviousStatement(true);
     this.setNextStatement(true);
     this.setColour(MUSIC_COLOR);
-    this.setTooltip('Same as "Play song", but picks the song by ID (a variable or computed value). Using it makes every song available at runtime.');
+    this.setTooltip(() => (isIdMode(this) ?
+      'Starts (or restarts) the song with this ID (a variable or computed value). With Loop unchecked it plays once and stops. Picking by ID makes every song available at runtime.' :
+      'Starts (or restarts) a song from the Music tab. With Loop unchecked it plays once and stops.'));
   },
 };
 
-// Reports whether the NAMED song specifically is the one currently playing
-// (started by music_play_song/music_play_song_by_id, and not yet stopped or
-// naturally finished) - true even while paused (see music_pause_song: a
-// paused song is still "the one playing," just frozen, the same way this
-// app's  musicPlayingBit already treats it). On a single-song project
-// this is just "is anything playing at all" (see the generator's
-// comment) - there's only ever one possible song to mean.
+// Reports whether the chosen song specifically is the one currently playing
+// (started by "Play song", and not yet stopped or naturally finished) - true
+// even while paused (see music_pause_song: a paused song is still "the one
+// playing," just frozen, the same way this app's  musicPlayingBit already
+// treats it). On a single-song project this is just "is anything playing at
+// all" (see the generator's  comment) - there's only ever one possible song
+// to mean. Picked by ID, every song counts toward the check (see pickSong).
 Blockly.Blocks['music_song_playing'] = {
+  ...pickSong,
   init: function() {
-    this.appendDummyInput()
-        .appendField(`${MUSIC_ICON} Song`)
-        .appendField(new Blockly.FieldDropdown(buildSongOptions), 'SONG')
-        .appendField('is playing');
-    this.setOutput(true, 'Boolean');
-    this.setColour(MUSIC_COLOR);
-    this.setTooltip('True while the named song is the one playing (also while paused); false if it never started, stopped, or another song is playing.');
-  },
-};
-
-// Same check as music_song_playing above, but picks the song by a runtime
-// VALUE (a variable or computed expression) instead of a fixed dropdown
-// choice - same relationship music_song_stopped_by_number has to music_
-// song_stopped_by_id. Using this anywhere in the project pulls EVERY song
-// into the compiled ROM (see music_play_song_by_id's  comment) so
-// whatever ID it's given at runtime always has real data to compare
-// against.
-Blockly.Blocks['music_song_playing_by_number'] = {
-  init: function() {
-    this.appendDummyInput()
-        .appendField(`${MUSIC_ICON} Song ID`);
-    this.appendValueInput('SONG_ID');
-    this.appendDummyInput()
-        .appendField('is playing');
+    appendSongPick(this, `${MUSIC_ICON} Song`);
+    this.appendDummyInput('END').appendField('is playing');
     this.setInputsInline(true);
     this.setOutput(true, 'Boolean');
     this.setColour(MUSIC_COLOR);
-    this.setTooltip('Same as "Song ... is playing", but picks the song by ID (a variable or computed value); every song counts toward the check.');
+    this.setTooltip(() => (isIdMode(this) ?
+      'True while the song with this ID (a variable or computed value) is the one playing (also while paused); every song counts toward the check.' :
+      'True while the named song is the one playing (also while paused); false if it never started, stopped, or another song is playing.'));
   },
 };
 
@@ -480,37 +455,21 @@ Blockly.Blocks['music_song_stopped'] = {
 // bug. On a single-song project there's nothing to distinguish it from
 // music_song_stopped anyway, so it behaves identically there. A separate
 // block (not an added field on music_song_stopped) so existing projects
-// using that one aren't disturbed.
+// using that one aren't disturbed. Picked by ID (a variable or computed
+// value), the generator compares the ID of whichever song just stopped
+// with it while the game runs.
 Blockly.Blocks['music_song_stopped_by_id'] = {
+  ...pickSong,
   init: function() {
-    this.appendDummyInput()
-        .appendField(`${MUSIC_ICON} ${STOP_ICON} When song has stopped playing`)
-        .appendField(new Blockly.FieldDropdown(buildSongOptions), 'SONG');
-    this.appendStatementInput('DO');
-    this.setPreviousStatement(true);
-    this.setNextStatement(true);
-    this.setColour(MUSIC_COLOR);
-    this.setTooltip('Same as "When song has stopped playing", but only when the named song stopped.');
-  },
-};
-
-// Same filtered trigger as music_song_stopped_by_id above (see its
-// comment), but picks the song by a runtime VALUE (a variable or computed
-// ID) instead of a fixed dropdown choice - same reasoning as
-// music_play_song_by_id vs music_play_song. A separate block (not an added
-// input on music_song_stopped_by_id) so existing projects using that one
-// aren't disturbed.
-Blockly.Blocks['music_song_stopped_by_number'] = {
-  init: function() {
-    this.appendDummyInput()
-        .appendField(`${MUSIC_ICON} ${STOP_ICON} When song has stopped playing`);
-    this.appendValueInput('SONG_ID');
+    appendSongPick(this, `${MUSIC_ICON} ${STOP_ICON} When song has stopped playing`);
     this.appendStatementInput('DO');
     this.setInputsInline(true);
     this.setPreviousStatement(true);
     this.setNextStatement(true);
     this.setColour(MUSIC_COLOR);
-    this.setTooltip('Same as "When song has stopped playing", but picks the song by ID (a variable or computed value) and only fires when that song stopped.');
+    this.setTooltip(() => (isIdMode(this) ?
+      'Same as "When song has stopped playing", but only fires when the song with this ID (a variable or computed value) stopped.' :
+      'Same as "When song has stopped playing", but only when the named song stopped.'));
   },
 };
 
@@ -539,7 +498,7 @@ Blockly.Blocks['music_sequence_chip_finished'] = {
 // compile-time sequence position and dispatched at runtime. CHIP_ID is
 // a plain typed number (not a value input) - read it off the small "ID: N"
 // badge next to each chip in the Sequence list, there's no existing need
-// here for a computed/variable chip id the way music_play_song_by_id needs
+// here for a computed/variable chip id the way "Play song" by ID needs
 // a computed song id.
 //
 // That badge (and this field) is the chip's  CURRENT POSITION in the
@@ -641,33 +600,25 @@ Blockly.Blocks['music_sequence_chip_playing_current_song'] = {
 // note data (there's no room to store a whole instrument reference per
 // note, only a few spare bits), and generateMusicChecks for where that ID
 // is compared against, right as each new note is actually fetched.
+// The instrument by name, or by typing its ID number (the ID badge on its card on the Sound tab): a number field, not an input, as the
+// instrument has to be known when the project is built.
 Blockly.Blocks['music_note_played'] = {
+  ...nameOrIdMixin({
+    name: (block) => block.appendDummyInput('INSTRUMENT_NAME')
+        .appendField(new Blockly.FieldDropdown(buildSoundEffectOptions), 'INSTRUMENT'),
+    id: (block) => block.appendDummyInput('INSTRUMENT_NUMBER').appendField(new Blockly.FieldNumber(1, 1), 'INSTRUMENT_ID'),
+  }),
   init: function() {
-    this.appendDummyInput()
+    this.appendDummyInput('PICK')
         .appendField(`${MUSIC_ICON} When a note is played by instrument`)
-        .appendField(new Blockly.FieldDropdown(buildSoundEffectOptions), 'INSTRUMENT');
+        .appendField(pickByField(), PICK_BY);
+    this.updatePick_('name');
     this.appendStatementInput('DO');
+    this.setInputsInline(true);
     this.setPreviousStatement(true);
     this.setNextStatement(true);
     this.setColour(MUSIC_COLOR);
-    this.setTooltip('Runs once every time any channel starts a note with this instrument (a Sound tab preset), on any track or song. At most 14 instruments can be watched project-wide (counting this block and "When a note is played by instrument ID").');
-  },
-};
-
-// Same trigger as music_note_played above, just chosen by typing its  ID
-// number directly (see the ID badge on its card on the Sound tab) instead
-// of picking it from a name dropdown - same relationship
-// data_get_element_by_id has to data_get_element.
-Blockly.Blocks['music_note_played_by_id'] = {
-  init: function() {
-    this.appendDummyInput()
-        .appendField(`${MUSIC_ICON} When a note is played by instrument ID`)
-        .appendField(new Blockly.FieldNumber(1, 1), 'INSTRUMENT_ID');
-    this.appendStatementInput('DO');
-    this.setPreviousStatement(true);
-    this.setNextStatement(true);
-    this.setColour(MUSIC_COLOR);
-    this.setTooltip('Same as "When a note is played by instrument", but chosen by typing its ID (the ID badge on its card on the Sound tab).');
+    this.setTooltip('Runs once every time any channel starts a note with this instrument (a Sound tab preset, picked by name or by the ID badge on its card), on any track or song. At most 14 instruments can be watched project-wide.');
   },
 };
 
