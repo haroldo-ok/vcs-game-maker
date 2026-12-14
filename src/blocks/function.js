@@ -1,6 +1,7 @@
 'use strict';
 
 import * as Blockly from 'blockly/core';
+import {acceptAnyDropdownValue} from './subroutine';
 
 // Distinct from subroutine.js's SUBROUTINE_COLOR (teal) so the two families
 // read as related-but-different at a glance - functions return a value and
@@ -304,9 +305,12 @@ function updateFunctionCallArgVisibility(block) {
 // how the block connects to its surroundings (a value vs. a statement)
 // differs.
 const appendFunctionCallFields = (block) => {
+  // (A saved name is kept while the Function it names has not loaded yet, as the Call subroutine block does: see acceptAnyDropdownValue.)
+  const nameField = new Blockly.FieldDropdown(buildFunctionOptions);
+  nameField.doClassValidation_ = acceptAnyDropdownValue;
   block.appendDummyInput()
       .appendField('Call function')
-      .appendField(new Blockly.FieldDropdown(buildFunctionOptions), 'NAME');
+      .appendField(nameField, 'NAME');
   for (let i = 1; i <= MAX_FUNCTION_ARGS; i++) {
     block.appendValueInput(`ARG${i}`).setCheck('Number');
   }

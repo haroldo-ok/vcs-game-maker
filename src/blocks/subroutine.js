@@ -210,7 +210,7 @@ function ensureSubroutineCallListener(workspace) {
  * @param {*} newValue
  * @return {?string}
  */
-function acceptAnyDropdownValue(newValue) {
+export function acceptAnyDropdownValue(newValue) {
   return newValue === undefined ? null : String(newValue);
 }
 
