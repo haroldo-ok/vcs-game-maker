@@ -10,6 +10,7 @@
       </v-btn>
 
       <v-select
+        v-if="consoleChoiceEnabled"
         v-model="consoleChoice"
         :items="consoleOptions"
         label="Console"
@@ -585,8 +586,8 @@ import {MAX_UNDO_LIMIT, MIN_UNDO_LIMIT, useUndoLimitStorage} from '../hooks/undo
 import {useEmulatorSettings} from '../hooks/emulator-settings';
 import {optionToReveal} from '../hooks/option-reveal';
 import {BANK_COUNT_BY_ROMSIZE, countUsedVariables, usesPlayer0RainbowColors} from '../hooks/rom';
-import {CONSOLE_7800, DEFAULTS_7800, DISPLAY_MODES_7800, ROM_SIZES_7800, SCREEN_HEIGHTS_7800, ZONE_HEIGHTS_7800,
-  applyEmulatorConsole} from '../hooks/rom-7800';
+import {CONSOLE_7800, CONSOLE_CHOICE_ENABLED, DEFAULTS_7800, DISPLAY_MODES_7800, ROM_SIZES_7800, SCREEN_HEIGHTS_7800, ZONE_HEIGHTS_7800,
+  applyEmulatorConsole, is7800} from '../hooks/rom-7800';
 import {clearEmulatorRom} from '../hooks/emulator';
 
 // 64k compiles correctly (see generators/bbasic.js's  SUPPORTED_ROM_SIZES/
@@ -1096,7 +1097,7 @@ export default defineComponent({
 
     // The Console select. The ROM built before is of the other console, so it is forgotten (and the emulator emptied), and the
     // emulator page runs the other console's emulator.
-    const consoleIs7800 = computed(() => configurationState.value.console === CONSOLE_7800);
+    const consoleIs7800 = computed(() => is7800(configurationState.value));
     const consoleChoice = computed({
       get: () => (consoleIs7800.value ? CONSOLE_7800 : '2600'),
       set: (choice) => {
@@ -1157,7 +1158,7 @@ export default defineComponent({
       player0RainbowColorsActive,
       kernelIsDpcPlus,
       kernelOptions: KERNEL_OPTIONS, kernelChoice,
-      consoleOptions: CONSOLE_OPTIONS, consoleChoice, consoleIs7800,
+      consoleOptions: CONSOLE_OPTIONS, consoleChoice, consoleIs7800, consoleChoiceEnabled: CONSOLE_CHOICE_ENABLED,
       romSizes7800: ROM_SIZES_7800, zoneHeights7800: ZONE_HEIGHTS_7800, screenHeights7800: SCREEN_HEIGHTS_7800,
       displayModes7800: DISPLAY_MODES_7800,
       enableMissile0BlankLines,

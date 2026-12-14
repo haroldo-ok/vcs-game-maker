@@ -198,7 +198,11 @@
       const atariVoxWanted = () => gopher2600AtariVoxRequired;
       // The console of the open project ('2600' or '7800', see window.gopher2600.setConsole), first as the saved project has it, so a
       // 7800 project's ROM (restored after a reload) goes straight to the 7800 emulator.
+      // (Only the development server has the Console choice for now: a production build runs the 2600 emulators only, see
+      // CONSOLE_CHOICE_ENABLED in src/hooks/rom-7800.js.)
+      const gopher2600ConsoleChoice = '<%= NODE_ENV %>' === 'development';
       let gopher2600Console = (() => {
+        if (!gopher2600ConsoleChoice) return '2600';
         try {
           const config = JSON.parse(window.localStorage.getItem('vcs-game-maker.configuration'));
           return config && config.console === '7800' ? '7800' : '2600';
@@ -497,7 +501,7 @@
       // Which console the open project is for: '7800' runs the JS7800 worker, anything else the 2600 emulator the
       // settings pick. The app calls it before it loads a ROM (src/hooks/emulator.js); a switch starts the other worker.
       window.gopher2600.setConsole = (name) => {
-        const wanted = name === '7800' ? '7800' : '2600';
+        const wanted = gopher2600ConsoleChoice && name === '7800' ? '7800' : '2600';
         if (wanted === gopher2600Console) return;
         gopher2600Console = wanted;
         switchGopher2600Worker();
