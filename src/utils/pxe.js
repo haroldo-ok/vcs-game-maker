@@ -1,15 +1,17 @@
 'use strict';
 
+import {is7800, spriteCount7800} from './console';
+
 // The PXE kernel (config.pxe) runs a DPC+ program on an ARM program, and its sprite and color tables are laid out a little differently.
 export const isPxe = (config) => !!(config && config.kernel === 'dpcplus' && config.pxe);
 // The Options tab's "Show remaining CPU cycles as the score" (bB's cyclescore): left out with PXE, whose kernel has no cycle score.
 export const cycleScoreOn = (config) => !!(config && config.enableCycleScore) && !isPxe(config);
 
 // How many players the kernel has: Player 0 and 1 on the standard kernel, 10 on DPC+ (Players 2 to 9 are its virtual sprites), 17 on PXE
-// (Players 2 to 16). The numbers of a project's blocks can only be past 9 on PXE.
-export const playerCount = (config) => (isPxe(config) ? 17 : (config && config.kernel === 'dpcplus') ? 10 : 2);
-export const EXTRA_PLAYER_NUMBER = /^([2-9]|1[0-6])$/;
-export const EXTRA_PLAYER_NAME = /^player([2-9]|1[0-6])$/;
+// (Players 2 to 16); on the Atari 7800 the Sprites option's number (its sprites are drawn by the program, see generators/b7800/sprites.js).
+export const playerCount = (config) => (is7800(config) ? spriteCount7800(config) : isPxe(config) ? 17 : (config && config.kernel === 'dpcplus') ? 10 : 2);
+export const EXTRA_PLAYER_NUMBER = /^([2-9]|[12][0-9]|3[01])$/;
+export const EXTRA_PLAYER_NAME = /^player([2-9]|[12][0-9]|3[01])$/;
 
 // The variable slots the PXE includes declare (var0 to var60), where the DPC+ ones have only the first nine free for a project.
 export const PXE_VAR_COUNT = 61;

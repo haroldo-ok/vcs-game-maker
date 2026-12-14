@@ -9,8 +9,9 @@ import {useGeneratedBasic, markGeneratedFresh} from './generated';
 import {markRomUpToDate, setCompiledRomBytes, recordLoadedRomForRecovery} from './rom-status';
 import {withGopher2600} from './emulator';
 import {showError} from '../utils/build-error';
+import {getDefaultTextFont} from '../utils/text-font';
 
-import {CONSOLE_7800, is7800} from '../utils/console';
+import {CONSOLE_7800, DEFAULT_SPRITE_COUNT_7800, is7800} from '../utils/console';
 export {CONSOLE_7800, CONSOLE_CHOICE_ENABLED, is7800} from '../utils/console';
 
 // The 7800 options and what each can be (7800basic's set romsize, set zoneheight, set screenheight and displaymode).
@@ -19,7 +20,10 @@ export const ROM_SIZES_7800 = ['16k', '32k', '32kRAM', '48k', '128k', '128kRAM',
 export const ZONE_HEIGHTS_7800 = [8, 16];
 export const SCREEN_HEIGHTS_7800 = [192, 208, 224];
 export const DISPLAY_MODES_7800 = ['160A', '320A', '320B'];
-export const DEFAULTS_7800 = {romSize7800: '32k', zoneHeight7800: 16, screenHeight7800: 192, displayMode7800: '160A'};
+// (scorePalette7800 and textPalette7800: the palettes the score's digits and the text are drawn in, see generators/b7800/score.js and
+// text.js.)
+export const DEFAULTS_7800 = {romSize7800: '32k', zoneHeight7800: 16, screenHeight7800: 192, displayMode7800: '160A',
+  sprites7800: DEFAULT_SPRITE_COUNT_7800, scorePalette7800: 0, textPalette7800: 0};
 
 export const options7800Of = (config) => {
   const pick = (value, allowed, fallback) => (allowed.includes(value) ? value : fallback);
@@ -41,15 +45,18 @@ export const applyEmulatorConsole = (config) => {
 /**
  * Builds the 7800 project's ROM and runs it in the emulator.
  * @param {function(): string} generate Makes the project's 7800basic program (see generators/b7800.js).
+ * @param {function(): Object<string, Uint8Array>} graphicFiles The PNGs the program made last reads (incgraphic), by name.
  * @return {Promise<boolean>} Whether it built.
  */
-export const build7800Rom = async (generate) => {
+export const build7800Rom = async (generate, graphicFiles = () => ({})) => {
   const config = useConfigurationStorage().value || {};
   const errorStorage = useErrorStorage();
   const options = options7800Of(config);
   errorStorage.value = '';
   let source;
   try {
+    // (The text's default font, which the generator reads when the project's font is not changed: see generators/b7800/text.js.)
+    await getDefaultTextFont();
     source = generate();
   } catch (e) {
     appendCompileLog('The blocks could not be made into a 7800basic program.', 'error');
@@ -61,7 +68,7 @@ export const build7800Rom = async (generate) => {
   appendCompileLog(`Atari 7800 (alpha): building the program (${options.romSize}, display mode ${options.displayMode}).`, 'stage');
   let result;
   try {
-    result = await compile7800basic(source, {}, (text, level) => appendCompileLog(text, level || 'info'));
+    result = await compile7800basic(source, graphicFiles(), (text, level) => appendCompileLog(text, level || 'info'));
   } catch (e) {
     appendCompileLog('The 7800basic build failed.', 'error');
     showError(errorStorage, 'Error while building the 7800 ROM', source, e);

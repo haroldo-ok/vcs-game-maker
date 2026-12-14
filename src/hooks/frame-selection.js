@@ -54,5 +54,8 @@ export const useFrameSelection = () => {
     if (ids.includes(anchor)) anchor = null;
   };
 
-  return {selectFrame, isFrameSelected, framesToDelete, deleteFrameQuestion, forgetFrames};
+  // The ids of the frames selected of an owner (one or more; none when the selection is of another owner).
+  const selectedFrameIds = (owner) => (selection.value.owner === owner ? selection.value.ids : []);
+
+  return {selectFrame, isFrameSelected, framesToDelete, deleteFrameQuestion, forgetFrames, selectedFrameIds};
 };

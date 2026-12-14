@@ -14,15 +14,15 @@
       <v-btn v-if="allowClear" small block class="palette-clear-btn" @click="$emit('input', null)">
         {{ clearLabel }}
       </v-btn>
-      <div class="palette-grid">
+      <div class="palette-grid" :class="{'palette-grid-7800': atari7800}">
         <div
           v-for="(hex, paletteIndex) in palette"
           v-bind:key="paletteIndex"
           class="palette-swatch"
-          :class="{selected: value === (paletteIndex << 1)}"
+          :class="{selected: value === byteOf(paletteIndex)}"
           :style="{backgroundColor: `#${hex}`}"
-          :title="hex"
-          @click="$emit('input', paletteIndex << 1)"
+          :title="atari7800 ? byteText(paletteIndex) : hex"
+          @click="$emit('input', byteOf(paletteIndex))"
         />
       </div>
     </v-card>
@@ -31,6 +31,8 @@
 <script>
 import {computed, defineComponent} from '@vue/composition-api';
 import {NTSC_COLORS, colorByteToCss} from '../utils/palette';
+import {NTSC_7800_COLORS} from '../utils/palette-7800';
+import {color7800ToCss} from '../utils/sprite-7800';
 
 // A single reusable swatch-button + palette-grid color picker (a TIA color
 // byte, matching utils/palette.js's index<<1 convention) - the same
@@ -52,10 +54,15 @@ export default defineComponent({
     // instead of every caller (Text/Score/Title tab background color
     // pickers) each hand-rolling the same deep-selector CSS override.
     square: {type: Boolean, default: false},
+    // An Atari 7800 color byte instead (every byte a color: 16 hues of 16 brightnesses).
+    atari7800: {type: Boolean, default: false},
   },
   setup(props) {
-    const swatchColor = computed(() => (props.value != null ? colorByteToCss(props.value) : props.fallbackColor));
-    return {palette: NTSC_COLORS, swatchColor};
+    const swatchColor = computed(() => (props.value == null ? props.fallbackColor :
+      props.atari7800 ? color7800ToCss(props.value) : colorByteToCss(props.value)));
+    const byteOf = (index) => (props.atari7800 ? index : index << 1);
+    const byteText = (index) => '$' + byteOf(index).toString(16).toUpperCase().padStart(2, '0');
+    return {palette: props.atari7800 ? NTSC_7800_COLORS : NTSC_COLORS, swatchColor, byteOf, byteText};
   },
 });
 </script>
@@ -97,6 +104,16 @@ export default defineComponent({
   display: grid;
   grid-template-columns: repeat(8, 28px);
   gap: 0;
+}
+
+/* The 7800's colors: a row a hue, its 16 brightnesses across. */
+.palette-grid-7800 {
+  grid-template-columns: repeat(16, 18px);
+}
+
+.palette-grid-7800 .palette-swatch {
+  width: 18px;
+  height: 18px;
 }
 
 /* The same swatch the color blocks' picker shows (see App.vue's .fieldGridDropDownContainer

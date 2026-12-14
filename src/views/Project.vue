@@ -878,7 +878,12 @@ export default defineComponent({
         {
           ...this.backgroundsStorage,
           backgrounds: this.backgroundsStorage.backgrounds
-              .map((bkg) => ({...bkg, pixels: matrixToPlayfield(bkg.pixels)})),
+              .map((bkg) => ({...bkg, pixels: matrixToPlayfield(bkg.pixels),
+                // (An Atari 7800 map: a line of tile ids a row.)
+                ...(bkg.map7800 ? {map7800: {...bkg.map7800, cells: (bkg.map7800.cells || []).map((row) => row.join(','))}} : {})})),
+          // The Atari 7800 tiles: their pixels as text, as the sprites' are.
+          ...(this.backgroundsStorage.tiles7800 ? {tiles7800: this.backgroundsStorage.tiles7800
+              .map((tile) => ({...tile, pixels: matrixToPlayfield(tile.pixels)}))} : {}),
           // The Tiles section of the Playfield tab (the playfield tilemap): its tiles' pixels as text too.
           ...(this.backgroundsStorage.tileSet ? {tileSet: {
             ...this.backgroundsStorage.tileSet,
@@ -1488,7 +1493,11 @@ export default defineComponent({
         const backgrounds = {
           ...project.backgrounds,
           backgrounds: project.backgrounds.backgrounds
-              .map((bkg) => ({...bkg, pixels: playfieldToMatrix(bkg.pixels)})),
+              .map((bkg) => ({...bkg, pixels: playfieldToMatrix(bkg.pixels),
+                ...(bkg.map7800 ? {map7800: {...bkg.map7800, cells: (bkg.map7800.cells || [])
+                    .map((row) => (Array.isArray(row) ? row : String(row).split(',')).map((id) => Number(id) || 0))}} : {})})),
+          ...(project.backgrounds.tiles7800 ? {tiles7800: project.backgrounds.tiles7800
+              .map((tile) => ({...tile, pixels: Array.isArray(tile.pixels) ? tile.pixels : playfieldToMatrix(String(tile.pixels || '.'))}))} : {}),
           ...(project.backgrounds.tileSet ? {tileSet: {
             ...project.backgrounds.tileSet,
             tiles: (project.backgrounds.tileSet.tiles || []).map((tile) => ({...tile, pixels: playfieldToMatrix(tile.pixels)})),

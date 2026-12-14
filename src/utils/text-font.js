@@ -117,6 +117,9 @@ const bytesToGlyphs = (byteValues, nibble) => {
  * @return {!Promise<!Array<!Array<!Array<number>>>>}
  */
 let defaultTextFontPromise = null;
+// (The glyphs once they are loaded, for code that cannot wait for them: the 7800 generator, see generators/b7800/text.js.)
+let defaultTextFontLoaded = null;
+export const loadedDefaultTextFont = () => defaultTextFontLoaded;
 export const getDefaultTextFont = () => {
   if (!defaultTextFontPromise) {
     defaultTextFontPromise = getPristineText12b().then((text12b) => {
@@ -125,7 +128,8 @@ export const getDefaultTextFont = () => {
       if (leftStart < 0 || heightAt < 0) {
         throw new Error('Unexpected text12b.asm shape - could not locate the left_text glyph table.');
       }
-      return bytesToGlyphs(parseByteValues(text12b.slice(leftStart, heightAt)), 'high');
+      defaultTextFontLoaded = bytesToGlyphs(parseByteValues(text12b.slice(leftStart, heightAt)), 'high');
+      return defaultTextFontLoaded;
     });
   }
   return defaultTextFontPromise;

@@ -120,7 +120,36 @@ Blockly.Blocks['text_minikernel_show_named_scroll'] = {
   },
 };
 
+// The Atari 7800's Show text (a 7800 project's toolbox has it in place of the 2600's): a Text tab message, by name or by its place in
+// the list, on a row of the screen the block picks (a zone, 0 the top); a message wrapped to line 2 takes the row under it too (see
+// generators/b7800/text.js).
+Blockly.Blocks['text_7800_show'] = {
+  ...pickText,
+  init: function() {
+    appendTextPick(this, this.appendDummyInput('PICK').appendField(`${TEXT_ICON} Show text`));
+    this.appendValueInput('ROW').setCheck('Number').appendField('at row');
+    this.setInputsInline(true);
+    this.setPreviousStatement(true, null);
+    this.setNextStatement(true, null);
+    this.setColour(TEXT_COLOR);
+    this.setTooltip(() => (isIdMode(this) ?
+      'Shows the Text tab message at this position (1 = first listed, 0 = none) on a row of the screen (0 = the top row; the rows are the zones). A message with "Wrap to line 2" on takes the row under it too. Each row keeps its message until it is cleared or another is shown there.' :
+      'Shows a Text tab message on a row of the screen (0 = the top row; the rows are the zones), over the background. A message with "Wrap to line 2" on takes the row under it too. Each row keeps its message until it is cleared or another is shown there.'));
+  },
+};
+
 Blockly.defineBlocksWithJsonArray([
+  // The Atari 7800's: clears the text of one row (see text_7800_show above); Clear text clears every row.
+  {
+    'type': 'text_7800_clear_row',
+    'message0': `${TEXT_ICON} Clear text at row %1`,
+    'args0': [{'type': 'input_value', 'name': 'ROW', 'check': 'Number'}],
+    'inputsInline': true,
+    'previousStatement': null,
+    'nextStatement': null,
+    'colour': TEXT_COLOR,
+    'tooltip': 'Clears the text shown on a row of the screen (0 = the top row). "Clear text" clears every row.',
+  },
   // Shows a message using the Text Minikernel. Free-typed here rather than
   // picked from a list: the generator registers whatever's typed into a
   // shared, deduplicated message table at compile time, so any text works

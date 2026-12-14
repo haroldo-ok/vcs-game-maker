@@ -1,8 +1,8 @@
 'use strict';
 
-// Writes an indexed-color PNG (color type 3, 8 bits a pixel) - the kind of picture 7800basic's
+// Writes an indexed-color PNG (color type 3, 8 bits a pixel, or 4 for a palette of more than 4 colors) - the kind of picture 7800basic's
 // incgraphic reads: each pixel is an index into the PNG's palette, and 7800basic takes the index
-// as the color number of the graphic (0 is see-through). The image data is stored without
+// as the color number of the graphic (0 is see-through; 7800basic takes no more than 4 colors at 8 bits a pixel). The image data is stored without
 // compression (deflate "stored" blocks), which keeps the encoder a few lines long; the graphics
 // are small, and the PNG only goes to the compiler.
 
@@ -63,12 +63,20 @@ const storedZlib = (raw) => {
  * @return {Uint8Array} The PNG file.
  */
 export const encodeIndexedPng = (width, height, pixels, palette) => {
-  const header = [...u32(width), ...u32(height), 8, 3, 0, 0, 0];
-  const raw = new Uint8Array((width + 1) * height);
+  const depth = palette.length > 4 ? 4 : 8;
+  const header = [...u32(width), ...u32(height), depth, 3, 0, 0, 0];
+  const rowBytes = depth === 4 ? Math.ceil(width / 2) : width;
+  const raw = new Uint8Array((rowBytes + 1) * height);
   for (let y = 0; y < height; y++) {
     // Filter type 0 (none) at the start of each row.
-    raw[y * (width + 1)] = 0;
-    for (let x = 0; x < width; x++) raw[y * (width + 1) + 1 + x] = pixels[y * width + x];
+    const start = y * (rowBytes + 1) + 1;
+    raw[start - 1] = 0;
+    for (let x = 0; x < width; x++) {
+      const index = pixels[y * width + x];
+      // (At 4 bits two pixels a byte, the first in the high half.)
+      if (depth === 4) raw[start + (x >> 1)] |= (index & 15) << ((x & 1) ? 0 : 4);
+      else raw[start + x] = index;
+    }
   }
   const bytes = [
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,

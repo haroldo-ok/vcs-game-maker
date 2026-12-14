@@ -18,7 +18,14 @@ import Blockly from 'blockly/core';
 import {useConfigurationStorage} from '../hooks/project';
 import {options7800Of} from '../hooks/rom-7800';
 import {RESERVED_NAMES_7800} from './b7800/reserved-names';
+import {palettes7800Of} from '../utils/sprite-7800';
 import installBlocks, {KEYPAD_KEYS} from './b7800/blocks';
+import installSprites from './b7800/sprites';
+import installMotion from './b7800/motion';
+import installBackground from './b7800/background';
+import installSolid from './b7800/solid';
+import installScore from './b7800/score';
+import installText from './b7800/text';
 
 const B7800 = new Blockly.Generator('B7800');
 B7800.addReservedWords(RESERVED_NAMES_7800.join(','));
@@ -104,6 +111,42 @@ B7800.init = function(workspace) {
   this.lists = new Map();
   this.repeatDepth = 0;
   this.repeatDepthMax = 0;
+  // The sprites the blocks name (Player 0 and up), the animation tables they read, and the graphics (see b7800/sprites.js).
+  this.spritesUsed = new Set();
+  this.objectsUsed = new Set();
+  this.objectSlots = null;
+  this.slotCounts = null;
+  this.spriteTablesUsed = new Set();
+  this.spriteGraphicsMade = null;
+  this.graphicFiles = {};
+  // The box test of the collision blocks, and the pairs of sprites the overlap blocks watch (see b7800/sprites.js).
+  this.hitUsed = false;
+  this.boxTablesUsed = false;
+  // The sprites the behavior blocks move, and what they use (see b7800/motion.js).
+  this.motion = {velocity: new Map(), gravity: new Map(), fire: new Map(), seek: new Map(), lock: new Map(), accel: new Map(),
+    decel: new Map(), edges: new Set(), modes: new Set(), axes: new Set(), turns: new Set(), fireVelocity: false, decelUsed: false,
+    pfcheck: new Set(), land: new Map()};
+  // The blocks that test the solid tiles: Undo last move's sprites, the Platform block's (see b7800/solid.js).
+  this.solidUsed = false;
+  this.solidDirectionTable = false;
+  this.undo = new Map();
+  this.platform = new Map();
+  this.overlapPairs = new Map();
+  // The background parts the blocks use (see b7800/background.js).
+  this.bg = {};
+  this.bgDataMade = null;
+  // The characters' graphic (the tiles and the score's digits), and what the score blocks use (see b7800/score.js).
+  this.charGraphicsMade = undefined;
+  this.scoreDataMade = null;
+  this.scoreBcdUsed = false;
+  this.scoreColorUsed = false;
+  this.scoreFontSwitched = false;
+  // What the text blocks use (see b7800/text.js): the messages Show text names (ids as strings), whether one picks a message by number.
+  this.textUsed = false;
+  this.textById = false;
+  this.textShown = new Set();
+  this.textColorUsed = false;
+  this.textDataMade = null;
   this.warnings = [];
 };
 
@@ -144,9 +187,12 @@ B7800.preambleResult = function() {
   return this.devVar(`_pv${slot}`);
 };
 
-// The lines that run one frame of the game: the display lists cleared, the work of every frame, the frame drawn.
-B7800.frameLines = function() {
-  return ['clearscreen', 'gosub commongamelogic', 'drawscreen'];
+// The lines that run one frame of the game: the display lists cleared, the work of every frame, the frame drawn. In the game (not the
+// title screen) the score is plotted when it is shown; the text rows in both.
+B7800.frameLines = function(game = false) {
+  // (With a background, the frame starts from the background drawn last frame: see b7800/background.js.)
+  return [this.bg.used ? 'gosub _bgframe' : 'clearscreen', ...(game && this.scoreData().shown ? ['gosub _scoreplot'] : []),
+    ...(this.textUsed ? ['gosub _txtplot'] : []), 'gosub commongamelogic', 'drawscreen'];
 };
 
 B7800.addGameEvent = function(eventName, code) {
@@ -299,14 +345,27 @@ B7800.finish = function(code) {
   const userNames = this.workspace.getAllVariables().filter((variable) => named.has(variable.getId()))
       .map((variable) => this.variableName(variable.getId()));
   // (Made before the dims: its lines ask for the variables they use.)
-  const common = this.commonGameLogic();
+  const background = this.backgroundProgram();
+  const sprites = this.spriteProgram();
+  const chars = this.characterGraphics();
+  const score = this.scoreProgram(chars ? chars.digitBase : 0);
+  const text = this.textProgram(chars ? chars.glyphBase : 0);
+  this.graphicFiles = {...(chars ? chars.files : {}), ...(sprites ? sprites.files : {})};
+  const common = [this.commonGameLogic(), ...(sprites ? sprites.common : [])].join('\n');
   const subroutines = [...this.subroutines.entries()].map(([name, lines]) => [`@${name}`, lines, 'return'].join('\n'));
+  if (background) subroutines.push(background.subroutines);
+  subroutines.push(score.subroutines);
+  if (text) subroutines.push(text.subroutines);
+  if (sprites) subroutines.push(sprites.subroutines.join('\n'));
   const functions = [...this.functions.values()];
   for (let i = this.preambleSlotsUsed; i > 0; i--) this.devVar(`_pv${i - 1}`);
   const dims = this.variableDims(userNames);
   const tables = [...this.dataTablesUsed.values()].map(({name, values}) =>
     [`data ${name}`, ...chunkValues(values), 'end'].join('\n'));
+  if (sprites) sprites.tables.forEach(([name, values]) => tables.push([`data ${name}`, ...chunkValues(values), 'end'].join('\n')));
   if (this.direction8.size) tables.push(['data _joydir8table', JOY_DIR8_TABLE.join(', '), 'end'].join('\n'));
+  if (background) tables.push(background.asmTables);
+  if (text) tables.push(text.asmTables);
   const titleUpdate = this.eventCode('title_update');
   const options = this.options;
   const keypadSetup = [...this.keypadsUsed].sort().map((port) => `changecontrol ${port} keypad`);
@@ -315,12 +374,26 @@ B7800.finish = function(code) {
     `set romsize ${options.romSize}`,
     `set zoneheight ${options.zoneHeight}`,
     `set screenheight ${options.screenHeight}`,
+    // (The tiles and the score's digits are characters 2 bytes wide: before displaymode, which reads it.)
+    ...(chars ? ['set doublewide on'] : []),
     `displaymode ${options.displayMode}`,
     '',
     ...dims,
+    ...(background ? background.dims : []),
+    '',
+    // (The characters first: they start a graphics block, see b7800/background.js.)
+    ...(chars ? chars.lines : []),
+    ...(sprites ? sprites.graphics : []),
     '',
     ...keypadSetup,
     'BACKGRND = $00',
+    // (The palettes: the sprites', the tiles' and the score's.)
+    ...(sprites || chars ? palettes7800Of(this.config).flatMap((palette, p) => palette.map((color, c) =>
+      `P${p}C${c + 1} = $${color.toString(16).toUpperCase().padStart(2, '0')}`)) : []),
+    ...(sprites ? sprites.setup : []),
+    ...(chars ? [`characterset ${chars.name}`] : []),
+    ...score.setup,
+    ...(text ? text.setup : []),
     '',
     'rem Event: system_start.',
     this.eventCode('system_start'),
@@ -338,7 +411,7 @@ B7800.finish = function(code) {
     '',
     'rem Main loop: one frame of the game each time round.',
     '@main',
-    ...this.frameLines(),
+    ...this.frameLines(true),
     this.eventCode('gameplay_update'),
     body,
     'goto main',
@@ -361,7 +434,7 @@ B7800.finish = function(code) {
     ...tables,
     '',
   ].join('\n');
-  return normalize(program) + '\n';
+  return normalize(this.resolveObjectSlots(program)) + '\n';
 };
 
 // The 8-way direction of a joystick by its pressed directions (up 1, down 2, left 4, right 8): 0 up, 1 up-right ... 7 up-left, 255 none.
@@ -374,6 +447,12 @@ const chunkValues = (values) => {
 };
 
 installBlocks(Blockly, B7800);
+installSprites(Blockly, B7800);
+installMotion(Blockly, B7800);
+installBackground(Blockly, B7800);
+installSolid(Blockly, B7800);
+installScore(Blockly, B7800);
+installText(Blockly, B7800);
 
 // Whether a 7800 project has the block (it has code here): the toolbox of a 7800 project shows only these (see filterToolboxFor7800).
 export const supports7800 = (type) => typeof B7800.forBlock[type] === 'function';

@@ -205,6 +205,10 @@ export default {
     // A function that turns the picture into what it really is (the Title tab's Ball mode: the cells the ball is drawn on), applied when a stroke
     // ends, in the stroke's history entry (see normalizeStroke); it gets the picture and the picture before the stroke.
     normalizePixels: {type: Function, default: null},
+    // A picture whose pixels are numbers, 0 for off and 1 up to the length of this list (an Atari 7800 sprite's colors, see
+    // utils/sprite-7800.js): the color each number is drawn in, all different (a number is read back from its color). Null for a picture
+    // of pixels on or off (1 or 0).
+    indexColors: {type: Array, default: null},
   },
   data() {
     return {
@@ -373,6 +377,10 @@ export default {
       // the shared tool change, so a selection left in another frame goes too.
       const selectionTools = ['rect-select', 'circle-select', 'polygon-select', 'move'];
       if (selectionTools.includes(previousToolName) && !selectionTools.includes(toolName)) this.deselect();
+    },
+    // New colors for the numbers of a picture of numbers (a palette color changed): drawn again in them (not a step in the undo history).
+    indexColors() {
+      if (this.editor) this.setPixels(this.getPixels(), false);
     },
     // A new drawing color (a single color title graphic whose color was picked): the drawing tools are made again with it, and the pixels that
     // are on are drawn in it (without a step in the undo history, as for the row colors below). The tools only took the color they were made with.
@@ -1088,8 +1096,8 @@ export default {
       const wanted = this.normalizePixels(after, before);
       const changes = [];
       after.forEach((row, y) => row.forEach((cell, x) => {
-        const on = !!(wanted[y] && wanted[y][x]);
-        if (!!cell !== on) changes.push({x, y, color: on ? this.onColorForRow(y) : this.bgColor});
+        const value = Number(wanted[y] && wanted[y][x]) || 0;
+        if ((Number(cell) || 0) !== value) changes.push({x, y, color: value ? this.colorOfValue(value, y) : this.bgColor});
       }));
       if (!changes.length) return;
       this.editor.set(changes, true);
@@ -1238,6 +1246,12 @@ export default {
     // are off included) becomes the color of the toolbar's swatch.
     pickColorAt(cell) {
       if (!this.editor) return;
+      // (A picture of numbers: the number of the cell, for the tab to draw with.)
+      if (this.indexColors) {
+        const value = (this.getPixels()[cell.y] || [])[cell.x];
+        if (value) this.$emit('pick-value', value);
+        return;
+      }
       const backdrop = this.columnBackdrop || this.rowBackdrop ? this.$refs.backdropOverlay : null;
       const canvas = backdrop || this.$refs.editor;
       if (!canvas || !canvas.width || !canvas.height) return;
@@ -1465,6 +1479,17 @@ export default {
     onColorForRow(y) {
       return (this.rowColors && this.rowColors[y]) || this.fgColor;
     },
+    // The color a pixel's number is drawn in (indexColors), or the row's for a pixel that is on.
+    colorOfValue(value, y) {
+      if (!this.indexColors) return this.onColorForRow(y);
+      return this.indexColors[Math.round(Number(value)) - 1] || this.indexColors[0];
+    },
+    // A pixel's number from the color it is drawn in: by the colors the canvas was last drawn with (the list can change before the canvas
+    // is drawn again), 1 for any other color.
+    valueOfColor(color) {
+      const colors = this.drawnIndexColors || this.indexColors;
+      return (colors && colors.indexOf(color) + 1) || 1;
+    },
 
     handleExportImage() {
       // Adapted from https://stackoverflow.com/a/28305948/679240
@@ -1661,7 +1686,7 @@ export default {
         if (px.y < 0 || px.y >= pixelMatrix.length || px.x < 0 || px.x >= pixelMatrix[px.y].length) return;
         // An "on" pixel is any that isn't the background color. Comparing
         // against fgColor would misread per-row colored pixels as empty.
-        pixelMatrix[px.y][px.x] = px.color !== this.bgColor ? 1 : 0;
+        pixelMatrix[px.y][px.x] = px.color !== this.bgColor ? this.valueOfColor(px.color) : 0;
       });
       return pixelMatrix;
     },
@@ -1675,9 +1700,10 @@ export default {
       pixelMatrix = pixelMatrix || this.createEmptyPixelMatrix();
       const editorPixels = [];
       pixelMatrix.forEach((line, y) => line.forEach((bit, x) => {
-        editorPixels.push({x, y, color: bit ? this.onColorForRow(y) : this.bgColor});
+        editorPixels.push({x, y, color: bit ? this.colorOfValue(bit, y) : this.bgColor});
       }));
       this.editor.set(editorPixels, logToHistory);
+      this.drawnIndexColors = this.indexColors;
     },
 
     // Ctrl+C: keeps the selected cells (lit or not) for a paste in any canvas (utils/pixel-clipboard.js), so a paste puts back exactly
@@ -1693,7 +1719,7 @@ export default {
       // (What else the graphic keeps on those cells goes along: the tab sets `extra`, see the 'selection-cells' event.)
       const copied = {copy: cells, left, top, extra: undefined};
       this.$emit('selection-cells', copied);
-      setPixelClipboard({x: left, y: top, cells: cells.map(([x, y]) => ({dx: x - left, dy: y - top, on: pixels[y][x] ? 1 : 0})),
+      setPixelClipboard({x: left, y: top, cells: cells.map(([x, y]) => ({dx: x - left, dy: y - top, on: Number(pixels[y][x]) || 0})),
         extra: copied.extra});
       return true;
     },

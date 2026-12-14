@@ -14,3 +14,11 @@ export const projectIs7800 = () => {
   const storage = useConfigurationStorage();
   return is7800(storage && storage.value);
 };
+
+// The 7800's sprites: Player 0 up to this many (Options tab: Sprites), drawn every frame by the build (generators/b7800/sprites.js).
+export const SPRITE_COUNTS_7800 = [2, 4, 8, 12, 16, 24, 32];
+export const DEFAULT_SPRITE_COUNT_7800 = 8;
+export const spriteCount7800 = (config) => {
+  const count = Number(config && config.sprites7800);
+  return SPRITE_COUNTS_7800.includes(count) ? count : DEFAULT_SPRITE_COUNT_7800;
+};

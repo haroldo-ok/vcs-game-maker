@@ -1,6 +1,13 @@
 <template>
   <div>
-    <v-card class="editor-container" :ripple="false" :style="{'--sticky-toolbar-offset': `${folderToolbarHeight}px`}"     @click="handleDeselectCards">
+    <!-- An Atari 7800 project has tiles and maps instead (components/Background7800Editor.vue). -->
+    <v-card v-if="is7800Project" class="editor-container" :ripple="false">
+      <v-card-title>Playfield</v-card-title>
+      <v-card-text class="tab-intro-section">
+        <background-7800-editor />
+      </v-card-text>
+    </v-card>
+    <v-card v-else class="editor-container" :ripple="false" :style="{'--sticky-toolbar-offset': `${folderToolbarHeight}px`}"     @click="handleDeselectCards">
       <v-card-title>Playfield</v-card-title>
       <v-card-text class="tab-intro-section">
         <p class="v-messages theme--light v-messages__message background-intro-paragraph">
@@ -770,6 +777,7 @@
     </v-card>
 
     <v-btn
+      v-if="!is7800Project"
       class="add-frame-buttom"
       color="primary"
       title="Add background"
@@ -795,7 +803,9 @@ import {useDragReorder} from '../hooks/drag-reorder';
 import {insertCardAfter, removeCards} from '../utils/card-refs';
 import {useCardSelection} from '../hooks/card-selection';
 import {useCardFolders} from '../hooks/card-folders';
+import Background7800Editor from '../components/Background7800Editor.vue';
 import CardFolderBar from '../components/CardFolderBar.vue';
+import {is7800} from '../utils/console';
 import ColorSwatchPicker from '../components/ColorSwatchPicker.vue';
 import ConfirmDeleteMenu from '../components/ConfirmDeleteMenu.vue';
 import GraphicBytes from '../components/GraphicBytes.vue';
@@ -850,11 +860,12 @@ let copiedBkColorRows;
 const copiedBackgroundData = ref(null);
 
 export default defineComponent({
-  components: {CardFolderBar, ColorSwatchPicker, ConfirmDeleteMenu, EditorZoom, GraphicBytes, GraphicEditorToolbar, PixelEditor, PixelGridToggle, PlayfieldColorStrip, QuickColorPalette},
+  components: {Background7800Editor, CardFolderBar, ColorSwatchPicker, ConfirmDeleteMenu, EditorZoom, GraphicBytes, GraphicEditorToolbar, PixelEditor, PixelGridToggle, PlayfieldColorStrip, QuickColorPalette},
   setup() {
     const instance = getCurrentInstance();
     const backgroundsStorage = useBackgroundsStorage();
     const configurationStorage = useConfigurationStorage();
+    const is7800Project = computed(() => is7800(configurationStorage.value));
     // The ROM bytes beside each background's ID (see utils/graphic-bytes.js).
     const measuredGraphicBytes = useMeasuredGraphicBytes();
     const backgroundBytesEstimate = (background) => estimateBackgroundBytes(background, configurationStorage.value || {});
@@ -1990,7 +2001,7 @@ export default defineComponent({
       instance.proxy.$forceUpdate();
     };
 
-    return {selectedCardId, selectedCardIds, selectCard, deselectCard, deleteQuestion, backgroundAspectRatio, measuredGraphicBytes, backgroundBytesEstimate,
+    return {is7800Project, selectedCardId, selectedCardIds, selectCard, deselectCard, deleteQuestion, backgroundAspectRatio, measuredGraphicBytes, backgroundBytesEstimate,
       state, handleChildChange, handleSetSolidColor, handleBackgroundPixelsInput, handleAddBackground, handleDeleteBackground, handleDuplicateBackground,
       testingId, buildInProgress, handleTestBackground,
       selectedQuickColor, quickColorPalette,

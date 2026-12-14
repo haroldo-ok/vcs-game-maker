@@ -60,6 +60,39 @@
             hint="160A: 160 pixels across, 3 colors a sprite. 320A: 320 across, 1 color. 320B: 320 across, 3 colors."
             persistent-hint
           />
+          <v-select
+            v-model="configurationState.sprites7800"
+            @change="handleChangeConfiguration"
+            :items="spriteCounts7800"
+            label="Sprites"
+            hint="The sprites the blocks can use (Player 0 and up). Each takes 7 bytes of RAM and some time every frame."
+            persistent-hint
+          />
+          <v-checkbox
+            v-model="configurationState.showScore"
+            @change="handleChangeConfiguration"
+            label="Show score at bottom of screen"
+            hint="Six digits in the Score tab's font, in the screen's last zone (the maps on the Playfield tab are a row shorter)."
+            persistent-hint
+            class="option-switch"
+          />
+          <v-select
+            v-if="configurationState.showScore !== false"
+            v-model="configurationState.scorePalette7800"
+            @change="handleChangeConfiguration"
+            :items="scorePalettes7800"
+            label="Score palette"
+            hint="The palette the score's digits are drawn in (its color 1; the Score color blocks change that color). In 160B, 320B and 320C the palettes go by groups of four."
+            persistent-hint
+          />
+          <v-select
+            v-model="configurationState.textPalette7800"
+            @change="handleChangeConfiguration"
+            :items="scorePalettes7800"
+            label="Text palette"
+            hint="The palette the Show text blocks draw letters in (its color 1; the Text color blocks change that color)."
+            persistent-hint
+          />
         </div>
       </template>
 
@@ -589,6 +622,7 @@ import {BANK_COUNT_BY_ROMSIZE, countUsedVariables, usesPlayer0RainbowColors} fro
 import {CONSOLE_7800, CONSOLE_CHOICE_ENABLED, DEFAULTS_7800, DISPLAY_MODES_7800, ROM_SIZES_7800, SCREEN_HEIGHTS_7800, ZONE_HEIGHTS_7800,
   applyEmulatorConsole, is7800} from '../hooks/rom-7800';
 import {clearEmulatorRom} from '../hooks/emulator';
+import {SPRITE_COUNTS_7800} from '../utils/console';
 
 // 64k compiles correctly (see generators/bbasic.js's  SUPPORTED_ROM_SIZES/
 // BANK_COUNT_BY_ROMSIZE_MINI) - used to be left out of this list because the
@@ -1160,7 +1194,8 @@ export default defineComponent({
       kernelOptions: KERNEL_OPTIONS, kernelChoice,
       consoleOptions: CONSOLE_OPTIONS, consoleChoice, consoleIs7800, consoleChoiceEnabled: CONSOLE_CHOICE_ENABLED,
       romSizes7800: ROM_SIZES_7800, zoneHeights7800: ZONE_HEIGHTS_7800, screenHeights7800: SCREEN_HEIGHTS_7800,
-      displayModes7800: DISPLAY_MODES_7800,
+      displayModes7800: DISPLAY_MODES_7800, spriteCounts7800: SPRITE_COUNTS_7800,
+      scorePalettes7800: [0, 1, 2, 3, 4, 5, 6, 7].map((value) => ({value, text: `Palette ${value}`})),
       enableMissile0BlankLines,
       loadLastProject, showStartupTips, checkForUpdates, undoLimit, MIN_UNDO_LIMIT, MAX_UNDO_LIMIT,
       muteBlocklySounds, adaptiveFrameSkip, emulatorSettings, previewShowNames, hideSidebar, hideTopToolbar, darkMode, desaturateBlocklyColors, colorblindMode,

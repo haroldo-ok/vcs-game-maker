@@ -119,7 +119,10 @@ const withHeadlessWorkspace = (callback, xmlOverride) => {
       const tables = useDataTablesStorage().value;
       expandSceneBlocks(dom, tables && tables.dataTables, Blockly, (useConfigurationStorage() || {}).value || {});
       // The Sprite pool blocks become the blocks of a copy for each sprite of the pool.
-      expandSpritePools(dom, Blockly, {supported: ((useConfigurationStorage() || {}).value || {}).kernel === 'dpcplus'}).forEach((note) => appendCompileLog(note, 'info'));
+      // (The Atari 7800 has them too, as copies of the blocks for each sprite.)
+      const poolConfig = (useConfigurationStorage() || {}).value || {};
+      expandSpritePools(dom, Blockly, {supported: poolConfig.kernel === 'dpcplus' || is7800(poolConfig), copies: is7800(poolConfig)})
+          .forEach((note) => appendCompileLog(note, 'info'));
       // A Subroutine or Function that nothing calls is left out of the build, with the variables only it uses.
       removeUnusedDefinitions(dom);
     }
@@ -1886,7 +1889,7 @@ export const buildRom = async () => {
   // An Atari 7800 project is built with 7800basic instead (see hooks/rom-7800.js).
   if (is7800(useConfigurationStorage().value)) {
     try {
-      return await build7800Rom(generate7800Code);
+      return await build7800Rom(generate7800Code, () => B7800.graphicFiles || {});
     } finally {
       buildInProgress.value = false;
       setEmulatorPaused(false);

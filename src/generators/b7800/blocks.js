@@ -88,8 +88,9 @@ export default (Blockly, B) => {
     if (literal !== null) return literal ? 'TRUE' : 'FALSE';
     return `${text} <> 0`;
   };
+  // (A block that gives a number as well, as Player get does, is a number.)
   const isBooleanBlock = (block) => !!block && (block.type.startsWith('logic_') || block.outputConnection.getCheck() &&
-    block.outputConnection.getCheck().includes('Boolean'));
+    block.outputConnection.getCheck().includes('Boolean') && !block.outputConnection.getCheck().includes('Number'));
   const jumpIf = (block, label, when, lines) => {
     if (!block) {
       // (No condition is false, as on the 2600.)
@@ -177,6 +178,8 @@ export default (Blockly, B) => {
     lines.push(`${target} = 1`, `@${skip}`);
     return lines.join('\n') + '\n';
   };
+  // (For the other block files: generators/b7800/sprites.js.)
+  Object.assign(B, {assignTest, isBooleanBlock, literalOf});
 
   // ---------------------------------------------------------------- Logic
   forBlock['controls_if'] = function(block) {

@@ -1,8 +1,11 @@
+// A pixel is 0 (".") or 1 ("X"); an Atari 7800 sprite's pixel can be a color number of its format up to 12 (a digit, or a to c for
+// 10 to 12; see generators/b7800/sprites.js).
+const MULTICOLOR_CHARS = '.123456789abc';
 export const playfieldToMatrix = (text) => text.trim().split('\n')
-    .map((line) => line.trim().split('').map((ch) => ch === 'X' ? 1 : 0));
+    .map((line) => line.trim().split('').map((ch) => ch === 'X' ? 1 : Math.max(0, MULTICOLOR_CHARS.indexOf(ch.toLowerCase()))));
 
 export const matrixToPlayfield = (matrix) => matrix
-    .map((line) => line.map((pixel) => pixel ? 'X' : '.').join(''))
+    .map((line) => line.map((pixel) => !pixel ? '.' : pixel > 1 && pixel < MULTICOLOR_CHARS.length ? MULTICOLOR_CHARS[pixel] : 'X').join(''))
     .join('\n').trim();
 
 // Nearest-neighbor row scaling - maps each row of the NEW height back to

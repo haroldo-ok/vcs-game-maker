@@ -143,7 +143,7 @@
             <v-icon>mdi-format-color-fill</v-icon>
           </v-btn>
           <v-btn
-            v-if="showColorSwatch"
+            v-if="eyedropperShown"
             icon
             small
             title="Eyedropper (I) - click a row of the graphic to take its color for the swatch"
@@ -348,6 +348,9 @@ export default {
     stampDisabled: {type: Boolean, default: false},
     // False for a tab whose graphics have no row colors to paint (the Score tab): the color swatch and the eyedropper that goes with it are left out.
     showColorSwatch: {type: Boolean, default: true},
+    // Whether the eyedropper is there without the swatch (an Atari 7800 sprite: it takes the color of a pixel to draw with); null: with
+    // the swatch.
+    showEyedropper: {type: Boolean, default: null},
     // The PixelEditor.vue instance the toolbar currently acts on - null
     // (every button disabled, no tool highlighted) until a caller resolves
     // one, however it chooses to (an explicit frame click, a $ref fallback
@@ -376,6 +379,9 @@ export default {
     };
   },
   computed: {
+    eyedropperShown() {
+      return this.showEyedropper === null ? this.showColorSwatch : this.showEyedropper;
+    },
     drawColor: {
       get() {
         return useDrawColor().value;
@@ -642,7 +648,7 @@ export default {
       const tool = TOOL_HOTKEYS[key.toLowerCase()];
       if (!tool) return;
       // (No eyedropper button on a tab that leaves the color swatch out: its key does nothing either.)
-      if (tool === 'eyedropper' && !this.showColorSwatch) return;
+      if (tool === 'eyedropper' && !this.eyedropperShown) return;
       event.preventDefault();
       // The key of the tool that is on turns it off, like clicking its button again.
       this.toggleTool(tool);

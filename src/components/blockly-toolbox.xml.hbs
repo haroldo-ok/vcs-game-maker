@@ -1063,7 +1063,7 @@
             </block>
             <block type="sprite_priority_set"></block>
         </category>
-        {{#if tilemapOn}}
+        {{#if tileCategoryOn}}
         <category name="Tile" colour="rgb(255, 152, 0)">
             <block type="background_tile_set">
                 <value name="COLUMN">
@@ -1082,6 +1082,20 @@
                     </shadow>
                 </value>
             </block>
+            {{#if tiles7800On}}
+            <block type="background_tile_get">
+                <value name="COLUMN">
+                    <shadow type="math_number">
+                        <field name="NUM">0</field>
+                    </shadow>
+                </value>
+                <value name="ROW">
+                    <shadow type="math_number">
+                        <field name="NUM">0</field>
+                    </shadow>
+                </value>
+            </block>
+            {{/if}}
         </category>
         {{/if}}
         <category name="VFX" colour="rgb(255, 152, 0)">
@@ -1407,6 +1421,22 @@
     </category>
     {{/if}}
     <category name="Text" colour="rgb(233, 30, 99)">
+        {{#if tiles7800On}}
+        <block type="text_7800_show">
+            <value name="ROW">
+                <shadow type="math_number">
+                    <field name="NUM">0</field>
+                </shadow>
+            </value>
+        </block>
+        <block type="text_7800_clear_row">
+            <value name="ROW">
+                <shadow type="math_number">
+                    <field name="NUM">0</field>
+                </shadow>
+            </value>
+        </block>
+        {{/if}}
         <block type="text_minikernel_show"></block>
         <block type="text_minikernel_show_row"></block>
         <block type="text_minikernel_show_named"></block>

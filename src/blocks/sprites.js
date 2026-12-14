@@ -8,6 +8,7 @@ registerExtension('object_gravity_defaults', numberDefaultsExtension({PULL: 3, M
 import {processPlayerAnimationsStorageDefaults} from '../generators/bbasic/sprites';
 import {usePlayerAnimationsStorage, useConfigurationStorage} from '../hooks/project';
 import {playerCount, EXTRA_PLAYER_NUMBER, EXTRA_PLAYER_NAME} from '../utils/pxe';
+import {is7800} from '../utils/console';
 import {SPRITE_POOL_COLOUR} from './sprite-pool';
 import {rainbowRangeArgs} from './rainbow-colors';
 import {PLAYER_ICON, MISSILE_ICON, BALL_ICON, COLOR_ICON, HEIGHT_ICON, ANIMATION_ICON, VISIBILITY_ICON, HORIZONTAL_ICON, VERTICAL_ICON, MIRROR_ICON, FRAME_ICON, PLAY_ICON, PAUSE_ICON, PRIORITY_ICON, DATA_ICON, SEEK_ICON, LOCK_ICON, INERTIA_ICON, STOP_ICON} from './icon';
@@ -332,13 +333,15 @@ const setupFireDefaultAngleSync = (block) => {
 // (And the PXE kernel eight more, Player 10 to 16.)
 // "pool sprite" stands for the sprite a Sprite pool block is working on (see blocks/sprite-pool.js); it is only offered where a virtual sprite exists.
 const PLAYER_DROPDOWN_OPTIONS = function() {
-  const count = playerCount(((useConfigurationStorage() || {}).value || {}));
-  return [...Array.from({length: count}, (_, i) => [String(i), String(i)]), ...(count > 2 ? [['pool sprite', 'pool'], ['all pool sprites', 'poolall']] : [])];
+  const config = ((useConfigurationStorage() || {}).value || {});
+  const count = playerCount(config);
+  const pool = count > 2;
+  return [...Array.from({length: count}, (_, i) => [String(i), String(i)]), ...(pool ? [['pool sprite', 'pool'], ['all pool sprites', 'poolall']] : [])];
 };
 
 const playerNameFromField = (block) => {
   const value = block && block.getFieldValue('PLAYER');
-  return /^pool(all)?$/.test(value) ? `player${value}` : `player${/^([0-9]|1[0-6])$/.test(value) ? value : '0'}`;
+  return /^pool(all)?$/.test(value) ? `player${value}` : `player${/^([0-9]|[12][0-9]|3[01])$/.test(value) ? value : '0'}`;
 };
 
 // Same reasoning as PLAYER_OPTIONS above, for Missile 0/1 - genuinely
@@ -353,14 +356,19 @@ const MISSILE_OPTIONS = [['0', '0'], ['1', '1']];
 // "Colliding sprite" at the end of a block's sprite dropdown (the first choice stays the one a new block has): inside a When ... collide block, the
 // sprite whose collision started (see generators/bbasic/colliding-sprite.js; outside one the block does nothing). The players' and missiles' dropdowns
 // name them by number, the objects' by name.
-const withColliding = (options) => () => [...(typeof options === 'function' ? options() : options), ['colliding sprite', 'colliding']];
-const withCollidingObjects = (options) => () => [...(typeof options === 'function' ? options() : options), [PLAYER_ICON + ' Colliding sprite', 'colliding']];
+// (The colliding sprite is not on the Atari 7800 yet.)
+const withColliding = (options) => () => [...(typeof options === 'function' ? options() : options),
+  ...(is7800((useConfigurationStorage() || {}).value) ? [] : [['colliding sprite', 'colliding']])];
+// (Not on an Atari 7800 project yet.)
+const withCollidingObjects = (options) => () => [...(typeof options === 'function' ? options() : options),
+  ...(is7800((useConfigurationStorage() || {}).value) ? [] : [[PLAYER_ICON + ' Colliding sprite', 'colliding']])];
 // The Fire block covers both missiles and the ball in one dropdown (the field is still called
 // MISSILE, as it was when the block only did missiles, so saved projects keep loading).
 const FIRE_OBJECT_OPTIONS = [['Missile 0', '0'], ['Missile 1', '1'], ['Ball', 'ball']];
 // Fire also launches the players (all ten on DPC+, two otherwise), as a Fire object like the missiles.
 const FIRE_OBJECT_DROPDOWN_OPTIONS = function() {
-  const players = Array.from({length: playerCount(((useConfigurationStorage() || {}).value || {}))}, (_, i) => ['Player ' + i, 'player' + i]);
+  const config = ((useConfigurationStorage() || {}).value || {});
+  const players = Array.from({length: playerCount(config)}, (_, i) => ['Player ' + i, 'player' + i]);
   return [...FIRE_OBJECT_OPTIONS, ...players, ...(players.length > 2 ? [['pool sprite', 'playerpool'], ['all pool sprites', 'playerpoolall']] : [])];
 };
 // Players 2 to 9 (DPC+ virtual sprites) each get a different color on the blocks that pick one, Player 0 is red and Player 1 blue.
@@ -402,8 +410,10 @@ const buildPlayerVarOptionsFn = (extraOptionsFor) => function() {
 
 // Under DPC+ each missile has a separate color register (COLUM0/COLUM1), where the standard kernel draws a missile in
 // its player's color. The Missile blocks' Color option stands for it; the generator turns it into that register.
-const dpcPlusMissileColorOptions = (name) =>
-  (((useConfigurationStorage() || {}).value || {}).kernel === 'dpcplus' ? [[COLOR_ICON + ' Color', `${name}color`]] : []);
+const dpcPlusMissileColorOptions = (name) => {
+  const config = (useConfigurationStorage() || {}).value || {};
+  return config.kernel === 'dpcplus' && !is7800(config) ? [[COLOR_ICON + ' Color', `${name}color`]] : [];
+};
 
 // Same reasoning as buildPlayerVarOptionsFn above, for the combined Missile
 // 0/1 get/set/change blocks - extraOptionsFor appends Width (set-only), the
@@ -550,7 +560,7 @@ export const registerDropdownFieldSyncExtension = (extensionName, dropdownFieldN
 };
 
 registerDropdownFieldSyncExtension('sprite_player_field_sync', 'PLAYER',
-    (value) => (/^pool(all)?$/.test(value) ? `player${value}` : `player${/^([0-9]|1[0-6])$/.test(value) ? value : '0'}`));
+    (value) => (/^pool(all)?$/.test(value) ? `player${value}` : `player${/^([0-9]|[12][0-9]|3[01])$/.test(value) ? value : '0'}`));
 registerDropdownFieldSyncExtension('sprite_missile_field_sync', 'MISSILE',
     (value) => `missile${value === '1' ? '1' : '0'}`);
 
@@ -1239,10 +1249,12 @@ const SEEK_OBJECT_OPTIONS = [
 
 // Seek and Inertia also move the DPC+ kernel's extra sprites (Player 2 to 9).
 const SEEK_OBJECT_DROPDOWN_OPTIONS = function() {
-  const count = playerCount(((useConfigurationStorage() || {}).value || {}));
+  const config = ((useConfigurationStorage() || {}).value || {});
+  const count = playerCount(config);
   if (count <= 2) return SEEK_OBJECT_OPTIONS;
   const extra = Array.from({length: count - 2}, (_, i) => [PLAYER_ICON + ' Player ' + (i + 2), 'player' + (i + 2)]);
-  return [...SEEK_OBJECT_OPTIONS.slice(0, 2), ...extra, [PLAYER_ICON + ' Pool sprite', 'playerpool'], [PLAYER_ICON + ' All pool sprites', 'playerpoolall'], ...SEEK_OBJECT_OPTIONS.slice(2)];
+  const pool = [[PLAYER_ICON + ' Pool sprite', 'playerpool'], [PLAYER_ICON + ' All pool sprites', 'playerpoolall']];
+  return [...SEEK_OBJECT_OPTIONS.slice(0, 2), ...extra, ...pool, ...SEEK_OBJECT_OPTIONS.slice(2)];
 };
 
 // Same colour-per-choice treatment as sprite_player_fade_colour_sync above,
@@ -1723,7 +1735,7 @@ Blockly.defineBlocksWithJsonArray([
         'type': 'field_dropdown',
         'name': 'OBJECT',
         // eslint-disable-next-line new-cap
-        'options': () => [[PLAYER_ICON + ' Colliding sprite', 'colliding'], ...SEEK_OBJECT_DROPDOWN_OPTIONS()],
+        'options': () => [...(is7800((useConfigurationStorage() || {}).value) ? [] : [[PLAYER_ICON + ' Colliding sprite', 'colliding']]), ...SEEK_OBJECT_DROPDOWN_OPTIONS()],
       },
     ],
     'previousStatement': null,

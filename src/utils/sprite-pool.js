@@ -28,8 +28,9 @@ const setVisible = (n, shown, origin = false) => `<block type="sprite_player_set
   `<field name="ORIGIN">${origin ? 'TRUE' : 'FALSE'}</field>` +
   `<value name="VALUE"><block type="logic_boolean"><field name="BOOL">${shown ? 'TRUE' : 'FALSE'}</field></block></value></block>`;
 
-// Returns the notes to show in the compile log.
-export const expandSpritePools = (dom, Blockly, {supported = true} = {}) => {
+// Returns the notes to show in the compile log. copies: the blocks of a pool block are made once for each sprite, never once for the first sprite with
+// the others swapped in (the Atari 7800 build, whose ROM has room, and whose generator has no swaps).
+export const expandSpritePools = (dom, Blockly, {supported = true, copies = false} = {}) => {
   const warnings = [];
   const parseXml = (xml) => Blockly.utils.xml.textToDom(`<xml xmlns="https://developers.google.com/blockly/xml">${xml}</xml>`).firstElementChild;
   // The pools are named by id: each "Sprite pool ID" block says which players the id is, and the blocks that name an id get that range in the fields the rest of
@@ -254,7 +255,7 @@ export const expandSpritePools = (dom, Blockly, {supported = true} = {}) => {
     })();
     const hostField = `<field name="HOST">${host.replace(/&/g, '&amp;').replace(/</g, '&lt;')}</field>`;
     const bodyKind = type === 'sprite_pool_each' || type === 'sprite_pool_spawn';
-    if (bodyKind && sprites.length > 1) {
+    if (bodyKind && sprites.length > 1 && !copies) {
       // One copy of the blocks, for the first sprite, as a subroutine; the other sprites swap what they have with the first sprite's around a call of it.
       const first = sprites[0];
       const name = `poolbody${(poolCount += 1)}`;

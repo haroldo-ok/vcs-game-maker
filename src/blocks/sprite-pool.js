@@ -4,6 +4,7 @@ import {registerExtension} from './extension';
 import {PLAYER_ICON} from './icon';
 import {useConfigurationStorage} from '../hooks/project';
 import {playerCount} from '../utils/pxe';
+import {is7800} from '../utils/console';
 
 // The sprite pool blocks share a range of the virtual sprites (Player 1 and up) out among the things a game makes while it runs, such as
 // the powerups of Bricks: the blocks inside a pool block say what to do with "pool sprite", and the build makes a copy of them for each sprite
@@ -53,7 +54,7 @@ const poolIdOf = (block, name = 'ID') => {
 
 const poolsSupported = () => {
   const config = ((useConfigurationStorage() || {}).value || {});
-  return config.kernel === 'dpcplus';
+  return config.kernel === 'dpcplus' || is7800(config);
 };
 
 // The players a block works on: the ones of its pool id, or null when no "Sprite pool ID" block has that id.

@@ -8,6 +8,7 @@ import {useBackgroundsStorage, useConfigurationStorage} from '../hooks/project';
 import {cardOptions} from '../utils/card-refs';
 import {pfWidthOf, pfIsWide, resizePixelColumns} from '../utils/pxe';
 import {playfieldToMatrix} from '../utils/pixels';
+import {is7800} from '../utils/console';
 import {spriteOptionsWithPool} from './sprite-pool';
 import {rainbowRangeArgs} from './rainbow-colors';
 import {BACKGROUND_ICON, COLOR_ICON, CHECKBOX_CHECKED_ICON, CHECKBOX_CLEAR_ICON, FLIP_ICON, BACKGROUND_PFSCROLL_LEFT_ICON, BACKGROUND_PFSCROLL_RIGHT_ICON, BACKGROUND_PFSCROLL_UP_ICON, BACKGROUND_PFSCROLL_DOWN_ICON, BACKGROUND_PFSCROLL_DOWN2X_ICON, BACKGROUND_PFSCROLL_UP2X_ICON, MISSILE_ICON, BALL_ICON} from './icon';
@@ -1807,6 +1808,19 @@ Blockly.defineBlocksWithJsonArray([
     'colour': BACKGROUND_COLOR,
     'tooltip': 'Puts a tile in the playfield (DPC+ with "Keep backgrounds as tiles" on, Options tab): column 0 to 3 (each 8 pixels wide; 0 to 7, each 4 pixels wide, with 4-pixel tiles), the playfield row (the tile with that row is replaced), and the tile number (shown by the tile tool of the Playfield tab). Tile numbers come from the backgrounds and can change when one is edited. Add 128 to flip a tile left to right (with 128 tiles or fewer). On the standard kernel a tile is kept for its column (numbers as in the Tiles button) and adding 128 does not flip it. Collision and pixel blocks see the new tile.',
   },
+  // The tile at a column and row of the map shown (Atari 7800: see generators/b7800/background.js).
+  {
+    'type': `background_tile_get`,
+    'message0': `${BACKGROUND_ICON} Playfield tile at column %1 row %2`,
+    'args0': [
+      {'type': 'input_value', 'name': 'COLUMN', 'check': 'Number'},
+      {'type': 'input_value', 'name': 'ROW', 'check': 'Number'},
+    ],
+    'inputsInline': true,
+    'output': 'Number',
+    'colour': BACKGROUND_COLOR,
+    'tooltip': 'Atari 7800: the number of the tile (Tile n of the Playfield tab) at a column and row of the background shown, counted from its top left (0, 0) whatever the scroll; 0 for no tile, and outside the map.',
+  },
   // Back to the top row: the same as "Set playfield scroll to row" 0.
   {
     'type': `background_scroll_reset`,
@@ -1929,9 +1943,11 @@ Blockly.Blocks['background_scroll_edge_reached'] = {
   init: function() {
     this.appendDummyInput()
         .appendField(`${BACKGROUND_ICON} When playfield scroll reaches the`)
-        .appendField(new Blockly.FieldDropdown([
+        // (An Atari 7800 map can be wider than the screen: it has a left and a right edge too.)
+        .appendField(new Blockly.FieldDropdown(() => [
           ['Top', 'top'],
           ['Bottom', 'bottom'],
+          ...(is7800((useConfigurationStorage() || {}).value) ? [['Left', 'left'], ['Right', 'right']] : []),
         ]), 'EDGE');
     this.appendStatementInput('DO');
     this.setPreviousStatement(true);
