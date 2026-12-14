@@ -13,6 +13,7 @@ import {registerDropdownFieldSyncExtension} from './sprites';
 import {spriteOptionsWithPool} from './sprite-pool';
 import {useConfigurationStorage} from '../hooks/project';
 import {joystickNameOf, joystickCount} from '../utils/pxe';
+import {projectIs7800} from '../utils/console';
 
 // Every object that has an X/Y position to measure a distance between -
 // unlike collision.js's  options, Playfield is left out since it has no
@@ -58,6 +59,8 @@ const buildInputOptions = (name, difficultySwitchName) => [
   ['\u2B05 Left', `${name}left`],
   ['\u2196 Up-Left', `${name}upleft`],
   [FIRE_ICON + ' Fire', `${name}fire`],
+  // (A 7800 joystick has a second button.)
+  ...(projectIs7800() ? [[FIRE_ICON + ' Fire 2', `${name}fire2`]] : []),
   // (The joysticks of a Quadtari have no difficulty switch.)
   ...(difficultySwitchName ? [
     [DIFFICULTY_ADVANCED_ICON + ' Difficulty A', `not ${difficultySwitchName}`],
@@ -65,12 +68,21 @@ const buildInputOptions = (name, difficultySwitchName) => [
   ] : []),
 ];
 
-const CONSOLE_SWITCH_OPTIONS = [
+const CONSOLE_SWITCH_OPTIONS_2600 = [
   [CONSOLE_SWITCH_RESET_ICON + ' Reset', 'switchreset'],
   [CONSOLE_SWITCH_SELECT_ICON + ' Select', 'switchselect'],
   [CONSOLE_SWITCH_COLOR_ICON + ' Color', 'not switchbw'],
   [CONSOLE_SWITCH_BW_ICON + ' Black/White', 'switchbw'],
 ];
+// The 7800 console has a Pause button where the 2600 has its Color / B&W switch.
+const CONSOLE_SWITCH_OPTIONS_7800 = [
+  [CONSOLE_SWITCH_RESET_ICON + ' Reset', 'switchreset'],
+  [CONSOLE_SWITCH_SELECT_ICON + ' Select', 'switchselect'],
+  [CONSOLE_SWITCH_ICON + ' Pause', 'switchpause'],
+];
+const CONSOLE_SWITCH_OPTIONS = function() {
+  return projectIs7800() ? CONSOLE_SWITCH_OPTIONS_7800 : CONSOLE_SWITCH_OPTIONS_2600;
+};
 
 // Same "bare 0/1, not Joystick 0/Joystick 1" reasoning as PLAYER_OPTIONS/
 // MISSILE_OPTIONS in blocks/sprites.js - every combined Joystick block's

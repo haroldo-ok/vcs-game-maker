@@ -33,6 +33,8 @@
  */
 
 import Blockly from 'blockly';
+import {projectIs7800} from '../utils/console';
+import {supports7800} from '../generators/b7800';
 import {debounce} from 'lodash';
 import {WorkspaceSearch} from '@blockly/plugin-workspace-search';
 import {Multiselect, MultiselectBlockDragger} from '@mit-app-inventor/blockly-plugin-workspace-multiselect';
@@ -447,7 +449,9 @@ if (!Blockly.Variables.flyoutCategory.isExtraBlocksPatch) {
       });
       rest.splice(changeIndex, 0, ...variableBlocks);
     }
-    return [xmlList[0], ...extraBlocks, ...rest];
+    const all = [xmlList[0], ...extraBlocks, ...rest];
+    // (A 7800 project has only the blocks the 7800 has: see supports7800 in generators/b7800.js.)
+    return projectIs7800() ? all.filter((element) => element.tagName !== 'block' || supports7800(element.getAttribute('type'))) : all;
   };
   Blockly.Variables.flyoutCategory.isExtraBlocksPatch = true;
 }

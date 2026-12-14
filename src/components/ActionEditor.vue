@@ -48,6 +48,8 @@ import blocklyToolboxExampleEvent from 'raw-loader!./blockly-toolbox-example-eve
 
 import {showError} from '../utils/build-error';
 import {isPxe} from '../utils/pxe';
+import {projectIs7800} from '../utils/console';
+import {filterToolboxFor7800} from '../generators/b7800';
 import {useWorkspaceStorage, useErrorStorage, useConfigurationStorage, useMuteBlocklySoundsStorage,
   useGridSnapStorage, useDesaturateBlocklyColorsStorage, useDarkModeStorage} from '../hooks/project';
 import {useGeneratedBasic} from '../hooks/generated';
@@ -119,7 +121,9 @@ const APP_BLOCKLY_THEME = Blockly.Theme.defineTheme('app', {
 // keeps working exactly as it did (see generators/bbasic.js's
 // isEnabled()-based pre-scan, unaffected by this), same as any other
 // toolbox-only restriction in this app.
-const buildToolboxXml = (enablePlayer0SpriteColors, enablePlayer1SpriteColors, kernelIsDpcPlus, atariVoxOn) =>
+// A 7800 project's toolbox has only the blocks the 7800 has (see filterToolboxFor7800 in generators/b7800.js).
+const buildToolboxXml = (...args) => (projectIs7800() ? filterToolboxFor7800(build2600ToolboxXml(...args)) : build2600ToolboxXml(...args));
+const build2600ToolboxXml = (enablePlayer0SpriteColors, enablePlayer1SpriteColors, kernelIsDpcPlus, atariVoxOn) =>
   Handlebars.compile(blocklyToolboxTemplate)({
     blocklyToolboxPlayer0Movement,
     blocklyToolboxPlayer1Movement,
@@ -406,6 +410,10 @@ export default {
     kernelIsDpcPlus() {
       return (this.configurationStorage.value || {}).kernel === 'dpcplus';
     },
+    // The console of the project (Options tab): a 7800 project's toolbox has only the 7800's blocks.
+    console7800() {
+      return projectIs7800() && (this.configurationStorage.value || {}).console === '7800';
+    },
     // The Tiles drawer of the Playfield category is there while the backgrounds are kept as tiles (Options tab).
     tilemapEnabled() {
       return !!(this.configurationStorage.value || {}).dpcPlusTilemap;
@@ -462,6 +470,12 @@ export default {
           this.kernelIsDpcPlus, this.atariVoxEnabled));
     },
     atariVoxEnabled() {
+      const workspace = this.$refs['foo'] && this.$refs['foo'].workspace;
+      if (!workspace) return;
+      workspace.updateToolbox(buildToolboxXml(this.player0SpriteColorsEnabled, this.player1SpriteColorsEnabled,
+          this.kernelIsDpcPlus, this.atariVoxEnabled));
+    },
+    console7800() {
       const workspace = this.$refs['foo'] && this.$refs['foo'].workspace;
       if (!workspace) return;
       workspace.updateToolbox(buildToolboxXml(this.player0SpriteColorsEnabled, this.player1SpriteColorsEnabled,

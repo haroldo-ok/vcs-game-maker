@@ -2,6 +2,7 @@ import * as Blockly from 'blockly/core';
 
 import {BIT_ICON} from './icon';
 import {blockVariableOptions} from '../utils/block-variables';
+import {projectIs7800} from '../utils/console';
 
 export const BIT_OPTIONS = [...Array(8).keys()].map((n) => [`${n}`, `${n}`]);
 
@@ -32,7 +33,9 @@ export const SYSTEM_VARIABLE_OPTIONS = [
   'SWCHA',
   'SWCHB',
 ].map((name) => [name, name]);
-const BUILT_IN_VARIABLES = SYSTEM_VARIABLE_OPTIONS;
+// The 7800 has the frame counter and the joystick and console switch registers (see generators/b7800/blocks.js).
+export const SYSTEM_VARIABLE_OPTIONS_7800 = ['framecounter', 'SWCHA', 'SWCHB'].map((name) => [name, name]);
+const builtInVariables = () => (projectIs7800() ? SYSTEM_VARIABLE_OPTIONS_7800 : SYSTEM_VARIABLE_OPTIONS);
 
 // A block in the toolbox flyout belongs to the flyout's  workspace, which
 // has no variables.
@@ -56,7 +59,7 @@ function variableOptions() {
   const userVariables = workspace ?
     workspace.getAllVariables().map((variable) => [variable.name, variable.getId()]) :
     [];
-  return [...userVariables, ...BUILT_IN_VARIABLES];
+  return [...userVariables, ...builtInVariables()];
 }
 
 const buildVariableField = () => new Blockly.FieldDropdown(variableOptions);
@@ -398,7 +401,7 @@ class FieldBuiltInVariable extends Blockly.FieldDropdown {
     super(function() {
       // eslint-disable-next-line no-invalid-this
       const workspace = workspaceOf(this);
-      return [...SYSTEM_VARIABLE_OPTIONS, ...(workspace ? blockVariableOptions(workspace) : [])];
+      return [...builtInVariables(), ...(workspace ? blockVariableOptions(workspace) : [])];
     });
   }
   /**

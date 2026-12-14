@@ -136,6 +136,7 @@ import {
   setGamepadBinding,
   useGamepadMapping,
 } from '../hooks/gamepad';
+import {projectIs7800} from '../utils/console';
 
 // Friendly labels for KeyboardEvent.code strings - only needs to cover the
 // codes an actual keyboard can produce for the controls this dialog binds
@@ -177,15 +178,14 @@ export default {
     return {
       open: false,
       portLabels: ['Player 1', 'Player 2'],
-      joystickControls: JOYSTICK_CONTROLS,
       keypadControls: KEYPAD_CONTROLS,
-      joystickControlLabels: {up: 'Up', down: 'Down', left: 'Left', right: 'Right', fire: 'Fire'},
+      joystickControlLabels: {up: 'Up', down: 'Down', left: 'Left', right: 'Right', fire: 'Fire', fire2: 'Fire 2'},
       capturing: null, // {kind, portIndex, control}
       keydownListener: null,
       // Select and Reset share one row under the other gamepad controls.
       switchControls: ['select', 'reset'],
       gamepadControlLabels: {
-        up: 'Up', down: 'Down', left: 'Left', right: 'Right', fire: 'Fire', select: 'Select', reset: 'Reset',
+        up: 'Up', down: 'Down', left: 'Left', right: 'Right', fire: 'Fire', fire2: 'Fire 2', select: 'Select', reset: 'Reset',
       },
       // Which set of keypad buttons is shown (0 keyboard, 1 gamepad); both always work.
       keypadSource: 0,
@@ -194,6 +194,10 @@ export default {
     };
   },
   computed: {
+    // Fire 2 only on an Atari 7800 project (its joystick has two buttons).
+    joystickControls() {
+      return JOYSTICK_CONTROLS.filter((control) => control !== 'fire2' || projectIs7800());
+    },
     mapping() {
       return useKeyMapping().value;
     },

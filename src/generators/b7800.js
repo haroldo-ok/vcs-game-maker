@@ -1,0 +1,398 @@
+'use strict';
+
+// The 7800basic generator: the blocks of an Atari 7800 project (Options tab: Console) as a 7800basic program, which hooks/rom-7800.js
+// builds. It is a separate generator beside the batari Basic one (generators/bbasic.js): 7800basic grew out of batari Basic and
+// reads much the same, but the bB generator's block code leans on its kernels' variables, banks and flag pools all through, so the
+// blocks a 7800 project can use have their code here (generators/b7800/blocks.js).
+//
+// The program has the same shape as a 2600 one (generators/bbasic.bb.hbs): the events in the same order (System start; then, from
+// fullgameloop, Title screen start, the Title screen update loop when it has blocks, Gameplay start, the main loop with Gameplay
+// update and the blocks outside any event, then Gameover start and Gameover update, back to fullgameloop), Change state jumping to a
+// start event, and commongamelogic, the work every frame does before the frame is drawn (the frame counter, Run once, the switch and
+// Fire button edges, the keypads). The variables: the project's and the generator's (named from an underscore) take a to z, then
+// var0 to var99, then the 1.5K of RAM from $2200 (by dim, in finish()); lists take a run of bytes there.
+//
+// Lines are made without their indent: a line starting with "@" is a label (it goes to column 0, without the @), "end" closes an asm
+// block or a data table at column 0, and every other line gets a space in front (normalize).
+import Blockly from 'blockly/core';
+import {useConfigurationStorage} from '../hooks/project';
+import {options7800Of} from '../hooks/rom-7800';
+import {RESERVED_NAMES_7800} from './b7800/reserved-names';
+import installBlocks, {KEYPAD_KEYS} from './b7800/blocks';
+
+const B7800 = new Blockly.Generator('B7800');
+B7800.addReservedWords(RESERVED_NAMES_7800.join(','));
+
+// The order of operations. 7800basic works out * / // first, then + -, then & | ^ (one level, left to right), so the three bitwise
+// operators have one order here: one inside another always gets parentheses.
+Object.assign(B7800, {
+  ORDER_ATOMIC: 0,
+  ORDER_MEMBER: 1.2,
+  ORDER_FUNCTION_CALL: 2,
+  ORDER_UNARY_NEGATION: 4.3,
+  ORDER_LOGICAL_NOT: 4.4,
+  ORDER_MULTIPLICATION: 5.1,
+  ORDER_DIVISION: 5.2,
+  ORDER_MODULUS: 5.3,
+  ORDER_SUBTRACTION: 6.1,
+  ORDER_ADDITION: 6.2,
+  ORDER_RELATIONAL: 8,
+  ORDER_EQUALITY: 9,
+  ORDER_BITWISE: 10,
+  ORDER_LOGICAL_AND: 13,
+  ORDER_LOGICAL_OR: 14,
+  ORDER_CONDITIONAL: 15,
+  ORDER_ASSIGNMENT: 16,
+  ORDER_NONE: 99,
+});
+
+// The bytes the variables go in, in order: a to z, var0 to var99 (7800basic gives a game these 126), then the RAM from $2200 to $27FF.
+const LETTERS = 'abcdefghijklmnopqrstuvwxyz'.split('');
+const VAR_SLOTS = Array.from({length: 100}, (_, i) => `var${i}`);
+const EXTRA_RAM_START = 0x2200;
+const EXTRA_RAM_END = 0x27FF;
+const hex4 = (n) => '$' + n.toString(16).toUpperCase().padStart(4, '0');
+
+// The events, as the event block's dropdown names them.
+export const EVENT_NAMES_7800 = ['system_start', 'title_start', 'title_update', 'gameplay_start', 'gameplay_update', 'gameover_start',
+  'gameover_update'];
+
+B7800.init = function(workspace) {
+  Object.getPrototypeOf(this).init.call(this, workspace);
+  // A disabled block, and the blocks inside one, make no code, and the scans below do not see them.
+  this.workspace = workspace;
+  this.enabledBlocks = workspace.getAllBlocks(false).filter((block) => block.isEnabled() && !block.getInheritedDisabled());
+  // Blocks the 7800 does not have yet (those of a project made for the 2600, say): all named at once, by their text on the workspace.
+  const missing = new Map();
+  this.enabledBlocks.forEach((block) => {
+    if (!supports7800(block.type) && !missing.has(block.type)) missing.set(block.type, block.toString(40));
+  });
+  if (missing.size) {
+    throw new Error(`these blocks are not on the Atari 7800 yet (disable or remove them): ${[...missing.values()].map((text) => `"${text}"`).join(', ')}`);
+  }
+  if (!this.nameDB_) this.nameDB_ = new Blockly.Names(this.RESERVED_WORDS_);
+  else this.nameDB_.reset();
+  this.nameDB_.setVariableMap(workspace.getVariableMap());
+  this.nameDB_.populateVariables(workspace);
+  this.nameDB_.populateProcedures(workspace);
+  this.config = (useConfigurationStorage() && useConfigurationStorage().value) || {};
+  this.options = options7800Of(this.config);
+  this.gameEvents = {};
+  EVENT_NAMES_7800.forEach((name) => {
+    this.gameEvents[name] = [];
+  });
+  this.subroutines = new Map();
+  this.functions = new Map();
+  this.dataTablesUsed = new Map();
+  this.labelNumber = 0;
+  this.pendingPreambleLines = [];
+  this.preambleSlot = 0;
+  this.preambleSlotsUsed = 0;
+  // The generator's variables, in the order they are asked for: {name, bytes}; and the bits it packs into shared bytes.
+  this.devVars = new Map();
+  this.flagFamilies = new Map();
+  this.commonLines = [];
+  this.runOnceCount = 0;
+  this.runOnceTotal = this.enabledBlocks.filter((block) => block.type === 'event_run_once').length;
+  this.everyCounters = new Map();
+  this.switchEdges = new Set();
+  this.firePatterns = new Map();
+  this.doubleTaps = [];
+  this.direction8 = new Set();
+  this.keypadIds = new Set();
+  this.keypadsUsed = new Set();
+  this.lists = new Map();
+  this.repeatDepth = 0;
+  this.repeatDepthMax = 0;
+  this.warnings = [];
+};
+
+// A new label for a block's code, unique in the program.
+B7800.newLabel = function(kind) {
+  this.labelNumber += 1;
+  return `_${kind}_${this.labelNumber}`;
+};
+
+// A variable the generator uses (a byte, or `bytes` side by side), named from an underscore; the name it got (a project variable
+// with the same name keeps it, this one gets a number after it).
+B7800.devVar = function(name, bytes = 1) {
+  const real = this.nameDB_.getName(name, Blockly.Names.DEVELOPER_VARIABLE_TYPE);
+  if (!this.devVars.has(real)) this.devVars.set(real, {name: real, bytes});
+  return real;
+};
+
+// A bit the generator uses: the bits of a family share bytes, eight to a byte (the frame-to-frame flags of the input checks and the
+// double taps). Returns "byte{bit}".
+B7800.flagBit = function(family, key) {
+  if (!this.flagFamilies.has(family)) this.flagFamilies.set(family, new Map());
+  const bits = this.flagFamilies.get(family);
+  if (!bits.has(key)) bits.set(key, bits.size);
+  const index = bits.get(key);
+  return `${this.devVar(`_${family}${Math.floor(index / 8)}`)}{${index % 8}}`;
+};
+
+// A project variable's name, by its id.
+B7800.variableName = function(id) {
+  return this.nameDB_.getName(id, Blockly.Names.NameType.VARIABLE);
+};
+
+// The byte a value worked out ahead of its statement is left in (random from-to, a function's result, a table read by a worked out
+// id): one a value of the statement, shared by the statements (they use it up before the next one starts).
+B7800.preambleResult = function() {
+  const slot = this.preambleSlot++;
+  this.preambleSlotsUsed = Math.max(this.preambleSlotsUsed, this.preambleSlot);
+  return this.devVar(`_pv${slot}`);
+};
+
+// The lines that run one frame of the game: the display lists cleared, the work of every frame, the frame drawn.
+B7800.frameLines = function() {
+  return ['clearscreen', 'gosub commongamelogic', 'drawscreen'];
+};
+
+B7800.addGameEvent = function(eventName, code) {
+  (this.gameEvents[eventName] || (this.gameEvents[eventName] = [])).push(code);
+};
+
+// A statement's code: the lines worked out ahead of its values first (see preambleResult; a value gives them as lines in front of the
+// value, joined by new lines, which scrub_ takes off the value and keeps here until its statement is done), then the comment of the block.
+B7800.scrub_ = function(block, code, thisOnly) {
+  if (block.outputConnection && typeof code === 'string' && code.includes('\n')) {
+    const lines = code.split('\n');
+    this.pendingPreambleLines.push(...lines.slice(0, -1));
+    code = lines[lines.length - 1];
+  }
+  let commentCode = '';
+  if (!block.outputConnection || !block.outputConnection.targetConnection) {
+    const comment = block.getCommentText();
+    if (comment) commentCode += comment.split('\n').map((line) => `rem ${line}`).join('\n') + '\n';
+  }
+  let preambleCode = '';
+  if (!block.outputConnection) {
+    if (this.pendingPreambleLines.length) preambleCode = this.pendingPreambleLines.map((line) => line + '\n').join('');
+    this.pendingPreambleLines = [];
+    this.preambleSlot = 0;
+  }
+  const nextBlock = block.nextConnection && block.nextConnection.targetBlock();
+  const nextCode = thisOnly ? '' : this.blockToCode(nextBlock);
+  return commentCode + preambleCode + code + nextCode;
+};
+
+// A value block alone on the workspace makes nothing.
+B7800.scrubNakedValue = function() {
+  return '';
+};
+
+// Takes the lines worked out ahead of the values read so far (a condition's, before the line that tests it).
+B7800.takePreamble = function() {
+  const lines = this.pendingPreambleLines;
+  this.pendingPreambleLines = [];
+  return lines;
+};
+
+// One line a statement, the labels at column 0.
+const normalize = (code) => {
+  let inAsm = false;
+  return code.split('\n').map((raw) => {
+    const line = raw.trim();
+    if (!line) return '';
+    if (line.startsWith('@')) return line.replace(/^@\s*/, '');
+    if (line === 'end') {
+      inAsm = false;
+      return 'end';
+    }
+    if (line === 'asm') inAsm = true;
+    return (inAsm ? '  ' : ' ') + line;
+  }).filter((line, i, lines) => line !== '' || (i > 0 && lines[i - 1] !== '')).join('\n');
+};
+B7800.normalize = normalize;
+
+// The work every frame does before the frame is drawn (see the template in finish()).
+B7800.commonGameLogic = function() {
+  const lines = [`${this.devVar('_frame')} = ${this.devVar('_frame')} + 1`];
+  // Run once (see event_run_once in blocks.js): each block has a touched bit (low half of its byte) and a fired bit (high half);
+  // every frame the fired bits of the blocks that were not reached last frame are cleared, and the touched bits too.
+  for (let byte = 0; byte < Math.ceil(this.runOnceCount / 4); byte++) {
+    const name = this.devVar(`_runonce${byte}`);
+    lines.push('asm', `lda ${name}`, 'lsr', 'lsr', 'lsr', 'lsr', `and ${name}`, 'asl', 'asl', 'asl', 'asl', `sta ${name}`, 'end');
+  }
+  // The console switches "was just switched on": the state of each one last frame in a bit, the edge in another.
+  this.switchEdges.forEach((name) => {
+    const last = this.flagBit('edge', `${name}_last`);
+    const just = this.flagBit('edge', `${name}_just`);
+    const skip = this.newLabel('edge');
+    lines.push(`${just} = 0`, `if !${name} then ${last} = 0 : goto ${skip}`, `if !${last} then ${just} = 1`, `${last} = 1`, `@${skip}`);
+  });
+  // The Fire button's patterns, a joystick at a time: the frames it has been held (up to 255), and released this frame.
+  this.firePatterns.forEach((uses, joy) => {
+    const held = this.devVar(`_${joy}held`);
+    const released = this.flagBit('fire', `${joy}_released`);
+    const down = this.newLabel('fire');
+    const done = this.newLabel('fire');
+    lines.push(`${released} = 0`, `if ${joy}fire then goto ${down}`, `if ${held} then ${released} = 1`, `${held} = 0`, `goto ${done}`,
+        `@${down}`, `if ${held} < 255 then ${held} = ${held} + 1`, `@${done}`);
+  });
+  // Double-tapped: each block's window counts down from its frames after a release; a release while it is open is the double tap.
+  this.doubleTaps.forEach(({joy, frames, index}) => {
+    const windowVar = this.devVar(`_dtap${index}`);
+    const result = this.flagBit('fire', `dtap${index}`);
+    const released = this.flagBit('fire', `${joy}_released`);
+    const skip = this.newLabel('dtap');
+    lines.push(`${result} = 0`, `if ${windowVar} then ${windowVar} = ${windowVar} - 1`, `if !${released} then goto ${skip}`,
+        `if ${windowVar} then ${result} = 1 : ${windowVar} = 0 : goto ${skip}`, `${windowVar} = ${frames}`, `@${skip}`);
+  });
+  // The 8-way direction of a joystick, from its nibble of SWCHA (0 for pressed) through a table (see input_joystick_direction8).
+  this.direction8.forEach((joy) => {
+    lines.push('asm', 'lda SWCHA', ...(joy === 'joy0' ? ['lsr', 'lsr', 'lsr', 'lsr'] : ['and #$0F']), 'eor #$0F', 'tax',
+        'lda _joydir8table,x', `sta ${this.devVar(`_${joy}dir8`)}`, 'end');
+  });
+  // The key held on a keypad, 1 to 12 (* is 10, 0 is 11, # is 12), 0 for none.
+  this.keypadIds.forEach((port) => {
+    const id = this.devVar(`_keypad${port}`);
+    const done = this.newLabel('keypad');
+    lines.push(`${id} = 0`, ...KEYPAD_KEYS.map((key, i) => `if keypad${port}key${key} then ${id} = ${i + 1} : goto ${done}`), `@${done}`);
+  });
+  return lines.join('\n');
+};
+
+// The game event's code, between its begin and end labels.
+B7800.eventCode = function(eventName) {
+  return (this.gameEvents[eventName] || []).filter((code) => code.trim()).join('\n');
+};
+
+// The dim lines: every variable a byte (or its run of bytes), a to z first, then var0 to var99, then the RAM from $2200. Throws when
+// they do not fit.
+B7800.variableDims = function(userNames) {
+  const singles = [];
+  const runs = [];
+  [...userNames.map((name) => ({name, bytes: 1})), ...this.devVars.values(), ...[...this.lists.values()].map((list) => ({name: list.name, bytes: list.count}))]
+      .forEach((entry) => (entry.bytes > 1 ? runs : singles).push(entry));
+  const dims = [];
+  const slots = [...LETTERS, ...VAR_SLOTS];
+  let extra = EXTRA_RAM_START;
+  singles.forEach(({name}) => {
+    if (slots.length) {
+      dims.push(`dim ${name} = ${slots.shift()}`);
+      return;
+    }
+    dims.push(`dim ${name} = ${hex4(extra)}`);
+    extra += 1;
+  });
+  runs.forEach(({name, bytes}) => {
+    dims.push(`dim ${name} = ${hex4(extra)}`);
+    extra += bytes;
+  });
+  if (extra - 1 > EXTRA_RAM_END) {
+    throw new Error(`Too many variables for the Atari 7800: ${extra - EXTRA_RAM_START} bytes past var99, and the RAM from $2200 has 1536.`);
+  }
+  return dims;
+};
+
+B7800.finish = function(code) {
+  // (The events, subroutines and functions were collected while their blocks were made; what is left is the blocks outside them.)
+  const body = code;
+  // (The project's variables that an enabled block names, by a variable field or by its id in a dropdown, as the bit blocks do.)
+  const named = new Set();
+  this.enabledBlocks.forEach((block) => block.inputList.forEach((input) => input.fieldRow.forEach((field) => {
+    const value = field.getValue && field.getValue();
+    if (typeof value === 'string') named.add(value);
+  })));
+  const userNames = this.workspace.getAllVariables().filter((variable) => named.has(variable.getId()))
+      .map((variable) => this.variableName(variable.getId()));
+  // (Made before the dims: its lines ask for the variables they use.)
+  const common = this.commonGameLogic();
+  const subroutines = [...this.subroutines.entries()].map(([name, lines]) => [`@${name}`, lines, 'return'].join('\n'));
+  const functions = [...this.functions.values()];
+  for (let i = this.preambleSlotsUsed; i > 0; i--) this.devVar(`_pv${i - 1}`);
+  const dims = this.variableDims(userNames);
+  const tables = [...this.dataTablesUsed.values()].map(({name, values}) =>
+    [`data ${name}`, ...chunkValues(values), 'end'].join('\n'));
+  if (this.direction8.size) tables.push(['data _joydir8table', JOY_DIR8_TABLE.join(', '), 'end'].join('\n'));
+  const titleUpdate = this.eventCode('title_update');
+  const options = this.options;
+  const keypadSetup = [...this.keypadsUsed].sort().map((port) => `changecontrol ${port} keypad`);
+  const program = [
+    'rem Generated by VCS Game Maker for the Atari 7800 (7800basic).',
+    `set romsize ${options.romSize}`,
+    `set zoneheight ${options.zoneHeight}`,
+    `set screenheight ${options.screenHeight}`,
+    `displaymode ${options.displayMode}`,
+    '',
+    ...dims,
+    '',
+    ...keypadSetup,
+    'BACKGRND = $00',
+    '',
+    'rem Event: system_start.',
+    this.eventCode('system_start'),
+    '',
+    '@fullgameloop',
+    '@title_start_begin',
+    this.eventCode('title_start'),
+    '',
+    // (Title screen update is a loop when it has blocks; without, the title screen goes straight on to the game, as on the 2600.)
+    '@title_update_begin',
+    ...(titleUpdate ? [...this.frameLines(), titleUpdate, 'goto title_update_begin'] : []),
+    '',
+    '@gameplay_start_begin',
+    this.eventCode('gameplay_start'),
+    '',
+    'rem Main loop: one frame of the game each time round.',
+    '@main',
+    ...this.frameLines(),
+    this.eventCode('gameplay_update'),
+    body,
+    'goto main',
+    '',
+    '@gameover_start_begin',
+    this.eventCode('gameover_start'),
+    '@gameover_update_begin',
+    this.eventCode('gameover_update'),
+    'goto fullgameloop',
+    '',
+    'rem The work of every frame, before it is drawn.',
+    '@commongamelogic',
+    common,
+    'return',
+    '',
+    ...subroutines,
+    '',
+    ...functions,
+    '',
+    ...tables,
+    '',
+  ].join('\n');
+  return normalize(program) + '\n';
+};
+
+// The 8-way direction of a joystick by its pressed directions (up 1, down 2, left 4, right 8): 0 up, 1 up-right ... 7 up-left, 255 none.
+const JOY_DIR8_TABLE = [255, 0, 4, 255, 6, 7, 5, 255, 2, 1, 3, 255, 255, 255, 255, 255];
+
+const chunkValues = (values) => {
+  const rows = [];
+  for (let i = 0; i < values.length; i += 16) rows.push(values.slice(i, i + 16).join(', '));
+  return rows.length ? rows : ['0'];
+};
+
+installBlocks(Blockly, B7800);
+
+// Whether a 7800 project has the block (it has code here): the toolbox of a 7800 project shows only these (see filterToolboxFor7800).
+export const supports7800 = (type) => typeof B7800.forBlock[type] === 'function';
+
+// The toolbox XML with only the blocks a 7800 project has, and without the categories that are left empty (the Variables category,
+// filled by code, stays; its blocks are filtered where it is filled, see BlocklyComponent.vue).
+export const filterToolboxFor7800 = (xmlText) => {
+  const doc = new DOMParser().parseFromString(xmlText, 'text/xml');
+  // (A block goes when it, or a block inside it, is not one of them: a ready-made stack keeps working.)
+  const supportedWithin = (block) => supports7800(block.getAttribute('type')) &&
+    [...block.getElementsByTagName('block'), ...block.getElementsByTagName('shadow')].every((inner) => supports7800(inner.getAttribute('type')));
+  [...doc.getElementsByTagName('block')].filter((block) => block.parentNode.tagName === 'category' && !supportedWithin(block))
+      .forEach((block) => block.parentNode.removeChild(block));
+  // (Innermost first, so a category whose sub-categories all went goes too.)
+  [...doc.getElementsByTagName('category')].reverse().forEach((category) => {
+    if (category.getAttribute('custom') || category.getAttribute('kind') === 'search') return;
+    if (![...category.children].some((child) => child.tagName === 'block' || child.tagName === 'category')) category.parentNode.removeChild(category);
+  });
+  return new XMLSerializer().serializeToString(doc);
+};
+
+export default B7800;

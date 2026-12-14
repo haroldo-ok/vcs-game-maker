@@ -11,6 +11,7 @@
 //   out: {type: 'ready'}, {type: 'tickDone'}, {type: 'blank', width, height, aspect},
 //        {type: 'frame', width, height, aspect, pixels}   RGBA, 320 pixels wide
 //        {type: 'audio', frequency, samples}              mono float32 in -1..1
+//        {type: 'peek', id, values}                       the bytes a peek call asked for
 //
 // aspect is how wide a pixel is shown, over how tall: a 7800 pixel (320 to a line) is half a TIA
 // color clock, so it is one NTSC pixel, 0.91 as wide as tall.
@@ -28,6 +29,7 @@ import * as Database from 'js7800/prosystem/Database.js';
 import * as Region from 'js7800/prosystem/Region.js';
 import * as Maria from 'js7800/prosystem/Maria.js';
 import * as Sound from 'js7800/prosystem/Sound.js';
+import * as Memory from 'js7800/prosystem/Memory.js';
 import {hooks as audioHooks} from './stubs/audio.js';
 
 const WIDTH = 320;
@@ -269,6 +271,11 @@ const CALLS = {
   setAtariVox: () => {},
   setKeyMapping: (mapping) => {
     state.keyMapping = Array.isArray(mapping) ? mapping : [];
+  },
+  // The bytes at the addresses (the 7800's memory map, as the 6502 reads it: RAM, its mirrors, the cartridge), posted back
+  // with the id; for a watch of a game's variables by symbol (tests/js7800/ramwatch.cjs).
+  peek: (addresses, id) => {
+    post({type: 'peek', id, values: (Array.isArray(addresses) ? addresses : []).map((address) => Memory.Read(address & 0xFFFF) & 0xFF)});
   },
 };
 

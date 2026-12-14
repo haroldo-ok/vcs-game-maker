@@ -18,6 +18,7 @@ import {setMeasuredGraphicBytes, useMeasuredGraphicBytes} from '../utils/graphic
 import {legalizeForPxe} from '../utils/pxe-legalize';
 import {preprocessBatariBasic, compileBatariBasicToAsm, assembleBatariBasic, getIncludeIdentifiers} from './bb-compiler';
 import {build7800Rom, is7800} from './rom-7800';
+import B7800 from '../generators/b7800';
 
 import '../blocks';
 import BlocklyBB, {RELOCATABLE_EVENT_NAMES, SYSTEM_VARIABLES} from '../generators/bbasic';
@@ -134,10 +135,15 @@ const withHeadlessWorkspace = (callback, xmlOverride) => {
 // time; a graphics edit alone would otherwise leave the cached code stale.
 // (Made again when the plan of the far data tables changes with what this pass read: see planFarDataTables in generators/bbasic.js.)
 const regenerateCode = (xmlOverride) => {
+  // (A 7800 project's blocks are a 7800basic program: see generators/b7800.js.)
+  if (xmlOverride === undefined && is7800(useConfigurationStorage().value)) return generate7800Code();
   const generate = () => withHeadlessWorkspace((workspace) => BlocklyBB.workspaceToCode(workspace), xmlOverride);
   const code = generate();
   return BlocklyBB.planFarDataTables && BlocklyBB.planFarDataTables(!!BlocklyBB.dataTablesFirstBankOut) ? generate() : code;
 };
+
+// The 7800basic program of the stored project (a 7800 project).
+const generate7800Code = () => withHeadlessWorkspace((workspace) => B7800.workspaceToCode(workspace));
 
 // The Generated tab builds the code of the stored project when it opens, if the project changed (see hooks/generated.js).
 setGeneratedCodeBuilder(() => regenerateCode());
@@ -1880,7 +1886,7 @@ export const buildRom = async () => {
   // An Atari 7800 project is built with 7800basic instead (see hooks/rom-7800.js).
   if (is7800(useConfigurationStorage().value)) {
     try {
-      return await build7800Rom();
+      return await build7800Rom(generate7800Code);
     } finally {
       buildInProgress.value = false;
       setEmulatorPaused(false);

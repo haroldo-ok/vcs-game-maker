@@ -19,8 +19,8 @@ const STORAGE_KEY = 'vcs-game-maker.keyMapping';
 // numeric keypad.
 export const DEFAULT_KEY_MAPPING = {
   joystick: [
-    {up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', fire: 'ControlLeft'},
-    {up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', fire: 'ControlRight'},
+    {up: 'KeyW', down: 'KeyS', left: 'KeyA', right: 'KeyD', fire: 'ControlLeft', fire2: 'ShiftLeft'},
+    {up: 'ArrowUp', down: 'ArrowDown', left: 'ArrowLeft', right: 'ArrowRight', fire: 'ControlRight', fire2: 'ShiftRight'},
   ],
   // k1-k9 read left-to-right, top-to-bottom (1,2,3/4,5,6/7,8,9); k10-k12 are
   // the bottom row (*, 0, #) - the same reading order
@@ -55,7 +55,8 @@ const KEYPAD_CONTROL_CHARS = {
 };
 
 export const KEYPAD_CONTROLS = Object.keys(KEYPAD_CONTROL_CHARS);
-export const JOYSTICK_CONTROLS = ['up', 'down', 'left', 'right', 'fire'];
+// fire2: the second button of an Atari 7800 joystick (the 2600 emulators have no such control and pass it by).
+export const JOYSTICK_CONTROLS = ['up', 'down', 'left', 'right', 'fire', 'fire2'];
 export const PORTS = ['left', 'right'];
 
 const clone = (value) => JSON.parse(JSON.stringify(value));

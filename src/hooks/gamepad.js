@@ -33,6 +33,8 @@ const DEFAULT_JOYSTICK = {
   left: ['b14', 'a0-'],
   right: ['b15', 'a0+'],
   fire: ['b0', 'b1', 'b2', 'b3'],
+  // (The 7800's second button: no pad button at first, as every face button fires.)
+  fire2: [],
   select: ['b8'],
   reset: ['b9'],
 };
