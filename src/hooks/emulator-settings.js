@@ -34,8 +34,8 @@ export const EMULATOR_SETTINGS_DEFAULTS = {
   // How full screen scales the picture: 'same' as the window, or 'none', 'bilinear' or 'qis'.
   fullscreenScaling: 'qis',
   // The 7800 emulator's palette, one of JS7800's (0 ProSystem's; 1 to 3 Cool, Warm and Hot, dark; 4 to 6 the same, light). Only the
-  // emulator's picture: the editors keep the colors of the default, 3 (Hot, dark; see utils/palette-7800.js).
-  palette7800: 3,
+  // emulator's picture: the editors keep the colors of the default, 0 (ProSystem's; see utils/palette-7800.js).
+  palette7800: 0,
   // Whether an AtariVox (speech) is plugged into the Player 2 port. Only gopher2600 has one, so
   // turning it on runs gopher2600.
 };

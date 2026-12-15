@@ -14,14 +14,14 @@
       <v-btn v-if="allowClear" small block class="palette-clear-btn" @click="$emit('input', null)">
         {{ clearLabel }}
       </v-btn>
-      <div class="palette-grid" :class="{'palette-grid-7800': atari7800}">
+      <div class="palette-grid" :class="{'palette-grid-7800': use7800}">
         <div
           v-for="(hex, paletteIndex) in palette"
           v-bind:key="paletteIndex"
           class="palette-swatch"
           :class="{selected: value === byteOf(paletteIndex)}"
           :style="{backgroundColor: `#${hex}`}"
-          :title="atari7800 ? byteText(paletteIndex) : hex"
+          :title="use7800 ? byteText(paletteIndex) : hex"
           @click="$emit('input', byteOf(paletteIndex))"
         />
       </div>
@@ -33,6 +33,8 @@ import {computed, defineComponent} from '@vue/composition-api';
 import {NTSC_COLORS, colorByteToCss} from '../utils/palette';
 import {NTSC_7800_COLORS} from '../utils/palette-7800';
 import {color7800ToCss} from '../utils/sprite-7800';
+import {is7800} from '../utils/console';
+import {useConfigurationStorage} from '../hooks/project';
 
 // A single reusable swatch-button + palette-grid color picker (a TIA color
 // byte, matching utils/palette.js's index<<1 convention) - the same
@@ -54,15 +56,18 @@ export default defineComponent({
     // instead of every caller (Text/Score/Title tab background color
     // pickers) each hand-rolling the same deep-selector CSS override.
     square: {type: Boolean, default: false},
-    // An Atari 7800 color byte instead (every byte a color: 16 hues of 16 brightnesses).
+    // An Atari 7800 color byte instead (every byte a color: 16 hues of 16 brightnesses). A 7800 project's pickers are all 7800 ones.
     atari7800: {type: Boolean, default: false},
   },
   setup(props) {
+    const configurationStorage = useConfigurationStorage();
+    const use7800 = computed(() => props.atari7800 || is7800(configurationStorage.value));
     const swatchColor = computed(() => (props.value == null ? props.fallbackColor :
-      props.atari7800 ? color7800ToCss(props.value) : colorByteToCss(props.value)));
-    const byteOf = (index) => (props.atari7800 ? index : index << 1);
+      use7800.value ? color7800ToCss(props.value) : colorByteToCss(props.value)));
+    const byteOf = (index) => (use7800.value ? index : index << 1);
     const byteText = (index) => '$' + byteOf(index).toString(16).toUpperCase().padStart(2, '0');
-    return {palette: props.atari7800 ? NTSC_7800_COLORS : NTSC_COLORS, swatchColor, byteOf, byteText};
+    const palette = computed(() => (use7800.value ? NTSC_7800_COLORS : NTSC_COLORS));
+    return {palette, use7800, swatchColor, byteOf, byteText};
   },
 });
 </script>

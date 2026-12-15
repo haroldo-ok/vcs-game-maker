@@ -43,6 +43,10 @@ const HEIGHT = 240;
 const TOP_ROW = {ntsc: 2, pal: 26};
 const SURFACE_ROWS = 300;
 const PIXEL_ASPECT = 0.91;
+// The palette the picture starts in, until the page says otherwise (setting palette7800): ProSystem's, the colors the app's editors
+// show (src/utils/palette-7800.js). JS7800 itself starts at 3 (Hot, dark).
+const PALETTE_DEFAULT = 0;
+Region.setPaletteIndex(PALETTE_DEFAULT);
 
 // A refresh this early still counts as due, and after a stall only this many frames are run to
 // catch up (as the 6502.ts worker does).
@@ -355,7 +359,7 @@ const handle = (message) => {
     case 'setting':
       if (message.name === 'palette7800') {
         const index = Number(message.value);
-        Region.setPaletteIndex(Number.isInteger(index) && index >= 0 && index <= 6 ? index : Region.getPaletteIndexDefault());
+        Region.setPaletteIndex(Number.isInteger(index) && index >= 0 && index <= 6 ? index : PALETTE_DEFAULT);
         loadPalette();
       }
       break;

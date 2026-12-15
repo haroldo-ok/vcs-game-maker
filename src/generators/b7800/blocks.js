@@ -261,6 +261,12 @@ export default (Blockly, B) => {
       `${counter} = ${counter} - 1`, `if ${counter} <> 0 then goto ${loop}`, `@${loop}_end`].join('\n') + '\n';
   };
 
+  // ---------------------------------------------------------------- Color
+  // The Color block: a 7800 color byte (its grid is the 7800's colors in a 7800 project, see blocks/color.js).
+  forBlock['color_get'] = function(block) {
+    return [String(Math.max(0, Math.min(255, Number(block.getFieldValue('COLOR')) || 0))), B.ORDER_ATOMIC];
+  };
+
   // ---------------------------------------------------------------- Math
   forBlock['math_number'] = function(block) {
     return [numberCode(block.getFieldValue('NUM')), B.ORDER_ATOMIC];

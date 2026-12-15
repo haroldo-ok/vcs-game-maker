@@ -29,7 +29,7 @@
           :value="settings.palette7800"
           :items="palette7800Items"
           label="Palette"
-          hint="The colors the 7800 emulator shows. The editors keep the colors of Hot (dark)."
+          hint="The colors the 7800 emulator shows. The editors keep the colors of ProSystem default."
           persistent-hint
           @change="(value) => update({palette7800: value})"
         />
@@ -157,7 +157,7 @@ export default {
         {header: 'Dark'},
         {text: 'Cool (dark)', value: 1},
         {text: 'Warm (dark)', value: 2},
-        {text: 'Hot (dark, default)', value: 3},
+        {text: 'Hot (dark)', value: 3},
         {header: 'Light'},
         {text: 'Cool (light)', value: 4},
         {text: 'Warm (light)', value: 5},
@@ -236,27 +236,25 @@ export default {
 </script>
 
 <style scoped>
+/* The settings in a column, one gap between each, whatever is shown (each version of the dialog shows others): a field's hint
+   ends its field, so the gap comes after it. */
 .emulator-settings-text {
-  padding-bottom: 8px !important;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding-top: 8px !important;
+  padding-bottom: 12px !important;
 }
 
+.emulator-settings-text > .v-input {
+  flex: 0 0 auto;
+  margin-top: 0;
+  padding-top: 0;
+}
+
+/* The sliders: their label in line with the slider, as tall as a select's text. */
 .emulator-settings-slider {
-  margin-top: 16px;
-}
-
-/* The select above the first slider already leaves room for its (empty) hint line, which is
-   more than the slider needs, so the slider is pulled up into it; the select below the last
-   slider needs a little. */
-.v-select + .emulator-settings-slider {
-  margin-top: -10px;
-}
-
-.emulator-settings-slider + .v-select {
-  margin-top: 8px;
-}
-
-.emulator-settings-text .v-select + .v-select {
-  margin-top: 4px;
+  min-height: 32px;
 }
 
 .emulator-settings-actions {

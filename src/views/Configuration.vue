@@ -82,7 +82,16 @@
             @change="handleChangeConfiguration"
             :items="scorePalettes7800"
             label="Score palette"
-            hint="The palette the score's digits are drawn in (its color 1; the Score color blocks change that color). In 160B, 320B and 320C the palettes go by groups of four."
+            hint="The palette the score's digits are drawn in. In 160B, 320B and 320C the palettes go by groups of four."
+            persistent-hint
+          />
+          <v-select
+            v-if="configurationState.showScore !== false"
+            v-model="configurationState.scoreColor7800"
+            @change="handleChangeConfiguration"
+            :items="scoreColors7800"
+            label="Score color"
+            hint="The color of that palette the digits are drawn in (color 3 of palette 7, white, at first; the Score color blocks change it)."
             persistent-hint
           />
           <v-select
@@ -1204,6 +1213,7 @@ export default defineComponent({
       romSizes7800: ROM_SIZES_7800, zoneHeights7800: ZONE_HEIGHTS_7800, screenHeights7800: SCREEN_HEIGHTS_7800,
       displayModes7800: DISPLAY_MODES_7800, spriteCounts7800: SPRITE_COUNTS_7800,
       scorePalettes7800: [0, 1, 2, 3, 4, 5, 6, 7].map((value) => ({value, text: `Palette ${value}`})),
+      scoreColors7800: [1, 2, 3].map((value) => ({value, text: `Color ${value}`})),
       enableMissile0BlankLines,
       loadLastProject, showStartupTips, checkForUpdates, undoLimit, MIN_UNDO_LIMIT, MAX_UNDO_LIMIT,
       muteBlocklySounds, adaptiveFrameSkip, emulatorSettings, previewShowNames, hideSidebar, hideTopToolbar, darkMode, desaturateBlocklyColors, colorblindMode,

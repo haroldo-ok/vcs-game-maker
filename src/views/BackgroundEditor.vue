@@ -4,7 +4,7 @@
     <v-card v-if="is7800Project" class="editor-container" :ripple="false">
       <v-card-title>Playfield</v-card-title>
       <v-card-text class="tab-intro-section">
-        <background-7800-editor />
+        <background-7800-editor ref="editor7800" />
       </v-card-text>
     </v-card>
     <v-card v-else class="editor-container" :ripple="false" :style="{'--sticky-toolbar-offset': `${folderToolbarHeight}px`}"     @click="handleDeselectCards">
@@ -776,8 +776,8 @@
       </v-card-text>
     </v-card>
 
+    <!-- (An Atari 7800 project's backgrounds are maps of tiles: components/Background7800Editor.vue adds them.) -->
     <v-btn
-      v-if="!is7800Project"
       class="add-frame-buttom"
       color="primary"
       title="Add background"
@@ -785,7 +785,7 @@
       absolute
       right
       fab
-      @click="handleAddBackground"
+      @click="is7800Project ? $refs.editor7800.handleAddMap() : handleAddBackground()"
     >
       <v-icon>mdi-plus</v-icon>
     </v-btn>

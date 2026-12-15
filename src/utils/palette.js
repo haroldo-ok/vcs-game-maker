@@ -9,6 +9,8 @@
 // a `pfcolors:` table and what the color picker block already emits.
 import {configurationValue} from '../hooks/configuration-value';
 import {tvIsPalColor} from './tv-standard';
+import {is7800} from './console';
+import {NTSC_7800_COLORS} from './palette-7800';
 
 // The PAL palette the 6502.ts emulator displays (what a PAL60 ROM shows for the same
 // color bytes), copied from the 6502.ts package by `npm run build:palettes`
@@ -108,9 +110,10 @@ export const tvColorByte = (byte) =>
 // Number of columns the palette is laid out in (matches the color picker block).
 export const PALETTE_COLUMNS = 8;
 
-// A color byte -> "#rrggbb" for display in the DOM.
+// A color byte -> "#rrggbb" for display in the DOM: in a 7800 project a 7800 color byte (every byte a color, see utils/palette-7800.js),
+// as the color pickers there give.
 export const colorByteToCss = (byte) =>
-  `#${NTSC_COLORS[(byte >> 1) & 0x7f]}`;
+  (is7800(configurationValue()) ? `#${NTSC_7800_COLORS[byte & 0xff]}` : `#${NTSC_COLORS[(byte >> 1) & 0x7f]}`);
 
 // A color byte -> batari Basic literal, e.g. 14 -> "$0E".
 export const colorByteToBBasic = (byte) =>

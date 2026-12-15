@@ -15,6 +15,7 @@ import {FORMATS_7800, palettes7800Of, shownColor} from '../../utils/sprite-7800'
 import {DECIMAL_DIGIT_COUNT, DIGIT_HEIGHT, DIGIT_WIDTH, fontToDigits, resolveScoreDigitBytes, secondaryScoreFontName}
 from '../../utils/score-font';
 import {scoreShown7800, tileClocksOf} from '../../utils/tiles-7800';
+import {DEFAULTS_7800} from '../../hooks/rom-7800';
 
 // The score's x (in color clocks: the middle of the screen for its 48) and its digits.
 const SCORE_X = 56;
@@ -43,23 +44,25 @@ export default (Blockly, B) => {
 
   // How characters are drawn in a palette (an Options tab number, 0 to 7) in the tiles' format: {palette, pixel: the pixel number they are
   // drawn with, register: the color register it shows, color: its color byte at the start}. (The pixel number whose color is the
-  // palette's color 1, else the first that shows one of its colors, else the first that shows at all: 320B's and 320C's palettes go by
-  // groups.)
-  B.characterPaint = function(paletteSetting) {
+  // palette's color `colorSetting` (1 to 3), else its color 1, else the first that shows one of its colors, else the first that shows at
+  // all: 320B's and 320C's palettes go by groups.)
+  B.characterPaint = function(paletteSetting, colorSetting = 1) {
     const cfg = config();
     const format = this.backgroundData().format;
     const values = FORMATS_7800[format].values;
     const palette = Math.max(0, Math.min(7, Math.round(Number(paletteSetting)) || 0));
     const candidates = Array.from({length: values}, (_, i) => i + 1).map((v) => ({v, shown: shownColor(format, palette, [v, v], 0)}))
         .filter(({shown}) => shown && shown.color);
-    const pick = candidates.find(({shown}) => shown.palette === palette && shown.color === 1) ||
+    const wanted = Math.max(1, Math.min(3, Math.round(Number(colorSetting)) || 1));
+    const pick = candidates.find(({shown}) => shown.palette === palette && shown.color === wanted) ||
+      candidates.find(({shown}) => shown.palette === palette && shown.color === 1) ||
       candidates.find(({shown}) => shown.palette === palette) || candidates[0] || {v: 1, shown: {palette, color: 1}};
     return {palette, pixel: pick.v, register: `P${pick.shown.palette}C${pick.shown.color}`,
       color: palettes7800Of(cfg)[pick.shown.palette][pick.shown.color - 1]};
   };
 
   // The score's look: its format (the tiles'), the characters a digit takes, and how it is drawn (characterPaint) in the Options tab's
-  // Score palette.
+  // Score palette and Score color (white when the project has not set them).
   B.scoreData = function() {
     if (this.scoreDataMade) return this.scoreDataMade;
     const cfg = config();
@@ -68,7 +71,7 @@ export default (Blockly, B) => {
     this.scoreDataMade = {
       shown: scoreShown7800(cfg),
       format,
-      ...this.characterPaint(cfg.scorePalette7800),
+      ...this.characterPaint(cfg.scorePalette7800 ?? DEFAULTS_7800.scorePalette7800, cfg.scoreColor7800 ?? DEFAULTS_7800.scoreColor7800),
       charsPerDigit: 8 / clocks,
       // (A font bit is a color clock: 2 pixels of the 320 formats.)
       pixelsPerBit: /^320/.test(FORMATS_7800[format].screen) ? 2 : 1,

@@ -499,6 +499,19 @@ export const supports7800 = (type) => typeof B7800.forBlock[type] === 'function'
 // filled by code, stays; its blocks are filtered where it is filled, see BlocklyComponent.vue).
 export const filterToolboxFor7800 = (xmlText) => {
   const doc = new DOMParser().parseFromString(xmlText, 'text/xml');
+  // (A sprite's color is a palette number on the 7800 (0 to 7), not a color: a Color block in a Player color block becomes the number 0.)
+  [...doc.getElementsByTagName('shadow')].filter((shadow) => shadow.getAttribute('type') === 'color_get').forEach((shadow) => {
+    const owner = shadow.parentNode && shadow.parentNode.parentNode;
+    const field = owner && [...owner.children].find((child) => child.tagName === 'field' && child.getAttribute('name') === 'VAR');
+    if (!owner || owner.getAttribute('type') !== 'sprite_player_set' || !field || !/realcolor/.test(field.textContent)) return;
+    const number = doc.createElementNS(shadow.namespaceURI, 'shadow');
+    number.setAttribute('type', 'math_number');
+    const num = doc.createElementNS(shadow.namespaceURI, 'field');
+    num.setAttribute('name', 'NUM');
+    num.textContent = '0';
+    number.appendChild(num);
+    shadow.parentNode.replaceChild(number, shadow);
+  });
   // (A block goes when it, or a block inside it, is not one of them: a ready-made stack keeps working.)
   const supportedWithin = (block) => supports7800(block.getAttribute('type')) &&
     [...block.getElementsByTagName('block'), ...block.getElementsByTagName('shadow')].every((inner) => supports7800(inner.getAttribute('type')));

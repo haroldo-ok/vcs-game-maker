@@ -21,9 +21,9 @@ export const ZONE_HEIGHTS_7800 = [8, 16];
 export const SCREEN_HEIGHTS_7800 = [192, 208, 224];
 export const DISPLAY_MODES_7800 = ['160A', '320A', '320B'];
 // (scorePalette7800 and textPalette7800: the palettes the score's digits and the text are drawn in, see generators/b7800/score.js and
-// text.js.)
+// text.js; scoreColor7800 the color of its palette the score is drawn in: 7 and 3 is white, as the 2600's score starts.)
 export const DEFAULTS_7800 = {romSize7800: '32k', zoneHeight7800: 16, screenHeight7800: 192, displayMode7800: '160A',
-  sprites7800: DEFAULT_SPRITE_COUNT_7800, scorePalette7800: 0, textPalette7800: 0};
+  sprites7800: DEFAULT_SPRITE_COUNT_7800, scorePalette7800: 7, scoreColor7800: 3, textPalette7800: 0};
 
 export const options7800Of = (config) => {
   const pick = (value, allowed, fallback) => (allowed.includes(value) ? value : fallback);
