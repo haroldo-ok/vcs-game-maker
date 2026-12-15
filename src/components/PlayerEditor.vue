@@ -185,20 +185,10 @@
               :selected="paletteCardsSelected7800"
               :usable="paletteCardsUsable7800"
               :card-title="paletteCardTitle7800"
+              :draw-colors="indexColors7800(workedAnimation7800, workedFrame7800)"
+              :draw-value.sync="drawValue7800"
               @select="handleSelectPalette7800"
             />
-            <div class="draw-values-7800" title="The color to draw with">
-              <span class="palette-7800-label">Draw</span>
-              <div
-                v-for="(css, v) in indexColors7800(workedAnimation7800, workedFrame7800)"
-                :key="v"
-                class="draw-value-7800"
-                :class="{'draw-value-7800-selected': v + 1 === drawValue7800}"
-                :style="{backgroundColor: css}"
-                :title="`Color ${v + 1}`"
-                @click="drawValue7800 = v + 1"
-              />
-            </div>
           </template>
         </graphic-editor-toolbar>
         <v-list class="animation-list" :class="{'animation-list-columns': cardColumns}" :style="cardColumns ? {'--sprite-card-min': cardColumnMin()} : null">
@@ -2076,36 +2066,6 @@ export default defineComponent({
   align-items: center;
   gap: 2px;
   font-size: 13px;
-}
-
-/* The toolbar's 7800 colors to draw with (the palettes above them: components/Palettes7800.vue). */
-.draw-values-7800 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px 8px;
-  margin-top: 4px;
-}
-
-.palette-7800-label {
-  font-size: 12px;
-  margin-right: 2px;
-}
-
-.draw-values-7800 {
-  gap: 4px;
-}
-
-.draw-value-7800 {
-  width: 22px;
-  height: 22px;
-  border: 1px solid rgba(0, 0, 0, 0.4);
-  cursor: pointer;
-}
-
-.draw-value-7800-selected {
-  outline: 2px solid var(--v-primary-base, #1976d2);
-  outline-offset: 1px;
 }
 
 .animation-preview-scale-toggle >>> .v-btn {

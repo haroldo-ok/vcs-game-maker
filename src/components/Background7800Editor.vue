@@ -30,20 +30,10 @@
           :selected="paletteCardsSelected"
           :usable="paletteCardsUsable"
           :card-title="paletteCardTitle"
+          :draw-colors="indexColors(activeTile)"
+          :draw-value.sync="drawValue"
           @select="handleSelectPalette"
         />
-        <div class="draw-values-7800" title="The color to draw with">
-          <span class="palette-7800-label">Draw</span>
-          <div
-            v-for="(css, v) in indexColors(activeTile)"
-            :key="v"
-            class="draw-value-7800"
-            :class="{'draw-value-7800-selected': v + 1 === drawValue}"
-            :style="{backgroundColor: css}"
-            :title="`Color ${v + 1}`"
-            @click="drawValue = v + 1"
-          />
-        </div>
       </template>
     </graphic-editor-toolbar>
 
@@ -756,6 +746,11 @@ export default defineComponent({
   user-select: none;
 }
 
+/* (Its chevron and title under the Palettes header's, pinned above it in the toolbar: the space round the button put them 10 pixels further right.) */
+.tiles-section > .option-section-header {
+  margin-left: -8px;
+}
+
 .option-section-content {
   padding-left: 4px;
 }
@@ -973,30 +968,5 @@ export default defineComponent({
 .map-7800-canvas >>> .tile-map-canvas {
   outline: 1px solid rgba(0, 0, 0, 0.24);
   outline-offset: -1px;
-}
-
-.draw-values-7800 {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-}
-
-.palette-7800-label {
-  font-size: 0.75rem;
-  margin-right: 4px;
-}
-
-.draw-value-7800 {
-  width: 20px;
-  height: 20px;
-  border: 1px solid rgba(0, 0, 0, 0.4);
-  border-radius: 2px;
-  cursor: pointer;
-}
-
-.draw-value-7800-selected {
-  outline: 2px solid var(--v-primary-base, #1976d2);
-  outline-offset: 1px;
 }
 </style>

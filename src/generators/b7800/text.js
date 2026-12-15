@@ -5,8 +5,12 @@
 // generators/bbasic/text-minikernel.js: 12 letters, justified in the Text tab's width), kept in ROM as character numbers, so the display
 // reads them where they are; a line is a character object 12 letters wide in the middle of the screen, over the background. The letters
 // are characters of the tiles' graphic (b7800/background.js characterGraphics, after the tiles and the score's digits), only those the
-// messages use: the Text tab's 4 by 5 glyphs, one character each (8 clocks wide, the glyph's pixels doubled, or 4 in the formats of
-// 4-clock tiles), 5 lines tall (10 in zones of 16), in the middle of the zone, in the Text tab's Text palette.
+// messages use: the Text tab's 4 by 5 glyphs, a pixel a color clock wide, 5 lines tall (10 in zones of 16), in the middle of the zone,
+// in the Text tab's Text palette. A character of 4 clocks is a letter; one of 8 clocks (Double-wide tiles) is two letters side by side,
+// a character for each pair of letters the text uses (a line is then 6 characters; text that scrolls a letter at a time has the pairs
+// from its first letter, then those from its second, and shows the ones its place starts on). When the pairs do not fit in the
+// characters' graphics block beside the tiles and the score's digits, a letter is a character, its pixels 2 clocks wide (a warning
+// says so).
 //
 // Runtime: _txtlo and _txthi by row, where its line is (_txthi 0: none); each frame _txtplot plots the rows that have one. Show text
 // puts a message's first line on its row (_txtshow) and, wrapped to line 2, its second on the row under it; by number (_txtshowid) from
@@ -32,6 +36,8 @@ import {screenTileRows, tileClocksOf} from '../../utils/tiles-7800';
 
 // The letters of a line.
 const LINE_LETTERS = 12;
+// A pair of spaces: the empty character.
+const SPACE_PAIR = '_sp|_sp';
 // The lines a message keeps past those it shows (the area's offset is a byte: 21 lines of 12).
 const MAX_LINES_PAST = 21;
 // The frames a step of a fade takes are the frames given over this (the 2600's 4 steps).
@@ -72,13 +78,17 @@ export default (Blockly, B) => {
   // A scrolling message's letters, and the furthest it goes (its letters past the first 12).
   const scrollGlyphs = (text) => encodeScrollableMessage(text);
   const scrollMax = (glyphs) => Math.min(255, Math.max(0, glyphs.length - LINE_LETTERS));
+  // Letters two by two ("a|b"; a space after the last of an odd number); and a scrolling text's: from its first letter, then from its
+  // second.
+  const pairsOf = (labels) => Array.from({length: Math.ceil(labels.length / 2)}, (_, i) => `${labels[2 * i]}|${labels[2 * i + 1] || '_sp'}`);
+  const scrollPairs = (labels) => [...pairsOf(labels), ...pairsOf(labels.slice(1))];
 
   // Text typed in a block: a line (12 letters, Show text and Show text row) or a scrolling message, labeled once for each text.
   const literal = (kind, text) => {
     const key = `${kind}:${text}`;
     if (!B.textLiterals.has(key)) {
       const glyphs = kind === 'scroll' ? scrollGlyphs(text) : encodeTextMessage(text, 'left');
-      B.textLiterals.set(key, {label: `_txtlit${B.textLiterals.size}`, glyphs});
+      B.textLiterals.set(key, {label: `_txtlit${B.textLiterals.size}`, glyphs, kind});
     }
     return B.textLiterals.get(key);
   };
@@ -111,9 +121,11 @@ export default (Blockly, B) => {
   };
   const scrollFields = (block) => [value(block, 'SCROLL_SPEED') || String(DEFAULT_TEXT_SCROLL_SPEED),
     value(block, 'SCROLL_PAUSE') || String(DEFAULT_TEXT_SCROLL_PAUSE)];
-  const scrollCode = (lines, label, max) => {
+  // (temp5: how far on the pairs from its second letter are, with letter pairs: the label's symbol, see textProgram; 0 for a line.)
+  const scrollCode = (lines, label, max, odd = '0') => {
     const startAtEnd = lines.pop();
-    return code([...lines, ...asm([...pointer(label), `lda #${max}`, 'sta temp3', `lda #${startAtEnd}`, 'sta temp4', 'jsr _txtscroll'])]);
+    return code([...lines, ...asm([...pointer(label), `lda #${max}`, 'sta temp3', `lda #${startAtEnd}`, 'sta temp4', `lda #${odd}`,
+      'sta temp5', 'jsr _txtscroll'])]);
   };
   // Text typed in the block: a line, or scrolling when it is longer than the Text tab's width.
   forBlock['text_minikernel_show'] = function(block) {
@@ -121,7 +133,7 @@ export default (Blockly, B) => {
     const text = block.getFieldValue('TEXT') || '';
     if (isScrollable(text)) {
       const {label, glyphs} = literal('scroll', text);
-      return scrollCode(scrollSettings(block, DEFAULT_TEXT_SCROLL_SPEED, DEFAULT_TEXT_SCROLL_PAUSE), label, scrollMax(glyphs));
+      return scrollCode(scrollSettings(block, DEFAULT_TEXT_SCROLL_SPEED, DEFAULT_TEXT_SCROLL_PAUSE), label, scrollMax(glyphs), `${label}o`);
     }
     return showLines(block, literal('line', text).label, 1);
   };
@@ -131,7 +143,7 @@ export default (Blockly, B) => {
     const settings = scrollSettings(block, ...scrollFields(block));
     if (!isScrollable(text)) return scrollCode(settings, literal('line', text).label, 0);
     const {label, glyphs} = literal('scroll', text);
-    return scrollCode(settings, label, scrollMax(glyphs));
+    return scrollCode(settings, label, scrollMax(glyphs), `${label}o`);
   };
   forBlock['text_minikernel_show_named_scroll'] = function(block) {
     use();
@@ -148,7 +160,7 @@ export default (Blockly, B) => {
     B.textShown.add(String(entry.id));
     if (!isScrollable(entry.text)) return scrollCode(settings, `_txtmsg${entry.id}`, 0);
     B.textScrollIds.add(String(entry.id));
-    return scrollCode(settings, `_txtscr${entry.id}`, scrollMax(scrollGlyphs(entry.text)));
+    return scrollCode(settings, `_txtscr${entry.id}`, scrollMax(scrollGlyphs(entry.text)), `_txtscr${entry.id}o`);
   };
   // Show text row: a line on the area's row (1) or the row under it (2), the other row blank.
   const showRow = (block, label) => code(asm([...pointer(label), `lda #${block.getFieldValue('ROW') === '2' ? 1 : 0}`, 'sta temp3',
@@ -304,22 +316,47 @@ export default (Blockly, B) => {
     const usedLabels = new Set([...messages.flatMap(({lines}) => lines.flat()), ...scrolls.flatMap(({glyphs}) => glyphs),
       ...literals.flatMap(({glyphs}) => glyphs)]);
     const glyphs = TEXT_GLYPH_ORDER.map(({label}, index) => ({label, index})).filter(({label}) => label !== '_sp' && usedLabels.has(label));
-    this.textDataMade = {all, messages, scrolls, literals, glyphs, paint: this.characterPaint(this.config.textPalette7800)};
+    // (With characters of 8 clocks, the pairs of letters: those of the lines, and of the scrolling text from its first and second letter.)
+    const {format, bytes} = this.backgroundData();
+    const pairable = tileClocksOf(format, bytes) === 8;
+    const pairKeys = new Set(pairable ? [...messages.flatMap(({lines}) => lines.flatMap(pairsOf)), ...scrolls.flatMap(({glyphs: g}) => scrollPairs(g)),
+      ...literals.flatMap(({glyphs: g, kind}) => (kind === 'scroll' ? scrollPairs(g) : pairsOf(g)))] : []);
+    pairKeys.delete(SPACE_PAIR);
+    this.textDataMade = {all, messages, scrolls, literals, glyphs, pairable, pairs: [...pairKeys],
+      paint: this.characterPaint(this.config.textPalette7800)};
     return this.textDataMade;
   };
 
-  // The pixels of the glyphs the messages use, rows of the zone's height, a glyph a character (tileWidth pixels).
-  B.textGlyphPixels = function(tileWidth, zoneHeight) {
+  // The pixels of the characters of the text, rows of the zone's height, a character tileWidth pixels: a glyph each, or a pair of letters
+  // each (when the characters are 8 clocks wide and the pairs fit from glyphBase on: textPairs).
+  B.textGlyphPixels = function(tileWidth, zoneHeight, glyphBase) {
     const data = this.textData();
     const font = processTextFontDefaults(useTextFontStorage(), loadedDefaultTextFont()).glyphs;
     if (!font) throw new Error('The text font is not loaded yet: build again');
-    const across = tileWidth / TEXT_GLYPH_WIDTH;
+    const {bytes} = this.backgroundData();
+    this.textPairs = data.pairable && glyphBase + bytes * data.pairs.length <= 256;
+    if (data.pairable && !this.textPairs) {
+      this.warnings.push(`The text's ${data.pairs.length} pairs of letters do not fit in the characters beside the tiles and the score's digits: ` +
+        'the letters are drawn twice as wide (fewer different letter pairs, or fewer tiles, make room).');
+    }
     const tall = zoneHeight >= 16 ? 2 : 1;
     const top = Math.floor((zoneHeight - TEXT_GLYPH_HEIGHT * tall) / 2);
-    return Array.from({length: zoneHeight}, (_, y) => data.glyphs.flatMap(({index}) => Array.from({length: tileWidth}, (__, x) => {
+    const lit = (index, y, column) => {
       const row = (font[index] || [])[Math.floor((y - top) / tall)];
-      return y >= top && row && row[Math.floor(x / across)] ? data.paint.pixel : 0;
-    })));
+      return y >= top && row && row[column] ? data.paint.pixel : 0;
+    };
+    if (this.textPairs) {
+      const indexOf = new Map(TEXT_GLYPH_ORDER.map(({label}, index) => [label, index]));
+      const half = tileWidth / 2;
+      const across = half / TEXT_GLYPH_WIDTH;
+      return Array.from({length: zoneHeight}, (_, y) => data.pairs.flatMap((key) => {
+        const [left, right] = key.split('|').map((label) => (label === '_sp' ? -1 : indexOf.get(label)));
+        return Array.from({length: tileWidth}, (__, x) => (x < half ? lit(left, y, Math.floor(x / across)) : lit(right, y, Math.floor((x - half) / across))));
+      }));
+    }
+    const across = tileWidth / TEXT_GLYPH_WIDTH;
+    return Array.from({length: zoneHeight}, (_, y) => data.glyphs.flatMap(({index}) => Array.from({length: tileWidth}, (__, x) =>
+      lit(index, y, Math.floor(x / across)))));
   };
 
   // The work of every frame, before the rows are plotted (see the top of this file).
@@ -381,10 +418,15 @@ export default (Blockly, B) => {
     const [lo, hi, row, index] = [v('_txtlo'), v('_txthi'), v('_txtrow'), v('_txti')];
     this.devVars.get(lo).bytes = zones;
     this.devVars.get(hi).bytes = zones;
-    // (A glyph's character: the space is the empty one.)
-    const charOf = new Map(data.glyphs.map(({label}, k) => [label, glyphBase + bytes * k]));
-    const lineBytes = (line) => line.map((label) => charOf.get(label) || 0).join(',');
-    const x = Math.floor((160 - LINE_LETTERS * clocks) / 2);
+    // (A glyph's character, or a pair's: the space, and two, are the empty one. A line is LINE_LETTERS characters, or half as many pairs.)
+    const pairs = !!this.textPairs;
+    const lineChars = pairs ? LINE_LETTERS / 2 : LINE_LETTERS;
+    const charOf = new Map((pairs ? data.pairs : data.glyphs.map(({label}) => label)).map((key, k) => [key, glyphBase + bytes * k]));
+    const lineBytes = (line) => (pairs ? pairsOf(line) : line).map((key) => charOf.get(key) || 0).join(',');
+    // (A scrolling text's characters, and how far on those from its second letter are.)
+    const scrollBytes = (glyphs) => (pairs ? [lineBytes(glyphs), lineBytes(glyphs.slice(1))] : [lineBytes(glyphs)]);
+    const oddPlace = (glyphs) => (pairs ? Math.ceil(glyphs.length / 2) : 0);
+    const x = Math.floor((160 - lineChars * clocks) / 2);
     const withArea = !!this.textArea;
     const [ar, ab, abh, o, m, ss] = withArea ? [v('_txtar'), v('_txtab'), v('_txtabh'), v('_txto'), v('_txtam'), v('_txtss')] : [];
     const areaOff = withArea ? [`lda ${ss}`, 'and #$FC', 'ora #2', `sta ${ss}`] : [];
@@ -392,22 +434,30 @@ export default (Blockly, B) => {
       ...this.textFrameWork(),
       `ldx #${zones - 1}`,
       '@_txtplot1', `lda ${hi},x`, 'beq _txtplot2', 'sta temp2', `lda ${lo},x`, 'sta temp1',
-      `lda #$${((data.paint.palette << 5) | ((32 - LINE_LETTERS) & 31)).toString(16).toUpperCase()}`, 'sta temp3', `lda #${x}`, 'sta temp4',
+      `lda #$${((data.paint.palette << 5) | ((32 - lineChars) & 31)).toString(16).toUpperCase()}`, 'sta temp3', `lda #${x}`, 'sta temp4',
       'stx temp5', `stx ${index}`, 'jsr plotcharacters', `ldx ${index}`,
       '@_txtplot2', 'dex', 'bpl _txtplot1', 'rts',
       // A message's lines (temp1 and temp2 where its first is, temp3 the show byte) on row _txtrow and, with two shown, the one under it.
       ...(withArea ? [
         // (The area: the message's place, its lines past those shown (12 times the number in temp3's bits 2-7), two rows or one.)
         '@_txtshow', `lda ${row}`, `sta ${ar}`, 'lda temp1', `sta ${ab}`, 'lda temp2', `sta ${abh}`, 'lda #0', `sta ${o}`,
-        'lda temp3', 'and #$FC', `sta ${m}`, 'asl', `adc ${m}`, `sta ${m}`, 'lda temp3', 'and #2', 'asl', 'asl', 'asl', `sta ${ss}`,
+        // (The lines past: 4 times their number in temp3, made lineChars times it.)
+        'lda temp3', 'and #$FC', ...(pairs ? ['lsr'] : []), `sta ${m}`, 'asl', `adc ${m}`, `sta ${m}`, 'lda temp3', 'and #2', 'asl', 'asl', 'asl',
+        `sta ${ss}`,
         // The area's rows, from where its message is and how far in it is (not when it is off).
         '@_txtapply', `lda ${ss}`, 'and #3', 'cmp #2', 'beq _txtapply1', `ldx ${ar}`, `cpx #${zones}`, 'bcs _txtapply1',
-        `lda ${ab}`, 'clc', `adc ${o}`, `sta ${lo},x`, `lda ${abh}`, 'adc #0', `sta ${hi},x`, `lda ${ss}`, 'and #$10', 'beq _txtapply1',
-        'inx', `cpx #${zones}`, 'bcs _txtapply1', `lda ${lo}-1,x`, 'clc', `adc #${LINE_LETTERS}`, `sta ${lo},x`, `lda ${hi}-1,x`, 'adc #0',
+        // (With letter pairs, a text scrolling a letter at a time is at half its place, in the pairs from its second letter when the
+        // place is odd: temp2 how far on those are.)
+        `lda ${o}`, ...(pairs ? ['ldy #0', 'sta temp1', `lda ${ss}`, 'and #8', 'beq _txtapply0', 'lda temp1', 'lsr', 'sta temp1',
+          'bcc _txtapply0', `ldy ${v('_txtod')}`, '@_txtapply0', 'sty temp2', 'lda temp1'] : []),
+        'clc', `adc ${ab}`, `sta ${lo},x`, `lda ${abh}`, 'adc #0', `sta ${hi},x`,
+        ...(pairs ? [`lda ${lo},x`, 'clc', 'adc temp2', `sta ${lo},x`, `lda ${hi},x`, 'adc #0', `sta ${hi},x`] : []),
+        `lda ${ss}`, 'and #$10', 'beq _txtapply1',
+        'inx', `cpx #${zones}`, 'bcs _txtapply1', `lda ${lo}-1,x`, 'clc', `adc #${lineChars}`, `sta ${lo},x`, `lda ${hi}-1,x`, 'adc #0',
         `sta ${hi},x`, '@_txtapply1', 'rts',
       ] : [
         '@_txtshow', `ldx ${row}`, `cpx #${zones}`, 'bcs _txtshow1', 'lda temp1', `sta ${lo},x`, 'lda temp2', `sta ${hi},x`, 'lda temp3',
-        'and #2', 'beq _txtshow1', 'inx', `cpx #${zones}`, 'bcs _txtshow1', 'lda temp1', 'clc', `adc #${LINE_LETTERS}`, `sta ${lo},x`,
+        'and #2', 'beq _txtshow1', 'inx', `cpx #${zones}`, 'bcs _txtshow1', 'lda temp1', 'clc', `adc #${lineChars}`, `sta ${lo},x`,
         'lda temp2', 'adc #0', `sta ${hi},x`, '@_txtshow1', 'rts',
       ]),
       ...(this.textById ? [
@@ -421,12 +471,14 @@ export default (Blockly, B) => {
         // before its first step.
         '@_txtscroll', `lda ${row}`, `sta ${ar}`, 'lda temp1', `sta ${ab}`, 'lda temp2', `sta ${abh}`, 'lda temp3', `sta ${m}`,
         'ldy #$08', 'lda #0', 'ldx temp4', 'beq _txtscroll1', 'ldy #$0C', 'lda temp3', 'beq _txtscroll1', 'ldy #$2C',
-        '@_txtscroll1', `sta ${o}`, `sty ${ss}`, `lda ${v('_txtsz')}`, 'bne _txtscroll2', 'lda #1', '@_txtscroll2', `sta ${v('_txtst')}`,
+        '@_txtscroll1', `sta ${o}`, `sty ${ss}`, ...(pairs ? ['lda temp5', `sta ${v('_txtod')}`] : []), `lda ${v('_txtsz')}`, 'bne _txtscroll2',
+        'lda #1', '@_txtscroll2', `sta ${v('_txtst')}`,
         'jmp _txtapply',
       ] : []),
       ...(this.textScrollById ? [
         '@_txtscrollid', `ldx ${v('_txtn')}`, `cpx #${data.all.length + 1}`, 'bcc _txtscrollid1', '@_txtscrollid0', 'jmp _txtclearrow',
-        '@_txtscrollid1', 'lda _txtshi,x', 'beq _txtscrollid0', 'sta temp2', 'lda _txtslo,x', 'sta temp1', 'lda _txtsmx,x', 'sta temp3', 'jmp _txtscroll',
+        '@_txtscrollid1', 'lda _txtshi,x', 'beq _txtscrollid0', 'sta temp2', 'lda _txtslo,x', 'sta temp1', 'lda _txtsmx,x', 'sta temp3',
+        'lda _txtsod,x', 'sta temp5', 'jmp _txtscroll',
       ] : []),
       ...(withArea ? [
         // A line (temp1 and temp2) on the area's row (temp3 0) or the row under it (1), the other blank; the area is off.
@@ -440,9 +492,9 @@ export default (Blockly, B) => {
       ] : []),
       ...(this.textLineScroll ? [
         // The area's lines up or down x lines (not past its first or last; not of a scrolling message, or when it is off).
-        '@_txtlup', `lda ${ss}`, 'and #$0A', 'bne _txtlup3', '@_txtlup1', `lda ${o}`, 'beq _txtlup2', 'sec', `sbc #${LINE_LETTERS}`,
+        '@_txtlup', `lda ${ss}`, 'and #$0A', 'bne _txtlup3', '@_txtlup1', `lda ${o}`, 'beq _txtlup2', 'sec', `sbc #${lineChars}`,
         `sta ${o}`, 'dex', 'bne _txtlup1', '@_txtlup2', 'jmp _txtapply', '@_txtlup3', 'rts',
-        '@_txtldn', `lda ${ss}`, 'and #$0A', 'bne _txtldn3', '@_txtldn1', `lda ${o}`, `cmp ${m}`, 'bcs _txtldn2', `adc #${LINE_LETTERS}`,
+        '@_txtldn', `lda ${ss}`, 'and #$0A', 'bne _txtldn3', '@_txtldn1', `lda ${o}`, `cmp ${m}`, 'bcs _txtldn2', `adc #${lineChars}`,
         `sta ${o}`, 'dex', 'bne _txtldn1', '@_txtldn2', 'jmp _txtapply', '@_txtldn3', 'rts',
       ] : []),
       // Clear a row (the area goes off when it is one of its rows), and every row.
@@ -456,8 +508,11 @@ export default (Blockly, B) => {
     const scrollOf = new Map(data.scrolls.map(({entry, glyphs}) => [String(entry.id), glyphs]));
     const asmTables = asm([
       ...data.messages.flatMap(({entry, lines}) => [`@_txtmsg${entry.id}`, ...lines.map((line) => `.byte ${lineBytes(line)}`)]),
-      ...data.scrolls.flatMap(({entry, glyphs}) => [`@_txtscr${entry.id}`, `.byte ${lineBytes(glyphs)}`]),
-      ...data.literals.flatMap(({label, glyphs}) => [`@${label}`, `.byte ${lineBytes(glyphs)}`]),
+      // (A scrolling text's symbol "o": how far on its characters from its second letter are.)
+      ...data.scrolls.flatMap(({entry, glyphs}) => [`@_txtscr${entry.id}o = ${oddPlace(glyphs)}`, `@_txtscr${entry.id}`,
+        ...scrollBytes(glyphs).map((line) => `.byte ${line}`)]),
+      ...data.literals.flatMap(({label, glyphs, kind}) => (kind === 'scroll' ? [`@${label}o = ${oddPlace(glyphs)}`, `@${label}`,
+        ...scrollBytes(glyphs).map((line) => `.byte ${line}`)] : [`@${label}`, `.byte ${lineBytes(glyphs)}`])),
       ...(this.textById ? [
         '@_txtmlo', `.byte ${byPlace((entry) => `<_txtmsg${entry.id}`).join(',')}`,
         '@_txtmhi', `.byte ${byPlace((entry) => `>_txtmsg${entry.id}`).join(',')}`,
@@ -468,6 +523,7 @@ export default (Blockly, B) => {
         '@_txtslo', `.byte ${byPlace((entry) => `<${scrollOf.has(String(entry.id)) ? '_txtscr' : '_txtmsg'}${entry.id}`).join(',')}`,
         '@_txtshi', `.byte ${byPlace((entry) => `>${scrollOf.has(String(entry.id)) ? '_txtscr' : '_txtmsg'}${entry.id}`).join(',')}`,
         '@_txtsmx', `.byte ${byPlace((entry) => (scrollOf.has(String(entry.id)) ? scrollMax(scrollOf.get(String(entry.id))) : 0)).join(',')}`,
+        '@_txtsod', `.byte ${byPlace((entry) => (scrollOf.has(String(entry.id)) ? oddPlace(scrollOf.get(String(entry.id))) : 0)).join(',')}`,
       ] : []),
     ]).join('\n');
     const setup = ['asm', 'jsr _txtclear', 'end',

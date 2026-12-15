@@ -336,7 +336,7 @@
                               dense
                               hide-details
                               class="scene-check"
-                              :input-value="!!(selectedTrigger(scene).mask & (1 << object))"
+                              :input-value="maskHas(selectedTrigger(scene).mask, object)"
                               @change="(value) => handleTriggerMask(scene, object, value)"
                             />
                           </div>
@@ -348,7 +348,7 @@
                               dense
                               hide-details
                               class="scene-check"
-                              :input-value="!!(selectedTrigger(scene).mask & (1 << object))"
+                              :input-value="maskHas(selectedTrigger(scene).mask, object)"
                               @change="(value) => handleTriggerMask(scene, object, value)"
                             />
                           </div>
@@ -719,7 +719,7 @@ import {PALETTE_ITEMS_7800, is7800} from '../utils/console';
 import {drawMap7800, drawSprite7800, scene7800Setup, sceneGrid7800, spriteRects7800} from '../utils/scene-7800';
 import {
   SCENE_FLAG_ANIMATION, SCENE_FLAG_COLOR, SCENE_FLAG_FLIPPED, SCENE_FLAG_HEIGHT, SCENE_FLAG_HIDDEN, SCENE_FLAG_SIZE, SCENE_NO_ANIMATION,
-  MISSILE_WIDTHS, sceneHasTriggerExtra, triggerObjectsOf, SCENE_TRIGGER_LOAD, SCENE_TRIGGER_MOVE, SCENE_SCREEN_LINES, SCENE_SCREEN_WIDTH, availableSceneObjects,
+  MISSILE_WIDTHS, maskHas, maskWith, sceneHasTriggerExtra, triggerObjectsOf, SCENE_TRIGGER_LOAD, SCENE_TRIGGER_MOVE, SCENE_SCREEN_LINES, SCENE_SCREEN_WIDTH, availableSceneObjects,
   SCENE_OFFSET_MASKS, encodeScene, isScenePlayer, isSceneTable, newSceneObject, newSceneOffset, newSceneTrigger, sceneObjectLabel, sceneValueFormats,
   sceneValueNotes, triggerNamesOf, triggerCallsOf, triggerCallTargetsOf, newScenePoint, pointNamesOf, sceneOfTable, SCENE_NO_SPRITE, triggerEntriesOf,
   SCENE_TRIGGER_NONE, spriteConditionsOf, workspaceVariableNames,
@@ -1280,7 +1280,7 @@ export default defineComponent({
       trigger.entries = trigger.entries.filter((_, i) => i !== index);
     });
     const handleTriggerMask = (scene, object, on) => changeTrigger(scene, (trigger) => {
-      trigger.mask = on ? trigger.mask | (1 << object) : trigger.mask & ~(1 << object);
+      trigger.mask = maskWith(trigger.mask, object, on);
     });
     // What a trigger calls when it fires: a Subroutine or a Function of the Blocks tab (read from the blocks as they are saved), and the numbers
     // given to the arguments the Function reads.
@@ -2082,7 +2082,7 @@ export default defineComponent({
       triggerCallItems, triggerCallValue, triggerCallParams, handleTriggerCallOn, handleTriggerCallTarget, handleTriggerCallArg,
       variableNames, variableItems, conditionOpItems, conditionBitItems, conditionBitValueItems, handleConditionOn, handleCondition,
       entrySpriteItems, entryPointItems, handleAddTriggerEntry, handleTriggerEntry, handleRemoveTriggerEntry,
-      triggerByOpen, selectedTrigger, isTriggerSelected, selectTrigger, triggerKindItems, triggerSceneItems, triggerObjects, handleAddTrigger, handleRemoveTrigger,
+      triggerByOpen, selectedTrigger, isTriggerSelected, selectTrigger, triggerKindItems, triggerSceneItems, triggerObjects, maskHas, handleAddTrigger, handleRemoveTrigger,
       handleTriggerField, handleTriggerName, handleTriggerKind, handleTriggerScene, handleTriggerMask, TRIGGER_MOVE: SCENE_TRIGGER_MOVE,
       TRIGGER_LOAD: SCENE_TRIGGER_LOAD,
       handleAddScene, handleRename, handleDeleteScene, handleBackground, handleAddObject, handleRemoveObject, handleField, handleColor,

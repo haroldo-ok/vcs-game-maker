@@ -181,6 +181,7 @@ B7800.init = function(workspace) {
   this.textShown = new Set();
   this.textColorUsed = false;
   this.textDataMade = null;
+  this.textPairs = false;
   // (The text area, the scrolling, the line scroll, Clear text after, Blink text and Fade text to; the scrolling messages by id, all of
   // them by number; the text typed in blocks.)
   this.textArea = false;

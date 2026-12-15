@@ -282,7 +282,7 @@ export default (BlocklyArg, B) => {
     const digits = withScore ? this.scoreDigitPixels(tileWidth, zone) : [];
     digits.forEach((row, y) => rows[y].push(...row));
     const glyphBase = bytes * rows[0].length / tileWidth;
-    const glyphs = this.textUsed ? this.textGlyphPixels(tileWidth, zone) : [];
+    const glyphs = this.textUsed ? this.textGlyphPixels(tileWidth, zone, glyphBase) : [];
     glyphs.forEach((row, y) => rows[y].push(...row));
     const width = rows[0].length;
     // (A graphics block line is 256 bytes: a character is 2, or 1.)

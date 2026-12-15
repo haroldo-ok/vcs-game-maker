@@ -37,6 +37,19 @@
         </span>
       </div>
     </div>
+    <!-- The colors to draw with (of what is worked on), shown when the palettes are folded too. -->
+    <div v-if="drawColors" class="draw-values-7800" title="The color to draw with">
+      <span class="palette-7800-label">Draw</span>
+      <div
+        v-for="(css, v) in drawColors"
+        :key="v"
+        class="draw-value-7800"
+        :class="{'draw-value-7800-selected': v + 1 === drawValue}"
+        :style="{backgroundColor: css}"
+        :title="`Color ${v + 1}`"
+        @click="$emit('update:drawValue', v + 1)"
+      />
+    </div>
   </div>
 </template>
 
@@ -62,6 +75,9 @@ export default defineComponent({
     cardTitle: {type: Function, default: (palette) => `Palette ${palette}`},
     // The view storage name the folded state is kept under.
     collapseName: {type: String, required: true},
+    // The colors to draw with (CSS colors, value 1 first) and the one picked (update:drawValue); no Draw row without them.
+    drawColors: {type: Array, default: null},
+    drawValue: {type: Number, default: 1},
   },
   setup(props) {
     const configurationStorage = useConfigurationStorage();
@@ -153,5 +169,26 @@ export default defineComponent({
 .palette-7800-label {
   font-size: 12px;
   margin-right: 2px;
+}
+
+/* The Draw row: as far under the cards as the cards are apart, its squares the size of the cards' colors. */
+.draw-values-7800 {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.draw-value-7800 {
+  width: 20px;
+  height: 20px;
+  border: 1px solid rgba(0, 0, 0, 0.4);
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.draw-value-7800-selected {
+  outline: 2px solid var(--v-primary-base, #1976d2);
+  outline-offset: 1px;
 }
 </style>

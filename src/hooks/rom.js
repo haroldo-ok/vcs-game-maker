@@ -1889,7 +1889,7 @@ export const buildRom = async () => {
   // An Atari 7800 project is built with 7800basic instead (see hooks/rom-7800.js).
   if (is7800(useConfigurationStorage().value)) {
     try {
-      return await build7800Rom(generate7800Code, () => B7800.graphicFiles || {});
+      return await build7800Rom(withGeneratorWarnings7800(generate7800Code), () => B7800.graphicFiles || {});
     } finally {
       buildInProgress.value = false;
       setEmulatorPaused(false);
@@ -3083,13 +3083,28 @@ const preview7800Xml = (steps) => {
     `<statement name="DO">${chain}</statement></block></xml>`;
 };
 const PREVIEW_7800_CONFIG = {showScore: false};
+// A 7800 program's making, its generator's warnings (what it left out or changed, see generators/b7800.js) put in the compile log.
+const withGeneratorWarnings7800 = (generate) => () => {
+  const source = generate();
+  (B7800.warnings || []).forEach((text) => appendCompileLog(text, 'warning'));
+  return source;
+};
+// The name line of a 7800 preview: the same block as the 2600's, on the screen's last row (a zone), over the map (the preview has no
+// score). None when the Options tab turns the names off.
+const previewNameSteps7800 = (name) => {
+  const config = useConfigurationStorage().value || {};
+  if (config.previewShowNames === false) return [];
+  const options = options7800Of(config);
+  const row = Math.floor(options.screenHeight / options.zoneHeight) - 1;
+  return [previewNameBlockXml(name) + `<value name="ROW"><shadow type="math_number"><field name="NUM">${row}</field></shadow></value>`];
+};
 
 export const buildBackgroundPreviewRom = (backgroundId, name) => {
   if (is7800(useConfigurationStorage().value)) {
     return buildPreviewRom({
       name: name ? `Background ${backgroundId} (${name})` : `Background ${backgroundId}`,
       configOverride: PREVIEW_7800_CONFIG,
-      xml: preview7800Xml([`<block type="background_set_select"><field name="VAR">${backgroundId}</field>`]),
+      xml: preview7800Xml([`<block type="background_set_select"><field name="VAR">${backgroundId}</field>`, ...previewNameSteps7800(name)]),
     });
   }
   // Both players hidden, so only the background shows.
@@ -3125,13 +3140,15 @@ export const buildScenePreviewRom = (table) => {
   const config = useConfigurationStorage().value || {};
   // The playfield offset areas of the scene move in the preview, as they do in a game (an event that works them while the scene is showing).
   const offsets = sceneTablesHaveOffsets([table]);
-  // A 7800 preview has only the sprites the scene names (no name row, no score).
+  // A 7800 preview has only the sprites the scene names (its name on the last row, no score).
   if (is7800(config)) {
+    const named = previewNameSteps7800(table.name);
     return buildPreviewRom({
       name: `Scene ${table.id}${table.name ? ` (${table.name})` : ''}`,
       configOverride: PREVIEW_7800_CONFIG,
       xml: '<xml xmlns="https://developers.google.com/blockly/xml"><block type="event_block"><field name="EVENT">system_start</field>' +
-        `<statement name="DO">${sceneBlocksXml(table, config, offsets)}</statement></block>${offsets ? triggerEventXml([table], config, false) : ''}</xml>`,
+        `<statement name="DO">${named.map((step) => step + '<next>').join('')}${sceneBlocksXml(table, config, offsets)}` +
+        `${named.map(() => '</next></block>').join('')}</statement></block>${offsets ? triggerEventXml([table], config, false) : ''}</xml>`,
     });
   }
   const hide = (player) => `<block type="sprite_player_set"><field name="PLAYER">${player}</field>` +
@@ -3172,6 +3189,7 @@ export const buildPlayerAnimationPreviewRom = (animationIndex, centerX, height, 
         set7800('y', Math.max(0, Math.round((options7800Of(projectConfig).screenHeight - (height || 8)) / 2))),
         `<block type="sprite_player_set_animation"><field name="PLAYER">0</field><field name="VAR">${animationIndex}</field>` +
           '<field name="RESTART">TRUE</field><field name="START">1</field><field name="LOOP">TRUE</field>',
+        ...previewNameSteps7800(name),
       ]),
     });
   }
@@ -3257,7 +3275,7 @@ const buildPreviewRom = async ({name, xml, titleScreen = false, configOverride =
           romOutdated.value = wasOutdated;
         }
       };
-      return await build7800PreviewRom(name, generate, () => B7800.graphicFiles || {});
+      return await build7800PreviewRom(name, withGeneratorWarnings7800(generate), () => B7800.graphicFiles || {});
     } finally {
       buildInProgress.value = false;
       setEmulatorPaused(false);
