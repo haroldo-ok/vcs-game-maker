@@ -165,7 +165,8 @@
         stellerator: 'js/stellerator-worker.js',
         gopher2600: 'js/gopher2600-worker.js',
         // The Atari 7800 (JS7800, GPL v2: public/js7800/LICENSE). Not a choice of the Emulator
-        // settings dialog: it runs while the project is a 7800 one (see setConsole below).
+        // settings dialog: it runs while the project is a 7800 one (see setConsole below), with the
+        // dialog's screen effects but the TV signal (see effectsBackend).
         js7800: 'js7800/js7800-worker.js',
       };
       const EMULATOR_SETTINGS_KEY = 'vcs-game-maker.emulatorSettings';
@@ -181,6 +182,8 @@
         scalingMode: 'none',
         fullscreenResolution: 'native',
         fullscreenScaling: 'qis',
+        // The 7800 emulator's palette (JS7800's, see tools/js7800/worker-entry.js): 3 is its default, Hot (dark).
+        palette7800: 3,
       };
       const readEmulatorSettings = () => {
         try {
@@ -257,12 +260,16 @@
       // (the browser scales it, sharply, by CSS); with effects they go through 6502.ts's WebGL
       // video driver, which draws into an off-screen canvas that is copied onto the visible one
       // - after the driver has drawn, in the same animation frame.
+      // The 7800's frames (JS7800, 320 pixels wide) go the same way, with every effect but the TV
+      // signal: 6502.ts's TV signal filter takes only frames 160 pixels wide.
+      const effectsBackend = () => activeEmulatorBackend() === 'stellerator' || activeEmulatorBackend() === 'js7800';
+      const tvSignalOf = () => (activeEmulatorBackend() === 'js7800' ? 'none' : emulatorSettings.tvEmulation);
       const stelleratorNeedsDriver = () => {
         const e = emulatorSettings;
         // Full screen always goes through the driver, so its resolution setting applies whether
         // or not any effect is on.
         return !!window.StelleratorVideo &&
-          (!!document.fullscreenElement || e.tvEmulation !== 'none' || e.phosphor > 0 || e.scanlines > 0 || e.gamma !== 1 || e.scalingMode !== 'none');
+          (!!document.fullscreenElement || tvSignalOf() !== 'none' || e.phosphor > 0 || e.scanlines > 0 || e.gamma !== 1 || e.scalingMode !== 'none');
       };
       let stelleratorDriver = null;
       let stelleratorDriverKey = '';
@@ -276,8 +283,8 @@
         stelleratorTargetSize = '';
       };
       // The same box as gopher2600's (see gopher2600SizeCanvas): the pixels of an NTSC picture.
-      const stelleratorSizeCanvas = (canvas, width, height) => {
-        canvas.style.width = Math.round(width * NTSC_CLOCK_ASPECT) + 'px';
+      const stelleratorSizeCanvas = (canvas, width, height, aspect) => {
+        canvas.style.width = Math.round(width * (aspect || NTSC_CLOCK_ASPECT)) + 'px';
         canvas.style.height = height + 'px';
       };
       const stelleratorDriverConfig = () => ({
@@ -287,10 +294,10 @@
           emulatorSettings.fullscreenScaling : emulatorSettings.scalingMode,
         phosphorLevel: emulatorSettings.phosphor,
         scanlineLevel: emulatorSettings.scanlines,
-        tvEmulation: emulatorSettings.tvEmulation,
+        tvEmulation: tvSignalOf(),
       });
       const drawStelleratorFrame = (canvas, message) => {
-        stelleratorSizeCanvas(canvas, message.width, message.height);
+        stelleratorSizeCanvas(canvas, message.width, message.height, message.aspect);
         if (!stelleratorNeedsDriver()) {
           closeStelleratorDriver();
           if (canvas.width !== message.width || canvas.height !== message.height) {
@@ -362,7 +369,7 @@
             break;
           case 'frame':
             if (!canvas) break;
-            if (activeEmulatorBackend() === 'stellerator') {
+            if (effectsBackend()) {
               drawStelleratorFrame(canvas, message);
               break;
             }
@@ -374,8 +381,8 @@
           case 'blank':
             if (!canvas) break;
             closeStelleratorDriver();
-            if (activeEmulatorBackend() === 'stellerator') {
-              stelleratorSizeCanvas(canvas, message.width, message.height);
+            if (effectsBackend()) {
+              stelleratorSizeCanvas(canvas, message.width, message.height, message.aspect);
               canvas.width = message.width;
               canvas.height = message.height;
             } else {
@@ -433,6 +440,7 @@
         gopher2600Worker.postMessage({type: 'setting', name: 'cpuAccuracy', value: emulatorSettings.cpuAccuracy});
         gopher2600Worker.postMessage({type: 'setting', name: 'debugOverlay', value: !!emulatorSettings.debugOverlay});
         gopher2600Worker.postMessage({type: 'setting', name: 'debugWatch', value: debugWatch});
+        gopher2600Worker.postMessage({type: 'setting', name: 'palette7800', value: emulatorSettings.palette7800});
         // A fatal trap shows up as an error event on the worker (rate-limited
         // below: a ROM that crashes the emulator every frame would otherwise
         // restart it in a tight loop).
@@ -484,6 +492,9 @@
         if (!!emulatorSettings.debugOverlay !== !!previous.debugOverlay) {
           gopher2600Worker.postMessage({type: 'setting', name: 'debugOverlay', value: !!emulatorSettings.debugOverlay});
         }
+        if (emulatorSettings.palette7800 !== previous.palette7800) {
+          gopher2600Worker.postMessage({type: 'setting', name: 'palette7800', value: emulatorSettings.palette7800});
+        }
         if (emulatorSettings.backend !== previous.backend) switchGopher2600Worker();
         // The next frame redraws with the new effects; a paused or idle emulator has none coming.
         stelleratorTargetSize = '';
@@ -504,6 +515,8 @@
         const wanted = gopher2600ConsoleChoice && name === '7800' ? '7800' : '2600';
         if (wanted === gopher2600Console) return;
         gopher2600Console = wanted;
+        // (The new console's frames are another size: the effects are drawn again at the canvas's size.)
+        stelleratorTargetSize = '';
         switchGopher2600Worker();
       };
       window.gopher2600.getEmulatorInfo = () => ({

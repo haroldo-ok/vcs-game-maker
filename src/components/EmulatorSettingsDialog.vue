@@ -16,6 +16,7 @@
       <v-card-title>Emulator Settings</v-card-title>
       <v-card-text class="emulator-settings-text">
         <v-select
+          v-if="!js7800"
           :value="settings.backend"
           :items="backendItems"
           label="Emulator"
@@ -24,20 +25,29 @@
           @change="(value) => update({backend: value})"
         />
         <v-select
+          v-if="js7800"
+          :value="settings.palette7800"
+          :items="palette7800Items"
+          label="Palette"
+          hint="The colors the 7800 emulator shows. The editors keep the colors of Hot (dark)."
+          persistent-hint
+          @change="(value) => update({palette7800: value})"
+        />
+        <v-select
+          v-if="stellerator && !js7800"
           :value="settings.tvEmulation"
           :items="tvItems"
           label="TV signal"
-          :disabled="!stellerator"
           @change="(value) => update({tvEmulation: value})"
         />
         <v-slider
+          v-if="effects"
           :value="Math.round(settings.phosphor * 100)"
           label="Phosphor glow"
           min="0"
           max="100"
           step="5"
           thumb-label
-          :disabled="!stellerator"
           hide-details
           class="emulator-settings-slider"
           @change="(value) => update({phosphor: value / 100})"
@@ -45,13 +55,13 @@
           <template v-slot:append>{{ Math.round(settings.phosphor * 100) }}%</template>
         </v-slider>
         <v-slider
+          v-if="effects"
           :value="Math.round(settings.scanlines * 100)"
           label="Scanlines"
           min="0"
           max="100"
           step="5"
           thumb-label
-          :disabled="!stellerator"
           hide-details
           class="emulator-settings-slider"
           @change="(value) => update({scanlines: value / 100})"
@@ -59,13 +69,13 @@
           <template v-slot:append>{{ Math.round(settings.scanlines * 100) }}%</template>
         </v-slider>
         <v-slider
+          v-if="effects"
           :value="settings.gamma"
           label="Gamma"
           min="0.5"
           max="2"
           step="0.05"
           thumb-label
-          :disabled="!stellerator"
           hide-details
           class="emulator-settings-slider"
           @change="(value) => update({gamma: value})"
@@ -73,40 +83,40 @@
           <template v-slot:append>{{ settings.gamma.toFixed(2) }}</template>
         </v-slider>
         <v-select
+          v-if="effects"
           :value="settings.scalingMode"
           :items="scalingItems"
           label="Scaling"
-          hint="Effects are drawn on the GPU and cost nothing while all are off. They apply to the 6502.ts emulator only."
+          hint="Effects are drawn on the GPU and cost nothing while all are off."
           persistent-hint
-          :disabled="!stellerator"
           @change="(value) => update({scalingMode: value})"
         />
         <v-select
+          v-if="effects"
           :value="settings.fullscreenResolution"
           :items="fullscreenResolutionItems"
           label="Full screen resolution"
           hint="The tallest picture full screen draws. A lower one is lighter on the GPU and is scaled up to the display."
           persistent-hint
-          :disabled="!stellerator"
           @change="(value) => update({fullscreenResolution: value})"
         />
         <v-select
+          v-if="effects"
           :value="settings.fullscreenScaling"
           :items="fullscreenScalingItems"
           label="Full screen scaling"
           hint="How the picture is scaled to the display in full screen."
           persistent-hint
-          :disabled="!stellerator"
           @change="(value) => update({fullscreenScaling: value})"
         />
 
         <v-select
+          v-if="stellerator && !js7800"
           :value="settings.cpuAccuracy"
           :items="accuracyItems"
           label="CPU accuracy"
           hint="Changing the accuracy restarts the running ROM. Cycle exact models every bus access; Instruction is about 15% faster."
           persistent-hint
-          :disabled="!stellerator"
           @change="(value) => update({cpuAccuracy: value})"
         />
       </v-card-text>
@@ -140,6 +150,18 @@ export default {
       backendItems: [
         {text: '6502.ts (fast, screen effects)', value: 'stellerator'},
         {text: 'gopher2600 (cycle-exact WebAssembly)', value: 'gopher2600'},
+      ],
+      // JS7800's palettes (see tools/js7800/worker-entry.js).
+      palette7800Items: [
+        {text: 'ProSystem default', value: 0},
+        {header: 'Dark'},
+        {text: 'Cool (dark)', value: 1},
+        {text: 'Warm (dark)', value: 2},
+        {text: 'Hot (dark, default)', value: 3},
+        {header: 'Light'},
+        {text: 'Cool (light)', value: 4},
+        {text: 'Warm (light)', value: 5},
+        {text: 'Hot (light)', value: 6},
       ],
       tvItems: [
         {text: 'Off (raw pixels)', value: 'none'},
@@ -177,6 +199,14 @@ export default {
     // The effects and accuracy belong to 6502.ts.
     stellerator() {
       return this.settings.backend === 'stellerator';
+    },
+    // The open project is a 7800 one: the 7800 emulator runs (there is no choice of emulator), with its palette and the effects but
+    // the TV signal (see public/index.html). The dialog shows only the settings of the emulator running.
+    js7800() {
+      return !!this.info && this.info.console === '7800';
+    },
+    effects() {
+      return this.stellerator || this.js7800;
     },
     backendNote() {
       return this.stellerator ?

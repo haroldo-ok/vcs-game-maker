@@ -7,7 +7,8 @@
 //   in:  {type: 'tick', timestamp}          one per display refresh; runs the frames that are due
 //        {type: 'call', name, args}         loadRom, powerOn, pressReset ... (see CALLS below)
 //        {type: 'key', code, down}          a keyboard press or release, mapped by setKeyMapping
-//        {type: 'setting', name, value}     none are used yet
+//        {type: 'setting', name, value}     palette7800: which of JS7800's palettes the picture is in (0 to 6, see
+//                                           Region.js: 0 ProSystem's, 1 to 3 Cool, Warm and Hot dark, 4 to 6 light)
 //   out: {type: 'ready'}, {type: 'tickDone'}, {type: 'blank', width, height, aspect},
 //        {type: 'frame', width, height, aspect, pixels}   RGBA, 320 pixels wide
 //        {type: 'audio', frequency, samples}              mono float32 in -1..1
@@ -350,6 +351,13 @@ const handle = (message) => {
     }
     case 'key':
       handleKey(message.code, message.down);
+      break;
+    case 'setting':
+      if (message.name === 'palette7800') {
+        const index = Number(message.value);
+        Region.setPaletteIndex(Number.isInteger(index) && index >= 0 && index <= 6 ? index : Region.getPaletteIndexDefault());
+        loadPalette();
+      }
       break;
   }
 };

@@ -36,8 +36,8 @@
       </template>
     </graphic-editor-toolbar>
 
-    <div class="tiles-7800-header">
-      <span class="text-subtitle-1">Tiles</span>
+    <div class="section-7800-header">
+      <span class="text-subtitle-1 section-7800-title">Tiles</span>
       <v-select
         class="tiles-7800-format"
         :value="format"
@@ -51,36 +51,46 @@
         <v-icon small left>mdi-plus</v-icon>Add tile
       </v-btn>
     </div>
-    <div class="tiles-7800">
-      <div
-        class="tile-7800-card tile-7800-empty"
+    <div class="tiles-7800" :style="{gridTemplateColumns: `repeat(auto-fill, ${tileCardWidth}px)`}">
+      <v-card
+        outlined
+        :ripple="false"
+        class="tile-7800-card"
         :class="{'tile-7800-selected': paintTileId === 0}"
         title="The Empty tile: paints no tile (erases)"
         @click="paintTileId = 0"
       >
-        <div class="tile-7800-label">Empty</div>
-        <div class="tile-7800-empty-box" :style="{width: `${tileBoxWidth * 2}px`, height: `${tileBoxHeight * 2}px`}" />
-      </div>
-      <div
+        <div class="tile-7800-header">
+          <span class="tile-7800-label">Empty</span>
+        </div>
+        <!-- (Framed as a tile's editor is, so the Empty tile is the size of the others.) -->
+        <v-sheet outlined rounded class="tile-7800-empty-frame" :style="{width: `${tileEditorWidth}px`}">
+          <div class="tile-7800-empty-box" :style="{paddingBottom: `${100 * tileBoxHeight / tileBoxWidth}%`}" />
+        </v-sheet>
+        <div class="tile-7800-note">Paints no tile: erases.</div>
+      </v-card>
+      <v-card
         v-for="(tile, index) in tiles"
         :key="tile.id"
+        outlined
+        :ripple="false"
         class="tile-7800-card"
         :class="{'tile-7800-selected': paintTileId === tile.id}"
         @click="paintTileId = tile.id"
       >
-        <div class="tile-7800-label">
-          Tile {{ index + 1 }}
+        <div class="tile-7800-header">
+          <span class="tile-7800-label">Tile {{ index + 1 }}</span>
           <v-btn
+            v-if="tiles.length > 1"
             icon
-            x-small
-            :disabled="tiles.length <= 1"
+            small
             title="Delete this tile (the maps lose it too)"
             @click.stop="handleDeleteTile(tile)"
           >
-            <v-icon x-small>mdi-delete</v-icon>
+            <v-icon small>mdi-delete</v-icon>
           </v-btn>
         </div>
-        <div :style="{width: `${tileEditorWidth}px`}">
+        <div class="tile-7800-editor" :style="{width: `${tileEditorWidth}px`}">
           <pixel-editor
             :ref="`tileEditor_${tile.id}`"
             :width="tileWidth"
@@ -119,16 +129,16 @@
             @change="(solid) => handleSetTileField(tile, 'solid', !!solid)"
           />
         </div>
-      </div>
+      </v-card>
     </div>
 
-    <div class="tiles-7800-header maps-7800-header">
-      <span class="text-subtitle-1">Maps</span>
+    <div class="section-7800-header maps-7800-header">
+      <span class="text-subtitle-1 section-7800-title">Maps</span>
       <v-btn small @click="handleAddMap">
         <v-icon small left>mdi-plus</v-icon>Add map
       </v-btn>
     </div>
-    <div v-for="background in backgrounds" :key="background.id" class="map-7800-card">
+    <v-card v-for="background in backgrounds" :key="background.id" outlined :ripple="false" class="map-7800-card">
       <div class="map-7800-controls">
         <v-text-field
           class="map-7800-name"
@@ -160,30 +170,33 @@
           hide-details
           @change="(value) => handleResize(background, background.map7800.width, value)"
         />
+        <v-spacer />
         <v-btn
+          v-if="backgrounds.length > 1"
           icon
           small
-          :disabled="backgrounds.length <= 1"
           title="Delete this map"
           @click="handleDeleteMap(background)"
         >
           <v-icon small>mdi-delete</v-icon>
         </v-btn>
       </div>
-      <tile-map-canvas
-        :map="background.map7800"
-        :tile-colors="tilePictures"
-        :cell-width="tileBoxWidth"
-        :cell-height="tileBoxHeight"
-        :paint-tile="paintTileId"
-        :screen-width="screenColumns"
-        :screen-height="screenRows"
-        :show-grid="showPixelGrid"
-        @paint="(cell) => handlePaint(background, cell)"
-        @pick="(cell) => handlePick(background, cell)"
-        @stroke-end="strokeKey = null"
-      />
-    </div>
+      <div class="map-7800-canvas">
+        <tile-map-canvas
+          :map="background.map7800"
+          :tile-colors="tilePictures"
+          :cell-width="tileBoxWidth"
+          :cell-height="tileBoxHeight"
+          :paint-tile="paintTileId"
+          :screen-width="screenColumns"
+          :screen-height="screenRows"
+          :show-grid="showPixelGrid"
+          @paint="(cell) => handlePaint(background, cell)"
+          @pick="(cell) => handlePick(background, cell)"
+          @stroke-end="strokeKey = null"
+        />
+      </div>
+    </v-card>
   </div>
 </template>
 
@@ -257,6 +270,8 @@ export default defineComponent({
     const tileBoxHeight = computed(() => zoneHeight.value * zoom.value);
     const tileBoxWidth = computed(() => Math.round(tileBoxHeight.value * tileAspect.value));
     const tileEditorWidth = computed(() => tileBoxWidth.value * 4);
+    // A tile card: as wide as the tile's editor, at least as wide as its controls, with the card's padding (12px each side).
+    const tileCardWidth = computed(() => Math.max(tileEditorWidth.value, 132) + 24);
     const showPixelGrid = ref(true);
 
     // Drawing in the tiles: the number to draw with, its color in each tile; the tile being drawn in (for the toolbar).
@@ -367,7 +382,7 @@ export default defineComponent({
     });
 
     return {
-      tiles, backgrounds, format, formatItems, tileWidth, zoneHeight, paletteItems, tilePalette, zoom, tileAspect, tileBoxWidth, tileBoxHeight, tileEditorWidth,
+      tiles, backgrounds, format, formatItems, tileWidth, zoneHeight, paletteItems, tilePalette, zoom, tileAspect, tileBoxWidth, tileBoxHeight, tileEditorWidth, tileCardWidth,
       showPixelGrid, drawValue, indexColors, drawColor, cellColors, normalizer, activeTileId, activeEditor, activeTile, handleActivate,
       tilePictures, paintTileId, strokeKey, save, handleSetFormat, handleAddTile, handleDeleteTile, handleSetTileField, handlePaint,
       handlePick, handleResize, handleSetBackgroundName, handleAddMap, handleDeleteMap,
@@ -380,86 +395,121 @@ export default defineComponent({
 </script>
 
 <style scoped>
-.tiles-7800-header {
+/* The headers of the Tiles and Maps sections: the title, then its controls, on one line. */
+.section-7800-header {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 16px;
-  margin: 12px 0 8px;
+  margin: 16px 0 12px;
+}
+
+.section-7800-title {
+  min-width: 48px;
+  line-height: 32px;
 }
 
 .tiles-7800-format {
-  max-width: 320px;
+  flex: 0 1 320px;
 }
 
 .maps-7800-header {
-  margin-top: 20px;
+  margin-top: 24px;
 }
 
+/* The tiles: cards of one size, in rows. */
 .tiles-7800 {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
+  display: grid;
+  gap: 12px;
 }
 
 .tile-7800-card {
-  border: 1px solid rgba(0, 0, 0, 0.2);
-  border-radius: 6px;
-  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 12px 12px;
   cursor: pointer;
 }
 
-.tile-7800-selected {
+.tile-7800-card.tile-7800-selected {
   border-color: var(--v-primary-base, #1976d2);
-  outline: 2px solid var(--v-primary-base, #1976d2);
+  box-shadow: 0 0 0 1px var(--v-primary-base, #1976d2);
 }
 
-.tile-7800-label {
+.tile-7800-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  font-size: 12px;
+  min-height: 28px;
   margin-bottom: 4px;
+}
+
+.tile-7800-label {
+  font-size: 0.75rem;
+  font-family: monospace;
+  opacity: 0.75;
+}
+
+.tile-7800-editor {
+  margin: 0 auto;
+}
+
+/* The pixel editor's card: 16px of padding at the sides and top, 8px at the bottom. */
+.tile-7800-empty-frame {
+  margin: 0 auto;
+  padding: 16px 16px 8px;
 }
 
 .tile-7800-empty-box {
   background: repeating-conic-gradient(#444 0% 25%, #222 0% 50%) 50% / 12px 12px;
 }
 
-.tile-7800-controls {
-  width: 120px;
+.tile-7800-note {
+  margin-top: 12px;
+  font-size: 0.75rem;
+  opacity: 0.6;
 }
 
+.tile-7800-controls {
+  margin-top: 16px;
+}
+
+.tile-7800-controls .v-input--checkbox {
+  margin-top: 8px;
+}
+
+/* A map: its name and size on one line, the delete button at the end, then the map. */
 .map-7800-card {
-  border: 1px solid rgba(0, 0, 0, 0.2);
-  border-radius: 6px;
-  padding: 8px;
-  margin-bottom: 12px;
+  padding: 12px 16px 16px;
+  margin-bottom: 16px;
 }
 
 .map-7800-controls {
   display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 8px;
+  align-items: flex-end;
+  gap: 16px;
+  margin-bottom: 12px;
 }
 
 .map-7800-name {
-  max-width: 220px;
+  flex: 0 1 240px;
 }
 
 .map-7800-size {
-  max-width: 110px;
+  flex: 0 0 110px;
+}
+
+.map-7800-canvas {
+  overflow-x: auto;
 }
 
 .draw-values-7800 {
   display: flex;
   align-items: center;
-  gap: 4px;
-  margin-top: 4px;
+  gap: 6px;
+  margin-top: 8px;
 }
 
 .palette-7800-label {
-  font-size: 12px;
+  font-size: 0.75rem;
   margin-right: 4px;
 }
 
@@ -467,10 +517,12 @@ export default defineComponent({
   width: 20px;
   height: 20px;
   border: 1px solid rgba(0, 0, 0, 0.4);
+  border-radius: 2px;
   cursor: pointer;
 }
 
 .draw-value-7800-selected {
   outline: 2px solid var(--v-primary-base, #1976d2);
+  outline-offset: 1px;
 }
 </style>

@@ -71,6 +71,8 @@ B7800.init = function(workspace) {
   // A disabled block, and the blocks inside one, make no code, and the scans below do not see them.
   this.workspace = workspace;
   this.enabledBlocks = workspace.getAllBlocks(false).filter((block) => block.isEnabled() && !block.getInheritedDisabled());
+  // A project with no blocks yet plays the 2600's starting game (see emptyProjectStart).
+  this.emptyProject = !this.enabledBlocks.length;
   // Blocks the 7800 does not have yet (those of a project made for the 2600, say): all named at once, by their text on the workspace.
   const missing = new Map();
   this.enabledBlocks.forEach((block) => {
@@ -350,9 +352,15 @@ B7800.finish = function(code) {
   })));
   const userNames = this.workspace.getAllVariables().filter((variable) => named.has(variable.getId()))
       .map((variable) => this.variableName(variable.getId()));
+  // (A project with no blocks shows Player 0, Player 1 and the first background, as a new 2600 project does.)
+  if (this.emptyProject) {
+    this.spritesUsed.add(0).add(1);
+    this.bg.used = true;
+  }
   // (Made before the dims: its lines ask for the variables they use.)
   const background = this.backgroundProgram();
   const sprites = this.spriteProgram();
+  const emptyStart = this.emptyProject ? this.emptyProjectStart() : [];
   const chars = this.characterGraphics();
   const score = this.scoreProgram(chars ? chars.digitBase : 0);
   const text = this.textProgram(chars ? chars.glyphBase : 0);
@@ -399,11 +407,12 @@ B7800.finish = function(code) {
     ...(sprites ? sprites.graphics : []),
     '',
     ...keypadSetup,
-    'BACKGRND = $00',
+    `BACKGRND = $${this.emptyProject ? 'C4' : '00'}`,
     // (The palettes: the sprites', the tiles' and the score's.)
     ...(sprites || chars ? palettes7800Of(this.config).flatMap((palette, p) => palette.map((color, c) =>
       `P${p}C${c + 1} = $${color.toString(16).toUpperCase().padStart(2, '0')}`)) : []),
     ...(sprites ? sprites.setup : []),
+    ...emptyStart,
     ...(chars ? [`characterset ${chars.name}`] : []),
     ...score.setup,
     ...(text ? text.setup : []),
@@ -449,6 +458,19 @@ B7800.finish = function(code) {
     '',
   ].join('\n');
   return normalize(this.resolveObjectSlots(program)) + '\n';
+};
+
+// The start of a project with no blocks, the 2600's starting game: the green background ($C4, see BACKGRND), the first background
+// (its border of the white starting tile, see utils/tiles-7800.js), Player 0 (palette 0, red) and Player 1 (palette 1, blue) where a
+// new 2600 project has them: x 75, the bottom of Player 0 on line 150 and of Player 1 on line 50, running animation 0.
+B7800.emptyProjectStart = function() {
+  const height = ((this.spriteGraphicsMade && this.spriteGraphicsMade.animations[0]) || {height: 0}).height;
+  const at = (table, index) => `${this.devVar(table)}[${index}]`;
+  return [
+    `${at('_sprx', 0)} = 75`, `${at('_spry', 0)} = ${Math.max(0, 150 - height)}`,
+    `${at('_sprx', 1)} = 75`, `${at('_spry', 1)} = ${Math.max(0, 50 - height)}`, `${at('_sprp', 1)} = 1`,
+    `${this.devVar('_bgnew')} = 1`, 'gosub _bgselect',
+  ];
 };
 
 // The 8-way direction of a joystick by its pressed directions (up 1, down 2, left 4, right 8): 0 up, 1 up-right ... 7 up-left, 255 none.

@@ -45,13 +45,21 @@ export const solidBlockTile = (id, format, zoneHeight) => ({
   solid: true,
 });
 
+// The tile a project starts with: in 160A white (palette 7's color 3), as the 2600's starting playfield is; in the other formats the
+// solid block above.
+const startingTile = (id, format, zoneHeight) => (format === '160A' ? {
+  ...solidBlockTile(id, format, zoneHeight),
+  pixels: fitTilePixels([], tileWidthOf(format), zoneHeight).map((row) => row.map(() => 3)),
+  palette7800: 7,
+} : solidBlockTile(id, format, zoneHeight));
+
 // An empty map, or one with a border of the tile (the starting map: like the 2600's starting playfield, walls on the left, right and top
-// and a floor).
+// and a floor two rows deep).
 export const emptyMap = (width, height, borderTile = 0) => ({
   width,
   height,
   cells: Array.from({length: height}, (_, y) => Array.from({length: width}, (__, x) =>
-    (borderTile && (y === 0 || y === height - 1 || x === 0 || x === width - 1) ? borderTile : 0))),
+    (borderTile && (y === 0 || y >= height - 2 || x === 0 || x === width - 1) ? borderTile : 0))),
 });
 
 // A map of another size: the cells kept from the top left, new ones empty.
@@ -89,7 +97,7 @@ export const ensureTiles7800 = (data, options, scoreShown) => {
   const format = tileFormatOf(data, options.displayMode);
   const width = tileWidthOf(format);
   if (!Array.isArray(data.tiles7800) || !data.tiles7800.length) {
-    data.tiles7800 = [solidBlockTile(1, format, options.zoneHeight)];
+    data.tiles7800 = [startingTile(1, format, options.zoneHeight)];
   }
   data.tiles7800.forEach((tile, i) => {
     if (!(tile.id > 0)) tile.id = Math.max(0, ...data.tiles7800.map((other) => other.id || 0)) + 1;
