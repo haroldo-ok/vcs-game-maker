@@ -2,6 +2,7 @@ import * as Blockly from 'blockly/core';
 
 import {SOUND_ICON} from './icon';
 import {useConfigurationStorage} from '../hooks/project';
+import {is7800} from '../utils/console';
 
 /*
 0 No sound (silent).
@@ -61,7 +62,8 @@ export const DPC_PLUS_CHANNEL_OPTIONS = [
 // so it has channels 0 and 1 only; a block set to 2 or 3 shows channel 0, as on the standard kernel).
 export const dpcPlusChipOn = () => {
   const config = (useConfigurationStorage() && useConfigurationStorage().value) || {};
-  return config.kernel === 'dpcplus' && !config.pxe && config.enableDpcPlusAudio !== false;
+  // (Not on the Atari 7800, which has the TIA's two channels.)
+  return config.kernel === 'dpcplus' && !config.pxe && config.enableDpcPlusAudio !== false && !is7800(config);
 };
 
 // The channel choices of a sound block or a Music tab track.

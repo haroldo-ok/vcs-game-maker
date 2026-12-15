@@ -25,13 +25,13 @@ const SCL = 0x08;
 
 let chipPromise = null;
 
-// Loads the chip once: the Go runtime's glue and the wasm next to the worker.
-const loadChip = () => {
+// Loads the chip once: the Go runtime's glue and the wasm, in the folder `base` (from the worker's: next to it when empty).
+const loadChip = (base = '') => {
   if (chipPromise) return chipPromise;
   chipPromise = (async () => {
-    self.importScripts('wasm_exec.js');
+    self.importScripts(base + 'wasm_exec.js');
     const go = new self.Go();
-    const {instance} = await WebAssembly.instantiateStreaming(fetch('speakjet.wasm'), go.importObject);
+    const {instance} = await WebAssembly.instantiateStreaming(fetch(base + 'speakjet.wasm'), go.importObject);
     go.run(instance);
     if (!self.speakjetChip) throw new Error(LOAD_ERROR);
     return self.speakjetChip;
@@ -42,8 +42,10 @@ const loadChip = () => {
   return chipPromise;
 };
 
-// One AtariVox: feed() it the program's writes, flush() it at the end of every frame and render() the speech that is due.
-const createAtariVox = () => {
+// One AtariVox: feed() it the program's writes, flush() it at the end of every frame and render() the speech that is due. cyclesPerBit: the
+// CPU cycles of a bit at 19200 baud by the clock the write cycles are counted in (the 2600's 62; the Atari 7800's CPU is 1.5 times as fast,
+// see tools/js7800/worker-entry.js). chipBase: the folder of the chip's files from the worker's (see loadChip).
+const createAtariVox = ({cyclesPerBit = CYCLES_PER_BIT, chipBase = ''} = {}) => {
   const vox = {
     chip: null,
     // The line: SWACNT bit 0 (output), the last SWCHA written, and the edges of the level with the cycle they came at.
@@ -121,20 +123,20 @@ const createAtariVox = () => {
         if (!next) break;
         vox.start = next.cycle;
       }
-      const stopMiddle = vox.start + CYCLES_PER_BIT * 9.5;
+      const stopMiddle = vox.start + cyclesPerBit * 9.5;
       if (now < stopMiddle) break;
       let byte = 0;
       for (let bit = 0; bit < 8; bit++) {
-        if (levelAt(vox.start + CYCLES_PER_BIT * (1.5 + bit))) byte |= 1 << bit;
+        if (levelAt(vox.start + cyclesPerBit * (1.5 + bit))) byte |= 1 << bit;
       }
       // A low that ends before the middle of its bit is a glitch (the chip's input does not take it for a start bit).
-      if (levelAt(vox.start + CYCLES_PER_BIT / 2) !== 0) {
-        vox.consumed = vox.start + CYCLES_PER_BIT / 2;
+      if (levelAt(vox.start + cyclesPerBit / 2) !== 0) {
+        vox.consumed = vox.start + cyclesPerBit / 2;
         vox.start = null;
         continue;
       }
       const framed = levelAt(vox.start) === 0 && levelAt(stopMiddle) === 1;
-      vox.consumed = vox.start + CYCLES_PER_BIT * 9;
+      vox.consumed = vox.start + cyclesPerBit * 9;
       vox.start = null;
       if (framed) command(byte);
     }
@@ -263,7 +265,7 @@ const createAtariVox = () => {
     // End of a frame: bytes that finished since the last write are decoded now.
     flush: (cycle) => decode(cycle),
     attach: async () => {
-      vox.chip = await loadChip();
+      vox.chip = await loadChip(chipBase);
       vox.waiting.forEach(([code, data]) => vox.chip.write(code, data));
       vox.waiting = [];
       vox.ready = !vox.chip.bufferHalfFull();

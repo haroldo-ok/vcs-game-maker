@@ -26,6 +26,8 @@ import installBackground from './b7800/background';
 import installSolid from './b7800/solid';
 import installScore from './b7800/score';
 import installText from './b7800/text';
+import installSound from './b7800/sound';
+import installSpeech from './b7800/speech';
 
 const B7800 = new Blockly.Generator('B7800');
 B7800.addReservedWords(RESERVED_NAMES_7800.join(','));
@@ -147,6 +149,10 @@ B7800.init = function(workspace) {
   this.textShown = new Set();
   this.textColorUsed = false;
   this.textDataMade = null;
+  // What plays sound (see b7800/sound.js).
+  this.soundScan();
+  // What the AtariVox says and keeps (see b7800/speech.js; after the sound, as it reads the music).
+  this.speechScan();
   this.warnings = [];
 };
 
@@ -350,12 +356,16 @@ B7800.finish = function(code) {
   const chars = this.characterGraphics();
   const score = this.scoreProgram(chars ? chars.digitBase : 0);
   const text = this.textProgram(chars ? chars.glyphBase : 0);
+  const sound = this.soundProgram();
+  const speech = this.speechProgram();
   this.graphicFiles = {...(chars ? chars.files : {}), ...(sprites ? sprites.files : {})};
-  const common = [this.commonGameLogic(), ...(sprites ? sprites.common : [])].join('\n');
+  const common = [this.commonGameLogic(), ...(sprites ? sprites.common : []), ...this.soundFrameLines(), ...this.speechFrameLines()].join('\n');
   const subroutines = [...this.subroutines.entries()].map(([name, lines]) => [`@${name}`, lines, 'return'].join('\n'));
   if (background) subroutines.push(background.subroutines);
   subroutines.push(score.subroutines);
   if (text) subroutines.push(text.subroutines);
+  if (sound) subroutines.push(sound.subroutines);
+  if (speech) subroutines.push(speech.subroutines);
   if (sprites) subroutines.push(sprites.subroutines.join('\n'));
   const functions = [...this.functions.values()];
   for (let i = this.preambleSlotsUsed; i > 0; i--) this.devVar(`_pv${i - 1}`);
@@ -366,6 +376,8 @@ B7800.finish = function(code) {
   if (this.direction8.size) tables.push(['data _joydir8table', JOY_DIR8_TABLE.join(', '), 'end'].join('\n'));
   if (background) tables.push(background.asmTables);
   if (text) tables.push(text.asmTables);
+  if (sound) tables.push(sound.asmTables);
+  if (speech && speech.asmTables) tables.push(speech.asmTables);
   const titleUpdate = this.eventCode('title_update');
   const options = this.options;
   const keypadSetup = [...this.keypadsUsed].sort().map((port) => `changecontrol ${port} keypad`);
@@ -374,6 +386,7 @@ B7800.finish = function(code) {
     `set romsize ${options.romSize}`,
     `set zoneheight ${options.zoneHeight}`,
     `set screenheight ${options.screenHeight}`,
+    ...(speech ? speech.options : []),
     // (The tiles and the score's digits are characters 2 bytes wide: before displaymode, which reads it.)
     ...(chars ? ['set doublewide on'] : []),
     `displaymode ${options.displayMode}`,
@@ -394,6 +407,7 @@ B7800.finish = function(code) {
     ...(chars ? [`characterset ${chars.name}`] : []),
     ...score.setup,
     ...(text ? text.setup : []),
+    ...(sound ? sound.setup : []),
     '',
     'rem Event: system_start.',
     this.eventCode('system_start'),
@@ -453,6 +467,8 @@ installBackground(Blockly, B7800);
 installSolid(Blockly, B7800);
 installScore(Blockly, B7800);
 installText(Blockly, B7800);
+installSound(Blockly, B7800);
+installSpeech(Blockly, B7800);
 
 // Whether a 7800 project has the block (it has code here): the toolbox of a 7800 project shows only these (see filterToolboxFor7800).
 export const supports7800 = (type) => typeof B7800.forBlock[type] === 'function';

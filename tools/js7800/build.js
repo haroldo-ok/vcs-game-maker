@@ -30,6 +30,28 @@ const STUBS = [
   {match: /[\\/]prosystem[\\/]ProSystemDat\.js$/, file: 'ProSystemDat.js'},
 ];
 
+// Small changes to the core, made as it is bundled (each must find its text, or the build stops): the AtariVox of worker-entry.js sees the
+// program's writes to SWCHA and CTLSWA with the CPU cycle they come at, and changes what a read of SWCHA shows (the speech chip's READY line
+// and the memory's data line); the TIA's sound registers can be read (for the tests' tiaSound call).
+const PATCHES = [
+  {file: /[\\/]prosystem[\\/]Tia\.js$/, edits: [
+    ['export {', 'function GetSoundRegisters() {\n  return [...tia_audc, ...tia_audf, ...tia_audv];\n}\n\nexport {\n  GetSoundRegisters,'],
+  ]},
+  {file: /[\\/]prosystem[\\/]Riot\.js$/, edits: [
+    ['export {', 'function GetCycles() {\n  return riot_cycles;\n}\n\nexport {\n  GetCycles,'],
+  ]},
+  {file: /[\\/]prosystem[\\/]Memory\.js$/, edits: [
+    ['function memory_FoldMirror(address) {', 'var memory_port_hook = null;\nfunction SetPortHook(hook) {\n  memory_port_hook = hook;\n}\n\n' +
+      'function memory_FoldMirror(address) {'],
+    ['  var data = memory_ReadBus(address);\n', '  var data = memory_ReadBus(address);\n' +
+      '  if (address == SWCHA && memory_port_hook) {\n    memory_SyncRiot();\n    data = memory_port_hook.read(data) & 0xFF;\n  }\n'],
+    ['  } else if (address >= TIM1T && address <= (T1024T | 0x8)) {\n    memory_SyncRiot();\n  }\n',
+      '  } else if (address >= TIM1T && address <= (T1024T | 0x8)) {\n    memory_SyncRiot();\n  } else if ((address == SWCHA || address == SWCHA + 1) && ' +
+      'memory_port_hook) {\n    memory_SyncRiot();\n    memory_port_hook.write(address - SWCHA, data & 0xFF, Riot.GetCycles());\n  }\n'],
+    ['export {', 'export {\n  SetPortHook,'],
+  ]},
+];
+
 const js7800Plugin = {
   name: 'js7800',
   setup(build) {
@@ -41,6 +63,18 @@ const js7800Plugin = {
       const full = path.resolve(args.resolveDir, args.path);
       const stub = STUBS.find((entry) => entry.match.test(full));
       return stub ? {path: path.join(__dirname, 'stubs', stub.file)} : undefined;
+    });
+    // The core files that are changed (see PATCHES).
+    build.onLoad({filter: /[\\/]prosystem[\\/](Riot|Memory|Tia)\.js$/}, (args) => {
+      const patch = PATCHES.find((entry) => entry.file.test(args.path));
+      if (!patch) return undefined;
+      let text = fs.readFileSync(args.path, 'utf8').replace(/\r\n/g, '\n');
+      patch.edits.forEach(([from, to]) => {
+        const at = text.indexOf(from);
+        if (at === -1 || text.indexOf(from, at + 1) !== -1) throw new Error(`${path.basename(args.path)}: the text to change is not there once: ${from}`);
+        text = text.replace(from, to);
+      });
+      return {contents: text, loader: 'js'};
     });
     // The palettes are imported as data URLs (Palette.FromBase64 reads what follows the comma).
     build.onLoad({filter: /\.pal$/}, (args) => ({

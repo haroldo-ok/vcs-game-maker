@@ -31,7 +31,7 @@ export const MAX_PITCH_TABLE_FRAMES = 255;
 
 // Mirrors ARPEGGIO_PHASE_SEQUENCES in utils/sound-preview.js and generators/bbasic/music.js (by ARPEGGIO_RANGE_* index in
 // blocks/soundfx.js).
-const ARPEGGIO_PHASE_SEQUENCES = [
+export const ARPEGGIO_PHASE_SEQUENCES = [
   ['base', 'alt'],
   ['alt', 'base'],
   ['base', 'alt', 'upBase', 'upAlt'],

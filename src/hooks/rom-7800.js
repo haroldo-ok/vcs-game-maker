@@ -76,7 +76,11 @@ export const build7800Rom = async (generate, graphicFiles = () => ({})) => {
   }
   try {
     applyEmulatorConsole(config);
-    withGopher2600((gopher2600) => gopher2600.loadRom(result.output, 'NTSC'));
+    withGopher2600((gopher2600) => {
+      // (The AtariVox option plugs one into the emulator, as on the 2600: see tools/js7800/worker-entry.js.)
+      if (typeof gopher2600.setAtariVoxRequired === 'function') gopher2600.setAtariVoxRequired(!!config.enableAtariVox);
+      gopher2600.loadRom(result.output, 'NTSC');
+    });
     recordLoadedRomForRecovery(result.output, 'NTSC');
   } catch (previewError) {
     console.error('JS7800: failed to load the compiled ROM into the preview emulator (the ROM itself built):', previewError);

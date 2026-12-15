@@ -1,6 +1,7 @@
 'use strict';
 
 import {isPxe} from '../../utils/pxe';
+import {is7800} from '../../utils/console';
 import {SUBROUTINE_END_MARK, subroutineEndLabel} from './return-kind';
 import {chipNoteRegister, collectChipChannels, createDpcPlusAudioPlan} from './dpcplus-audio';
 import {chunk} from 'lodash';
@@ -550,7 +551,9 @@ export const resolveNotePlayedInstruments = (workspace) => {
   });
   // The AtariVox instruments (sound effects of the SpeakJet chip) that a note of any song uses are watched too: the music is silent for the
   // console at their notes and the program says the effect (see generateAvoxInstrumentChecks in speech.js), when the AtariVox is on.
-  if (((configurationStorage && configurationStorage.value) || {}).enableAtariVox && !isPxe((configurationStorage && configurationStorage.value) || {})) {
+  const watchConfig = (configurationStorage && configurationStorage.value) || {};
+  // (A project for the 7800 is never PXE: the Kernel field is the 2600's.)
+  if (watchConfig.enableAtariVox && (!isPxe(watchConfig) || is7800(watchConfig))) {
     const avoxIds = new Set(processSoundEffectsStorageDefaults(useSoundEffectsStorage()).soundEffects
         .filter((soundEffect) => soundEffect.isAtariVox).map((soundEffect) => `${soundEffect.id}`));
     if (avoxIds.size) {
@@ -991,8 +994,10 @@ export const songUnits = (song) => {
 // where in a sequence it's referenced, which is exactly what makes reusing
 // it safe.
 // lane: the lane of the clip the pattern plays from (the channel of its rows set to "Any (lane)").
-const flattenPatternEvents = (song, pattern, channels, soundEffects, config = {}, notePlayedIndexById = new Map(),
-    channelHasEnvelopeOverride = null, lane = 0) => {
+// whole: the events as they are, not cut to the length a duration byte holds (the Atari 7800's player, generators/b7800/sound.js, plays
+// each note's envelope over the whole note); the first event of each note then has noteStart set.
+export const flattenPatternEvents = (song, pattern, channels, soundEffects, config = {}, notePlayedIndexById = new Map(),
+    channelHasEnvelopeOverride = null, lane = 0, whole = false) => {
   const perChannel = {};
   channels.forEach((channel) => {
     perChannel[channel] = [];
@@ -1084,6 +1089,11 @@ const flattenPatternEvents = (song, pattern, channels, soundEffects, config = {}
   };
   // Pushes the events of one note (or of frames offset to offset + frames of it, when another note cut it short and it carries on).
   const pushNote = (channel, note, frames, offset = 0, totalFrames = frames) => {
+    const first = perChannel[channel].length;
+    pushNoteEvents(channel, note, frames, offset, totalFrames);
+    if (offset === 0 && perChannel[channel].length > first) perChannel[channel][first].noteStart = true;
+  };
+  const pushNoteEvents = (channel, note, frames, offset, totalFrames) => {
     if (!note.bakeSound) {
       pushEvent(channel, note.audv, note.audc, note.audf, frames, note.envelope, note.arpeggioSpeed,
           note.arpeggioInterval, note.arpeggioRange, note.notePlayedIndex, note.envelopeAttack, note.envelopeDecay,
@@ -1346,6 +1356,7 @@ const flattenPatternEvents = (song, pattern, channels, soundEffects, config = {}
     }
   });
 
+  if (whole) return perChannel;
   // A duration byte holds up to MAX_EVENT_FRAMES: expand each (now fully merged) event longer than that into consecutive events of
   // that length, done as this one final pass so a long merged run gets the fewest possible chunks. Only the LAST chunk of a note that got
   // split keeps the envelope flag - a long held note split into several chunks should only apply its envelope once, right before it
@@ -1558,7 +1569,7 @@ const eventsToPages = (events, getInstrumentIndex, chip) => {
 // A song's clips as the build plays them (allClips: songClips of the song): each with its pattern, the key of its unit (see songUnits), how
 // many times the whole pattern plays (capped at MAX_SEQ_REPEAT_COUNT, 16: the runtime repeat counter is a nibble, see musicSeqRepeatVarName)
 // and the key of the part a clip cut short plays after that.
-const songPlayedClips = (song, allClips) => allClips
+export const songPlayedClips = (song, allClips) => allClips
     .map((clip, sourceIndex) => ({...clip, sourceIndex, count: Math.min(MAX_SEQ_REPEAT_COUNT, clip.count),
       pattern: (song.patterns || []).find(({id: pid}) => `${pid}` === `${clip.patternId}`)}))
     .filter(({pattern}) => pattern)
@@ -1571,7 +1582,7 @@ const songPlayedClips = (song, allClips) => allClips
 // When each clip of a song plays and what each channel plays (the units of its clips, by key, and rests between them, by frames), from the
 // frames each unit takes (unitFrames) and the channels where each has notes (unitNotes); clips from songPlayedClips, placed when the song has
 // placed clips (not a song made before the playlist).
-const songChannelLists = (song, id, clips, placed, channels, unitFrames, unitNotes) => {
+export const songChannelLists = (song, id, clips, placed, channels, unitFrames, unitNotes) => {
   // When each clip plays, in frames from the start of the song: a placed clip at its start (steps of the song's tempo), one of a song made
   // before the playlist right after the one before it (by the frames the patterns really take, so the song plays as it did).
   const stepFrames = (30 / (Number(song.tempo) || 120)) * framesPerSecond();

@@ -93,6 +93,14 @@
             hint="The palette the Show text blocks draw letters in (its color 1; the Text color blocks change that color)."
             persistent-hint
           />
+          <v-checkbox
+            v-model="configurationState.enableAtariVox"
+            @change="handleChangeConfiguration"
+            label="AtariVox in the Player 2 port"
+            hint="Builds in the AtariVox blocks and instruments (speech, sound, memory chip on the Player 2 port) and plugs one into the emulator. The Player 2 joystick can't be used."
+            persistent-hint
+            class="option-switch"
+          />
         </div>
       </template>
 

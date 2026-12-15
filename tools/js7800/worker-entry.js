@@ -11,6 +11,7 @@
 //   out: {type: 'ready'}, {type: 'tickDone'}, {type: 'blank', width, height, aspect},
 //        {type: 'frame', width, height, aspect, pixels}   RGBA, 320 pixels wide
 //        {type: 'audio', frequency, samples}              mono float32 in -1..1
+//        {type: 'auxaudio', frequency, samples}           the AtariVox's speech, as the 2600 workers send it
 //        {type: 'peek', id, values}                       the bytes a peek call asked for
 //
 // aspect is how wide a pixel is shown, over how tall: a 7800 pixel (320 to a line) is half a TIA
@@ -30,7 +31,10 @@ import * as Region from 'js7800/prosystem/Region.js';
 import * as Maria from 'js7800/prosystem/Maria.js';
 import * as Sound from 'js7800/prosystem/Sound.js';
 import * as Memory from 'js7800/prosystem/Memory.js';
+import * as Riot from 'js7800/prosystem/Riot.js';
+import * as Tia from 'js7800/prosystem/Tia.js';
 import {hooks as audioHooks} from './stubs/audio.js';
+import {createAtariVox} from '../stellerator/atarivox.js';
 
 const WIDTH = 320;
 const HEIGHT = 240;
@@ -52,6 +56,9 @@ const INPUT = {
   reset: 12, select: 13, pause: 14, leftDifficulty: 15, rightDifficulty: 16,
 };
 const PORT_OFFSET = {left: 0, right: 6};
+// A bit at 19200 baud in the CPU cycles the core counts (its RIOT's clock, 1.79 MHz): 7800basic's speech driver waits 1.5 times as long as
+// the 2600's for its 62 cycles a bit.
+const ATARIVOX_CYCLES_PER_BIT = 1789772.5 / 19200;
 
 const state = {
   rom: null,
@@ -71,6 +78,9 @@ const state = {
   hpOut: 0,
   palette: new Uint32Array(256),
   topRow: TOP_ROW.ntsc,
+  // The AtariVox (tools/stellerator/atarivox.js): whether one is plugged into the right port, and the one of the console that runs.
+  atariVoxPlugged: false,
+  atariVox: null,
 };
 
 const surface = new Array(WIDTH * SURFACE_ROWS).fill(0);
@@ -148,6 +158,36 @@ const postAudio = () => {
   post({type: 'audio', frequency: state.sampleRate, samples: samples.buffer}, [samples.buffer]);
 };
 
+// ---- AtariVox ----------------------------------------------------------------------------------------
+// The program's writes to SWCHA and CTLSWA are the serial line to the speech chip and the memory's bus, and a read of SWCHA shows the chip's
+// READY line on bit 1 and the memory's data line on bit 2 (see tools/js7800/build.js, which has the core call the hook).
+Memory.SetPortHook({
+  write: (register, value, cycle) => {
+    if (state.atariVox) state.atariVox.write(register, value, cycle);
+  },
+  read: (value) => (state.atariVox ? state.atariVox.read(value) : value),
+});
+
+// A new AtariVox for the console that has just started (the chip loads in the background; what the program sends meanwhile waits). Its
+// memory is kept for as long as the worker lives.
+const plugAtariVox = () => {
+  // (The chip's files are the 2600 workers', in public/js.)
+  const vox = createAtariVox({cyclesPerBit: ATARIVOX_CYCLES_PER_BIT, chipBase: '../js/'});
+  state.atariVox = vox;
+  vox.attach().then(() => {
+    if (state.atariVox === vox) vox.state.chip.reset();
+  }).catch((error) => console.error('JS7800 worker: ' + (error && error.message ? error.message : error)));
+};
+
+// The speech of the frame just run goes to the page as the same auxiliary audio the 2600 workers send.
+const postAtariVox = () => {
+  const vox = state.atariVox;
+  if (!vox) return;
+  vox.flush(Riot.GetCycles());
+  const samples = vox.render(state.framePeriod);
+  if (samples) post({type: 'auxaudio', frequency: vox.sampleRate, samples: samples.buffer}, [samples.buffer]);
+};
+
 // ---- Running -----------------------------------------------------------------------------------------
 const applySwitches = () => {
   state.input[INPUT.leftDifficulty] = !state.difficultyPro.left;
@@ -181,6 +221,9 @@ const start = () => {
   applySwitches();
   state.hpIn = state.hpOut = 0;
   surface.fill(0);
+  // (The console's cycle count starts again at 0: so does the AtariVox's line.)
+  state.atariVox = null;
+  if (state.atariVoxPlugged) plugAtariVox();
   ProSystem.Reset(() => {
     state.running = true;
   });
@@ -194,6 +237,7 @@ const start = () => {
 const stepFrame = () => {
   ProSystem.ExecuteFrame(state.input);
   Sound.Store();
+  postAtariVox();
 };
 
 const runTick = (timestamp) => {
@@ -266,9 +310,13 @@ const CALLS = {
     state.difficultyPro[port === 'right' ? 'right' : 'left'] = !!pro;
     applySwitches();
   },
-  // No keypad or AtariVox on the 7800 backend yet.
+  // No keypad on the 7800 backend yet.
   setKeypadMode: () => {},
-  setAtariVox: () => {},
+  setAtariVox: (enabled) => {
+    state.atariVoxPlugged = !!enabled;
+    if (!enabled) state.atariVox = null;
+    else if (state.running && !state.atariVox) plugAtariVox();
+  },
   setKeyMapping: (mapping) => {
     state.keyMapping = Array.isArray(mapping) ? mapping : [];
   },
@@ -276,6 +324,14 @@ const CALLS = {
   // with the id; for a watch of a game's variables by symbol (tests/js7800/ramwatch.cjs).
   peek: (addresses, id) => {
     post({type: 'peek', id, values: (Array.isArray(addresses) ? addresses : []).map((address) => Memory.Read(address & 0xFFFF) & 0xFF)});
+  },
+  // For the tests: the TIA's sound registers as last written (AUDC0, AUDC1, AUDF0, AUDF1, AUDV0, AUDV1; they cannot be read by the
+  // program), and the bytes the AtariVox's speech chip has been sent (the last 128).
+  tiaSound: (id) => {
+    post({type: 'peek', id, values: Tia.GetSoundRegisters()});
+  },
+  atariVoxSent: (id) => {
+    post({type: 'peek', id, values: state.atariVox ? state.atariVox.state.sent.slice() : []});
   },
 };
 

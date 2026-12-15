@@ -8,6 +8,7 @@ import {processTextStringsStorageDefaults} from '../../blocks/text-strings';
 import {processSoundEffectsStorageDefaults} from '../../blocks/soundfx';
 import {registerMemorySubroutine} from './avox-memory';
 import {isPxe} from '../../utils/pxe';
+import {is7800} from '../../utils/console';
 import {isVoiceInstrument, noteSpeechBytes} from '../../utils/note-speech';
 import {musicSongIndexVarName} from './music';
 import {isIdMode} from '../../blocks/name-or-id';
@@ -50,7 +51,7 @@ const numberUnder100 = (n) => (n < 20 ? ONES[n] : `${TENS[Math.floor(n / 10)]} $
 const voiceOfBlock = (block, strings) => (Number(block.getFieldValue('VOICE')) > 0 ? voiceById(strings.voices, block.getFieldValue('VOICE')) : null);
 
 // The key of the phrase a block says in the table: the same message, words or voice are kept once (with the voice it is said in).
-const speechKey = (block) => {
+export const speechKey = (block) => {
   // (A block picking by ID says a phrase of the ones made for every ID: see the tables of the voices and the cards in prepareSpeech.)
   if (isIdMode(block)) return `id:${block.type}`;
   const voiceId = () => {
@@ -74,14 +75,16 @@ export const prepareSpeech = (Blockly, workspace) => {
   // The AtariVox is a project option (Options tab, ROM Options): off, its blocks build to nothing.
   // The PXE kernel's ARM program can only write to the TIA (its bus library has no write to the controller ports of the RIOT), so nothing can be sent to an AtariVox
   // from it: the speech and the sound effects of the AtariVox are left out there (its memory blocks use the save data of PXE instead).
-  Blockly.BBasic.avoxEnabled = !!config.enableAtariVox && !isPxe(config);
+  // (The Kernel field is the 2600's: a project for the 7800 is never PXE.)
+  const pxe = isPxe(config) && !is7800(config);
+  Blockly.BBasic.avoxEnabled = !!config.enableAtariVox && !pxe;
   // The PXE kernel keeps the memory blocks' bytes in its save data, so they work without the AtariVox (the speech blocks still need one).
-  Blockly.BBasic.pxeMemory = isPxe(config);
+  Blockly.BBasic.pxeMemory = pxe;
   const speechTypes = ['speech_say', 'speech_use_voice', 'speech_effect', 'speech_say_text', 'speech_say_number', 'speech_voice', 'speech_stop', 'speech_busy'];
   const avoxBlockTypes = (block) => speechTypes.includes(block.type) ||
     (block.type.startsWith('avox_') && !(Blockly.BBasic.pxeMemory && /^avox_(memory|highscore)_/.test(block.type)));
   const allBlocks = workspace.getAllBlocks(false).filter((block) => block.isEnabled());
-  if (config.enableAtariVox && isPxe(config) && allBlocks.some(avoxBlockTypes)) {
+  if (config.enableAtariVox && pxe && allBlocks.some(avoxBlockTypes)) {
     appendCompileLog('The AtariVox blocks are left out: the PXE kernel can not write to the controller ports the AtariVox is on.', 'info');
   } else if (!Blockly.BBasic.avoxEnabled && allBlocks.some(avoxBlockTypes)) {
     appendCompileLog('The AtariVox blocks are left out: the AtariVox is off (Options tab, ROM Options).', 'info');

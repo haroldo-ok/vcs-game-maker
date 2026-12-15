@@ -15,7 +15,10 @@ export const PXE_SAVE_STATEMENT = ' set save_data 128 128 $0300 $0380';
 // The jobs of the subroutine's code (see its comment): the bus is set up, the job is picked, and the result is a flag in temp6 (the high
 // scores' jobs give the place there instead). The memory is read and written by two small routines that take the address in temp6 (high) and
 // temp4 (low), and give 0 in A when the memory answered.
-const memoryCode = (hs, hsFile = 65, pxe = false) => {
+// console7800: the Atari 7800's port (its speech driver idles with the speech line an input, pulled high: see memoryLines).
+const memoryCode = (hs, hsFile = 65, pxe = false, console7800 = false) => {
+  // (The score's three bytes, the largest digits first: bB's score, 7800basic's score0.)
+  const score = console7800 ? 'score0' : 'score';
   let counter = 0;
   const lines = [];
   const asm = (...l) => lines.push(...l);
@@ -29,6 +32,8 @@ const memoryCode = (hs, hsFile = 65, pxe = false) => {
   mainAsm(
       '@_i2c_code',
       ...(pxe ? [] : [
+        // (On the 7800 the speech driver is kept off the port while the job runs, and the latch is set before a line becomes an output.)
+        ...(console7800 ? ['lda #1', 'sta voxlock', 'lda #$0D', 'sta SWCHA'] : []),
         'lda #$0D',
         'sta temp1',
         'lda #$09',
@@ -89,6 +94,11 @@ const memoryCode = (hs, hsFile = 65, pxe = false) => {
         'jsr write_savedata_0',
         'jsr write_savedata_1',
         '@_pxe_written',
+      ] : console7800 ? [
+        // every line an input again (the speech line idles high by its pull-up), and the speech driver back on
+        'lda #0',
+        'sta SWACNT',
+        'sta voxlock',
       ] : [
         // the speech line idles high and nothing else is driven
         'lda #1',
@@ -279,7 +289,7 @@ const memoryCode = (hs, hsFile = 65, pxe = false) => {
       );
       check();
       asm(
-          'lda score+' + k,
+          `lda ${score}+${k}`,
           'cmp temp5',
           'bcs _hs_ge' + k,
           'jmp _hs_next',
@@ -343,7 +353,7 @@ const memoryCode = (hs, hsFile = 65, pxe = false) => {
         '@_hs_put',
         'jsr _hs_where',
         'ldx ' + c,
-        'lda score,x',
+        `lda ${score},x`,
         'sta temp5',
         'jsr _mem_save',
     );
@@ -389,7 +399,7 @@ const memoryCode = (hs, hsFile = 65, pxe = false) => {
     asm(
         'ldx ' + c,
         'lda temp5',
-        'sta score,x',
+        `sta ${score},x`,
         'inc ' + c,
         'lda ' + c,
         'cmp #3',
@@ -401,110 +411,111 @@ const memoryCode = (hs, hsFile = 65, pxe = false) => {
   return [...lines, ...main];
 };
 
+// The lines of the memory subroutine, inside its asm block. hsVars: the three variables of the high score table (the blocks of the table are
+// used), or null; hsFile: the save file of the table. console7800: the Atari 7800's version (see memoryCode).
+export const memoryLines = (hsVars, hsFile, {pxe = false, console7800 = false} = {}) => (pxe ? [
+  'jmp _i2c_code',
+  ...memoryCode(hsVars, 0, true),
+] : [
+  'jmp _i2c_code',
+  // temp1 is what SWCHA is made, temp2 SWACNT: SDA released or low, SCL high or low. SWACNT is written first: writing SWCHA last leaves
+  // what the memory drives on the line (an acknowledge) in place until the program reads it
+  '@_i2c_apply',
+  'lda temp2',
+  'sta SWACNT',
+  'lda temp1',
+  'sta SWCHA',
+  ...(console7800 ? ['nop', 'nop', 'nop'] : ['sleep 6']),
+  'rts',
+  '@_i2c_sdah',
+  'lda temp2',
+  'and #$FB',
+  'sta temp2',
+  'lda temp1',
+  'ora #4',
+  'sta temp1',
+  'jmp _i2c_apply',
+  '@_i2c_sdal',
+  'lda temp2',
+  'ora #4',
+  'sta temp2',
+  'lda temp1',
+  'and #$FB',
+  'sta temp1',
+  'jmp _i2c_apply',
+  '@_i2c_sclh',
+  'lda temp1',
+  'ora #8',
+  'sta temp1',
+  'jmp _i2c_apply',
+  '@_i2c_scll',
+  'lda temp1',
+  'and #$F7',
+  'sta temp1',
+  'jmp _i2c_apply',
+  '@_i2c_start',
+  'jsr _i2c_sdah',
+  'jsr _i2c_sclh',
+  'jsr _i2c_sdal',
+  'jsr _i2c_scll',
+  'rts',
+  '@_i2c_stop',
+  'jsr _i2c_sdal',
+  'jsr _i2c_sclh',
+  'jsr _i2c_sdah',
+  'rts',
+  // Y is the byte; A comes back 0 when the memory acknowledged
+  '@_i2c_send',
+  'ldx #8',
+  '@_i2c_sendbit',
+  'tya',
+  'asl',
+  'tay',
+  'bcc _i2c_sendlow',
+  'jsr _i2c_sdah',
+  'jmp _i2c_sendclock',
+  '@_i2c_sendlow',
+  'jsr _i2c_sdal',
+  '@_i2c_sendclock',
+  'jsr _i2c_sclh',
+  'jsr _i2c_scll',
+  'dex',
+  'bne _i2c_sendbit',
+  'jsr _i2c_sdah',
+  'jsr _i2c_sclh',
+  'lda SWCHA',
+  'and #4',
+  'tax',
+  'jsr _i2c_scll',
+  'txa',
+  'rts',
+  // the byte comes back in Y; it is not acknowledged (the last one of a read)
+  '@_i2c_recv',
+  'ldy #0',
+  'jsr _i2c_sdah',
+  'ldx #8',
+  '@_i2c_recvbit',
+  'jsr _i2c_sclh',
+  'lda SWCHA',
+  'and #4',
+  'cmp #4',
+  'tya',
+  'rol',
+  'tay',
+  'jsr _i2c_scll',
+  'dex',
+  'bne _i2c_recvbit',
+  'jsr _i2c_sdah',
+  'jsr _i2c_sclh',
+  'jsr _i2c_scll',
+  'rts',
+  ...memoryCode(hsVars, hsFile, false, console7800),
+]);
+
 // hsVars: the three variables of the high score table (the blocks of the table are used), or null.
 export const registerMemorySubroutine = (Blockly, hsVars = null, pxe = false) => {
-  Blockly.BBasic.subroutines[MEMORY_SUBROUTINE_NAME] = pxe ? [
-    'asm',
-    'jmp _i2c_code',
-    ...memoryCode(hsVars, 0, true),
-    '@end',
-  ].join('\n') : [
-    'asm',
-    'jmp _i2c_code',
-    // temp1 is what SWCHA is made, temp2 SWACNT: SDA released or low, SCL high or low. SWACNT is written first: writing SWCHA last leaves
-    // what the memory drives on the line (an acknowledge) in place until the program reads it
-    '@_i2c_apply',
-    'lda temp2',
-    'sta SWACNT',
-    'lda temp1',
-    'sta SWCHA',
-    'sleep 6',
-    'rts',
-    '@_i2c_sdah',
-    'lda temp2',
-    'and #$FB',
-    'sta temp2',
-    'lda temp1',
-    'ora #4',
-    'sta temp1',
-    'jmp _i2c_apply',
-    '@_i2c_sdal',
-    'lda temp2',
-    'ora #4',
-    'sta temp2',
-    'lda temp1',
-    'and #$FB',
-    'sta temp1',
-    'jmp _i2c_apply',
-    '@_i2c_sclh',
-    'lda temp1',
-    'ora #8',
-    'sta temp1',
-    'jmp _i2c_apply',
-    '@_i2c_scll',
-    'lda temp1',
-    'and #$F7',
-    'sta temp1',
-    'jmp _i2c_apply',
-    '@_i2c_start',
-    'jsr _i2c_sdah',
-    'jsr _i2c_sclh',
-    'jsr _i2c_sdal',
-    'jsr _i2c_scll',
-    'rts',
-    '@_i2c_stop',
-    'jsr _i2c_sdal',
-    'jsr _i2c_sclh',
-    'jsr _i2c_sdah',
-    'rts',
-    // Y is the byte; A comes back 0 when the memory acknowledged
-    '@_i2c_send',
-    'ldx #8',
-    '@_i2c_sendbit',
-    'tya',
-    'asl',
-    'tay',
-    'bcc _i2c_sendlow',
-    'jsr _i2c_sdah',
-    'jmp _i2c_sendclock',
-    '@_i2c_sendlow',
-    'jsr _i2c_sdal',
-    '@_i2c_sendclock',
-    'jsr _i2c_sclh',
-    'jsr _i2c_scll',
-    'dex',
-    'bne _i2c_sendbit',
-    'jsr _i2c_sdah',
-    'jsr _i2c_sclh',
-    'lda SWCHA',
-    'and #4',
-    'tax',
-    'jsr _i2c_scll',
-    'txa',
-    'rts',
-    // the byte comes back in Y; it is not acknowledged (the last one of a read)
-    '@_i2c_recv',
-    'ldy #0',
-    'jsr _i2c_sdah',
-    'ldx #8',
-    '@_i2c_recvbit',
-    'jsr _i2c_sclh',
-    'lda SWCHA',
-    'and #4',
-    'cmp #4',
-    'tya',
-    'rol',
-    'tay',
-    'jsr _i2c_scll',
-    'dex',
-    'bne _i2c_recvbit',
-    'jsr _i2c_sdah',
-    'jsr _i2c_sclh',
-    'jsr _i2c_scll',
-    'rts',
-    ...memoryCode(hsVars, (Blockly.BBasic.avoxFileRange || {end: 65}).end),
-    '@end',
-  ].join('\n');
+  Blockly.BBasic.subroutines[MEMORY_SUBROUTINE_NAME] = ['asm', ...memoryLines(hsVars, (Blockly.BBasic.avoxFileRange || {end: 65}).end, {pxe}), '@end']
+      .join('\n');
 };
 
 export default (Blockly) => {
