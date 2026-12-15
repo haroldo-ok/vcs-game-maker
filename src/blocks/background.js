@@ -8,7 +8,7 @@ import {useBackgroundsStorage, useConfigurationStorage} from '../hooks/project';
 import {cardOptions} from '../utils/card-refs';
 import {pfWidthOf, pfIsWide, resizePixelColumns} from '../utils/pxe';
 import {playfieldToMatrix} from '../utils/pixels';
-import {is7800} from '../utils/console';
+import {is7800, projectIs7800} from '../utils/console';
 import {spriteOptionsWithPool} from './sprite-pool';
 import {rainbowRangeArgs} from './rainbow-colors';
 import {BACKGROUND_ICON, COLOR_ICON, CHECKBOX_CHECKED_ICON, CHECKBOX_CLEAR_ICON, FLIP_ICON, BACKGROUND_PFSCROLL_LEFT_ICON, BACKGROUND_PFSCROLL_RIGHT_ICON, BACKGROUND_PFSCROLL_UP_ICON, BACKGROUND_PFSCROLL_DOWN_ICON, BACKGROUND_PFSCROLL_DOWN2X_ICON, BACKGROUND_PFSCROLL_UP2X_ICON, MISSILE_ICON, BALL_ICON} from './icon';
@@ -1977,3 +1977,16 @@ Blockly.Blocks['background_fade_active'] = {
     this.setTooltip('True from when a "Fade" block starts a fade of the Background or Playfield color until it reaches its target, false otherwise.');
   },
 };
+
+// In a 7800 project the Draw blocks put down a tile (a playfield pixel is a cell of the map there): the blocks get its number, the
+// Playfield tab's Tile n (see generators/b7800/pf-draw.js; the first solid tile when it is left empty).
+['background_fill_circle', 'background_fill_area', 'background_draw_line', 'background_change_hv_line', 'background_flood_fill',
+  'background_generate_terrain'].forEach((type) => {
+  const {init} = Blockly.Blocks[type];
+  Blockly.Blocks[type].init = function() {
+    init.call(this);
+    if (!projectIs7800()) return;
+    this.appendValueInput('DRAWTILE').setCheck('Number').appendField('tile');
+    this.setInputsInline(true);
+  };
+});

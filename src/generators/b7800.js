@@ -30,6 +30,7 @@ import installSound from './b7800/sound';
 import installSpeech from './b7800/speech';
 import installTriggers from './b7800/triggers';
 import installSpriteEffects from './b7800/sprite-effects';
+import installPfDraw, {PF_DRAW_TYPES_7800} from './b7800/pf-draw';
 
 const B7800 = new Blockly.Generator('B7800');
 B7800.addReservedWords(RESERVED_NAMES_7800.join(','));
@@ -164,6 +165,16 @@ B7800.init = function(workspace) {
   this.spriteRainbows = new Set();
   this.rainbowRanges = [];
   this.spriteFollow = this.enabledBlocks.some((block) => block.type === 'sprite_scroll_with_playfield_set');
+  // The playfield's color fades ('bk', 'pf') and rainbow (see b7800/sprite-effects.js); its Draw blocks' kinds of work, and whether a
+  // block gives the drawing engine work or brings a background in with a transition (see b7800/pf-draw.js). Whether a color block or
+  // the drawing engine works each frame is known first, for the frames of blocks made before them (see frameLines).
+  this.pfFades = new Set();
+  this.pfRainbow = false;
+  this.pfKinds = new Set();
+  const used = (types) => this.enabledBlocks.some((block) => types.includes(block.type));
+  this.colorFxUsed = used(['sprite_player_fade_to', 'sprite_player_rainbow_colors', 'background_fade_to', 'background_rainbow_colors']);
+  this.pfDrawUsed = used(PF_DRAW_TYPES_7800);
+  this.pfTransition = used(['background_transition']);
   // What the text blocks use (see b7800/text.js): the messages Show text names (ids as strings), whether one picks a message by number.
   this.textUsed = false;
   this.textById = false;
@@ -195,6 +206,43 @@ B7800.init = function(workspace) {
 B7800.newLabel = function(kind) {
   this.labelNumber += 1;
   return `_${kind}_${this.labelNumber}`;
+};
+
+// Assembly lines (inside asm ... end, labels as "@name") with each branch that may not reach its label (a label in the lines) made a
+// branch the other way over a jmp. A line is taken at its most bytes (an address as 2 bytes, as it is when the variable is not in the
+// zero page), so a branch left alone reaches.
+const BRANCHES = {bcc: 'bcs', bcs: 'bcc', beq: 'bne', bne: 'beq', bmi: 'bpl', bpl: 'bmi', bvc: 'bvs', bvs: 'bvc'};
+const asmBytesAtMost = (line) => {
+  const [op, ...rest] = line.trim().split(/\s+/);
+  if (!op || op.startsWith('@') || op.startsWith(';')) return 0;
+  if (op === '.byte') return rest.join('').split(',').length;
+  if (BRANCHES[op]) return 2;
+  const operand = rest.join('');
+  if (!operand || /^a$/i.test(operand)) return 1;
+  return /^[#(]/.test(operand) ? 2 : 3;
+};
+B7800.longBranches = function(lines) {
+  let out = lines;
+  for (;;) {
+    const places = [];
+    const labels = new Map();
+    out.reduce((pc, line, i) => {
+      places[i] = pc;
+      if (line.trim().startsWith('@')) labels.set(line.trim().slice(1).trim(), pc);
+      return pc + asmBytesAtMost(line);
+    }, 0);
+    let changed = false;
+    out = out.flatMap((line, i) => {
+      const [op, target, more] = line.trim().split(/\s+/);
+      if (!BRANCHES[op] || more !== undefined || !labels.has(target)) return [line];
+      const distance = labels.get(target) - (places[i] + 2);
+      if (distance <= 127 && distance >= -128) return [line];
+      changed = true;
+      const over = this.newLabel('far');
+      return [`${BRANCHES[op]} ${over}`, `jmp ${target}`, `@${over}`];
+    });
+    if (!changed) return out;
+  }
 };
 
 // A variable the generator uses (a byte, or `bytes` side by side), named from an underscore; the name it got (a project variable
@@ -235,7 +283,9 @@ B7800.preambleResult = function() {
 B7800.frameLines = function(game = false) {
   // (With a background, the frame starts from the background drawn last frame: see b7800/background.js.)
   // (The sprite color blocks' work first, before the screen is drawn: see b7800/sprite-effects.js.)
-  return [...(this.spriteFades.size || this.spriteRainbows.size ? ['gosub _sprcolors'] : []), this.bg.used ? 'gosub _bgframe' : 'clearscreen', ...(game && this.scoreData().shown ? ['gosub _scoreplot'] : []),
+  // (And first the transition's steps and the drawing engine's, before the background is drawn: see b7800/pf-draw.js.)
+  return [...(this.pfTransition ? ['gosub _bgtrframe'] : []), ...(this.colorFxUsed || this.spriteFades.size || this.spriteRainbows.size ? ['gosub _sprcolors'] : []),
+    ...(this.pfDrawUsed ? ['gosub _pfdframe'] : []), this.bg.used ? 'gosub _bgframe' : 'clearscreen', ...(game && this.scoreData().shown ? ['gosub _scoreplot'] : []),
     ...(this.textUsed ? ['gosub _txtplot'] : []), 'gosub commongamelogic', 'drawscreen'];
 };
 
@@ -405,6 +455,7 @@ B7800.finish = function(code) {
   // (Made before the dims: its lines ask for the variables they use.)
   const background = this.backgroundProgram();
   const sprites = this.spriteProgram();
+  const colors = this.colorEffectsProgram();
   const emptyStart = this.emptyProject ? this.emptyProjectStart() : [];
   const chars = this.characterGraphics();
   const score = this.scoreProgram(chars ? chars.digitBase : 0);
@@ -423,6 +474,7 @@ B7800.finish = function(code) {
   const triggers = this.triggerProgram();
   if (triggers) subroutines.push(triggers);
   if (sprites) subroutines.push(sprites.subroutines.join('\n'));
+  if (colors) subroutines.push(colors.subroutines.join('\n'));
   const functions = [...this.functions.values()];
   for (let i = this.preambleSlotsUsed; i > 0; i--) this.devVar(`_pv${i - 1}`);
   const dims = this.variableDims(userNames);
@@ -459,6 +511,7 @@ B7800.finish = function(code) {
     // (The palettes: the sprites', the tiles' and the score's.)
     ...(sprites || chars ? palettes7800Of(this.config).flatMap((palette, p) => palette.map((color, c) =>
       `P${p}C${c + 1} = $${color.toString(16).toUpperCase().padStart(2, '0')}`)) : []),
+    ...(colors ? colors.setup : []),
     ...(sprites ? sprites.setup : []),
     ...emptyStart,
     ...(chars ? [`characterset ${chars.name}`] : []),
@@ -541,6 +594,7 @@ installSound(Blockly, B7800);
 installSpeech(Blockly, B7800);
 installTriggers(Blockly, B7800);
 installSpriteEffects(Blockly, B7800);
+installPfDraw(Blockly, B7800);
 
 // Whether a 7800 project has the block (it has code here): the toolbox of a 7800 project shows only these (see filterToolboxFor7800).
 export const supports7800 = (type) => typeof B7800.forBlock[type] === 'function';

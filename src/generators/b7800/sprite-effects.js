@@ -2,7 +2,8 @@
 
 // The sprite effects of an Atari 7800 project (the sprites themselves: b7800/sprites.js): animation pause and play, copies (the 2600's
 // player size: 2 or 3 copies; double and quad width are not on the 7800 yet), edge masking (nothing to do: the 7800 always cuts a sprite
-// off at the screen's edges), scroll with playfield, ROM noise, the color fade and rainbow colors.
+// off at the screen's edges), scroll with playfield, ROM noise, the color fade and rainbow colors; and the color fades and rainbow of
+// the playfield (see colorEffectsProgram).
 //
 // The bits of a sprite's _sprs past the four of sprites.js: 4 its animation is paused, 5 it moves with the playfield's up and down
 // scrolling, 6 it shows ROM noise, 7 the noise's offset is the frame counter. _sprz is a sprite's copies (the 2600's size code: 1 two
@@ -15,7 +16,7 @@
 // palette's three colors a step toward the target's in the target's hue, as the text's fade does, and rainbow colors sets them from its
 // range (three colors on from the offset), or from the bytes of the ROM when the range is all colors.
 import {rainbowColor, rainbowRangeOf} from '../bbasic/rainbow-range';
-import {palettes7800Of} from '../../utils/sprite-7800';
+import {FORMATS_7800, palettes7800Of} from '../../utils/sprite-7800';
 import {isIdMode} from '../../blocks/name-or-id';
 
 const PAUSED = 16;
@@ -201,7 +202,6 @@ export default (Blockly, B) => {
     const subroutines = [];
     const setup = [];
     const zone = this.options.zoneHeight;
-    const palcol = this.spriteFades.size || this.spriteRainbows.size ? this.devVar('_palcol', 24) : null;
     const [px, py, index, timer] = ['_plotx', '_ploty', '_spri', '_sprtm'].map(v);
     if (this.spriteFollow) {
       // (The rows the view moved, times a zone's lines, off each sprite that follows.)
@@ -236,23 +236,111 @@ export default (Blockly, B) => {
           `lda ${down}`, 'beq _sprnoise5', `lda ${top}`, `cmp #${screen}`, 'bcs _sprnoise5', `lda ${down}`, 'clc', `adc #(${last}-${zone})`, ...plot,
           '@_sprnoise5', 'rts', 'end');
     }
-    if (!palcol) return {subroutines, setup, colors: false};
-    // The colors: the project's palettes, copied into _palcol at the start; _sprpalreset (A a palette) puts a palette's back.
+    return {subroutines, setup};
+  };
+
+  // ---------------------------------------------------------------- The playfield's colors
+  // The Background color (BACKGRND) is _palcol's 25th byte; the Playfield color is the colors of the palettes the tiles are drawn in
+  // (a tile's palette and the ones after it its format takes, see utils/tiles-7800.js). Fade color to fades them as the sprite's fade
+  // does; Playfield rainbow colors gives each of those palettes three colors of its range on from the offset, the next palette the three
+  // after.
+  B.playfieldPalettes = function() {
+    const data = this.backgroundData();
+    const step = FORMATS_7800[data.format].paletteStep;
+    return [...new Set(data.palettes.flatMap((base) => Array.from({length: step}, (_, i) => base + i)))].filter((p) => p < 8).sort((a, b) => a - b);
+  };
+  const pfFadeKey = (block) => (block.getFieldValue('VAR') === 'COLUPF' ? 'pf' : 'bk');
+  const pfFadeBits = (key) => ({on: B.flagBit('pfade', `on${key}`), done: B.flagBit('pfade', `done${key}`)});
+  const pfFadeKeyUsed = (block) => {
+    const key = pfFadeKey(block);
+    B.pfFades.add(key);
+    if (key === 'pf') B.bg.used = true;
+    return key;
+  };
+  // (As the sprite's: given again while it fades to the same color it goes on; a color all of them have already does nothing.)
+  forBlock['background_fade_to'] = function(block) {
+    const key = pfFadeKeyUsed(block);
+    const {on} = pfFadeBits(key);
+    const [c, same] = [B.preambleResult(), B.preambleResult()];
+    const [target, pace, timer] = [v(`_pcft${key}`), v(`_pcfp${key}`), v(`_pcfm${key}`)];
+    const frames = value(block, 'FRAMES') || '1';
+    const n = B.literalOf(frames);
+    const reset = B.newLabel('pffade');
+    const skip = B.newLabel('pffade');
+    const palcol = v('_palcol');
+    const check = key === 'bk' ? [`${same} = 0`, `if ${palcol}[24] = ${c} then ${same} = 1`] :
+      ['asm', `lda ${c}`, 'jsr _pcfsame', `sta ${same}`, 'end'];
+    return [`${c} = ${value(block, 'VALUE') || '0'}`, `if ${target} <> ${c} then goto ${reset}`, `if ${on} then goto ${skip}`, ...check,
+      `if ${same} then goto ${skip}`,
+      `@${reset}`, `${target} = ${c}`,
+      ...(n !== null ? [`${pace} = ${Math.max(1, Math.min(255, Math.floor(n / FADE_STEPS)))}`] :
+        [`${pace} = (${frames}) / ${FADE_STEPS}`, `if ${pace} = 0 then ${pace} = 1`]),
+      `${timer} = ${pace}`, setFlag(on, true), `@${skip}`].join('\n') + '\n';
+  };
+  forBlock['background_fade_finished'] = function(block) {
+    const {done} = pfFadeBits(pfFadeKeyUsed(block));
+    const skip = B.newLabel('pffaded');
+    return [`if !${done} then goto ${skip}`, B.statementToCode(block, 'DO'), `@${skip}`].join('\n') + '\n';
+  };
+  forBlock['background_fade_active'] = function(block) {
+    return [pfFadeBits(pfFadeKeyUsed(block)).on, B.ORDER_ATOMIC];
+  };
+  const pfRainbowBits = () => ({on: B.flagBit('pfrainbow', 'on'), frame: B.flagBit('pfrainbow', 'frame')});
+  forBlock['background_rainbow_colors'] = function(block) {
+    B.pfRainbow = true;
+    B.bg.used = true;
+    const {on, frame} = pfRainbowBits();
+    const offset = block.getInputTargetBlock('OFFSET') ? [`${v('_pcro')} = ${value(block, 'OFFSET') || '0'}`, setFlag(frame, false)] :
+      [setFlag(frame, true)];
+    return [...offset, `${v('_pcrk')} = ${rangeKind(rainbowRangeOf(block))}`, setFlag(on, true)].join('\n') + '\n';
+  };
+  // Stops it: the palettes' colors are the project's again.
+  forBlock['background_rainbow_colors_stop'] = function() {
+    B.pfRainbow = true;
+    B.bg.used = true;
+    const {on} = pfRainbowBits();
+    const skip = B.newLabel('pfrainbowstop');
+    return [`if !${on} then goto ${skip}`, setFlag(on, false), 'asm', 'jsr _pcrstop', 'end', `@${skip}`].join('\n') + '\n';
+  };
+
+  // ---------------------------------------------------------------- The program's part (the colors)
+  // The color fades and rainbows of the sprites and of the playfield: {subroutines, setup}, null when no block uses them. _sprcolors does
+  // their work each frame, first thing (see frameLines).
+  B.colorEffectsProgram = function() {
+    const pfPalettes = this.pfFades.has('pf') || this.pfRainbow ? this.playfieldPalettes() : [];
+    const fades = this.spriteFades.size || this.pfFades.size;
+    const rainbows = this.spriteRainbows.size || this.pfRainbow;
+    if (!fades && !rainbows) return null;
+    const subroutines = [];
+    const setup = [];
+    const palcol = this.devVar('_palcol', this.pfFades.has('bk') ? 25 : 24);
+    // The colors: the project's palettes (and the background's color), copied into _palcol at the start; _sprpalreset (A a palette) puts
+    // a palette's back.
     const initial = palettes7800Of(this.config).flat();
-    setup.push('asm', 'ldx #23', '@_sprpalinit1', 'lda _sprpalinit,x', `sta ${palcol},x`, 'dex', 'bpl _sprpalinit1', 'end');
+    setup.push('asm', 'ldx #23', '@_sprpalinit1', 'lda _sprpalinit,x', `sta ${palcol},x`, 'dex', 'bpl _sprpalinit1',
+        ...(this.pfFades.has('bk') ? [`lda #$${this.emptyProject ? 'C4' : '00'}`, `sta ${palcol}+24`] : []), 'end');
     const work = [];
     // (temp2: the palette's first color register less P0C1, temp3: its first color in _palcol.)
     const palettePlaces = (sprite) => [`lda ${v('_sprp')}+${sprite}`, 'asl', 'asl', 'sta temp2', `lda ${v('_sprp')}+${sprite}`, 'asl', 'clc',
       `adc ${v('_sprp')}+${sprite}`, 'sta temp3'];
+    // (A fade's bits and frames: when its frames are up, `stepLines` with temp1 its target, A left the colors not there yet.)
+    const fadeWork = (on, done, timer, pace, target, label, stepLines) => [`lda ${done.byte}`, `and #${255 - done.mask}`, `sta ${done.byte}`,
+      `lda ${on.byte}`, `and #${on.mask}`, `beq ${label}`, `dec ${timer}`, `bne ${label}`, `lda ${pace}`, `sta ${timer}`, `lda ${target}`,
+      'sta temp1', ...stepLines, `bne ${label}`, `lda ${on.byte}`, `and #${255 - on.mask}`, `sta ${on.byte}`, `lda ${done.byte}`,
+      `ora #${done.mask}`, `sta ${done.byte}`, `@${label}`];
     [...this.spriteFades].sort((a, b) => a - b).forEach((sprite) => {
-      const on = bitParts(B.flagBit('sfade', `on${sprite}`));
-      const done = bitParts(B.flagBit('sfade', `done${sprite}`));
-      const skip = `_sprcolorsf${sprite}`;
-      work.push(`lda ${done.byte}`, `and #${255 - done.mask}`, `sta ${done.byte}`,
-          `lda ${on.byte}`, `and #${on.mask}`, `beq ${skip}`, `dec ${v(`_sfdm${sprite}`)}`, `bne ${skip}`, `lda ${v(`_sfdp${sprite}`)}`,
-          `sta ${v(`_sfdm${sprite}`)}`, `lda ${v(`_sfdt${sprite}`)}`, 'sta temp1', ...palettePlaces(sprite), 'jsr _sprfadestep', `bne ${skip}`,
-          `lda ${on.byte}`, `and #${255 - on.mask}`, `sta ${on.byte}`, `lda ${done.byte}`, `ora #${done.mask}`, `sta ${done.byte}`, `@${skip}`);
+      work.push(...fadeWork(bitParts(B.flagBit('sfade', `on${sprite}`)), bitParts(B.flagBit('sfade', `done${sprite}`)), v(`_sfdm${sprite}`),
+          v(`_sfdp${sprite}`), v(`_sfdt${sprite}`), `_sprcolorsf${sprite}`, [...palettePlaces(sprite), 'jsr _sprfadestep']));
     });
+    // (The background's color: one color, register BACKGRND, P0C1 less 1, which "sta P0C1,x" reaches with x $FF in the zero page.)
+    if (this.pfFades.has('bk')) {
+      work.push(...fadeWork(bitParts(B.flagBit('pfade', 'onbk')), bitParts(B.flagBit('pfade', 'donebk')), v('_pcfmbk'), v('_pcfpbk'),
+          v('_pcftbk'), '_sprcolorsbk', ['lda #$FF', 'sta temp2', 'lda #24', 'sta temp3', 'lda #1', 'sta temp6', 'jsr _sprfadestepn']));
+    }
+    if (this.pfFades.has('pf')) {
+      work.push(...fadeWork(bitParts(B.flagBit('pfade', 'onpf')), bitParts(B.flagBit('pfade', 'donepf')), v('_pcfmpf'), v('_pcfppf'),
+          v('_pcftpf'), '_sprcolorspf', ['jsr _pcfpf']));
+    }
     [...this.spriteRainbows].sort((a, b) => a - b).forEach((sprite) => {
       const on = bitParts(B.flagBit('srainbow', `on${sprite}`));
       const frame = bitParts(B.flagBit('srainbow', `frame${sprite}`));
@@ -261,42 +349,67 @@ export default (Blockly, B) => {
       work.push(`lda ${on.byte}`, `and #${on.mask}`, `beq ${skip}`, ...palettePlaces(sprite), `lda ${v(`_srbo${sprite}`)}`, 'sta temp1', `lda ${frame.byte}`, `and #${frame.mask}`, `beq ${offset}`, `lda ${v('_frame')}`, 'sta temp1', `@${offset}`,
           `lda ${v(`_srbk${sprite}`)}`, 'jsr _sprrainbow', `@${skip}`);
     });
+    if (this.pfRainbow) {
+      const on = bitParts(B.flagBit('pfrainbow', 'on'));
+      work.push(`lda ${on.byte}`, `and #${on.mask}`, 'beq _sprcolorspr', 'jsr _pcrstep', '@_sprcolorspr');
+    }
     const step = v('_sfx');
-    subroutines.push('@_sprcolors', 'asm', ...work, 'rts',
-        // A step of a fade: each of the palette's three colors (temp3 the first in _palcol, temp2 its register less P0C1) a step toward
-        // temp1, the luminance FADE_INCREMENT nearer in temp1's hue, or temp1 itself once it is there. A: the colors not there yet.
-        ...(this.spriteFades.size ? ['@_sprfadestep', 'lda temp1', 'and #$0F', 'sta temp4', 'lda #0', 'sta temp5', 'lda #3', 'sta temp6',
-          '@_sprfadestep1', 'ldx temp3', `lda ${palcol},x`, 'and #$0F', 'cmp temp4', 'beq _sprfadestep4', 'bcc _sprfadestep2',
-          // (Down: carry set from the compare.)
-          `sbc #${FADE_INCREMENT}`, 'bcc _sprfadestep4', 'cmp temp4', 'bcc _sprfadestep4', 'beq _sprfadestep4', 'jmp _sprfadestep3',
-          // (Up: carry clear.)
-          '@_sprfadestep2', `adc #${FADE_INCREMENT}`, 'cmp temp4', 'bcs _sprfadestep4',
-          '@_sprfadestep3', `sta ${step}`, 'lda temp1', 'and #$F0', `ora ${step}`, 'inc temp5', 'jmp _sprfadestep5',
-          '@_sprfadestep4', 'lda temp1',
-          '@_sprfadestep5', 'ldx temp3', `sta ${palcol},x`, 'ldx temp2', 'sta P0C1,x', 'inc temp3', 'inc temp2', 'dec temp6', 'bne _sprfadestep1',
-          'lda temp5', 'rts'] : []),
-        // The rainbow: A the kind of range, temp1 the offset; the three colors from the range's ramp (or the ROM) on from the offset.
-        ...(this.spriteRainbows.size ? ['@_sprrainbow', 'tax', 'lda _sprrbwlo,x', 'sta temp4', 'lda _sprrbwhi,x', 'sta temp5', 'lda _sprrbwlen,x',
-          'sta temp6', 'beq _sprrainbow2', 'lda temp1', '@_sprrainbow1', 'cmp temp6', 'bcc _sprrainbow1a', 'sbc temp6', 'jmp _sprrainbow1',
-          '@_sprrainbow1a', 'sta temp1', '@_sprrainbow2', 'ldy temp1',
-          ...Array.from({length: 3}, () => ['lda (temp4),y', 'ldx temp3', `sta ${palcol},x`, 'ldx temp2', 'sta P0C1,x', 'inc temp3', 'inc temp2', 'iny'])
-              .flat(), 'rts'] : []),
-        // A palette's colors back to the project's (A the palette).
-        '@_sprpalreset', 'sta temp1', 'asl', 'asl', 'tay', 'lda temp1', 'asl', 'clc', 'adc temp1', 'tax', 'lda #3', 'sta temp1',
-        '@_sprpalreset1', 'lda _sprpalinit,x', `sta ${palcol},x`, 'sta P0C1,y', 'inx', 'iny', 'dec temp1', 'bne _sprpalreset1', 'rts',
-        '@_sprpalinit', `.byte ${initial.join(',')}`,
-        // (The ranges: the ROM's bytes, then each ramp, repeated to RAMP_BYTES and 2 more for the colors after the last.)
-        ...(this.spriteRainbows.size ? [
-          '@_sprrbwlo', `.byte 0${this.rainbowRanges.map((range, i) => `,<_sprrbw${i + 1}`).join('')}`,
-          '@_sprrbwhi', `.byte ${NOISE_PAGE}${this.rainbowRanges.map((range, i) => `,>_sprrbw${i + 1}`).join('')}`,
-          '@_sprrbwlen', `.byte 0${this.rainbowRanges.map((range) => `,${Math.floor(RAMP_BYTES / range.span) * range.span}`).join('')}`,
-          ...this.rainbowRanges.flatMap((range, i) => {
-            const length = Math.floor(RAMP_BYTES / range.span) * range.span + 2;
-            const bytes = Array.from({length}, (_, row) => rainbowColor(range, row));
-            return [`@_sprrbw${i + 1}`, ...Array.from({length: Math.ceil(length / 16)}, (_, line) => `.byte ${bytes.slice(line * 16, line * 16 + 16).join(',')}`)];
-          }),
-        ] : []),
-        'end');
-    return {subroutines, setup, colors: true};
+    // (The playfield's palettes, one by one: _pcfi counts them down.)
+    const pi = pfPalettes.length ? v('_pcfi') : null;
+    const eachPalette = (label, lines) => [`lda #${pfPalettes.length}`, `sta ${pi}`, `@${label}`, `ldx ${pi}`, 'lda _pcfpals-1,x', 'sta temp1',
+      'asl', 'asl', 'sta temp2', 'lda temp1', 'asl', 'clc', 'adc temp1', 'sta temp3', ...lines, `dec ${pi}`, `bne ${label}`];
+    const lines = [...work, 'rts',
+      // A step of a fade: each of the palette's three colors (temp3 the first in _palcol, temp2 its register less P0C1; temp6 of them
+      // from _sprfadestepn) a step toward temp1, the luminance FADE_INCREMENT nearer in temp1's hue, or temp1 itself once it is there.
+      // A: the colors not there yet.
+      ...(fades ? ['@_sprfadestep', 'lda #3', 'sta temp6', '@_sprfadestepn', 'lda temp1', 'and #$0F', 'sta temp4', 'lda #0', 'sta temp5',
+        '@_sprfadestep1', 'ldx temp3', `lda ${palcol},x`, 'and #$0F', 'cmp temp4', 'beq _sprfadestep4', 'bcc _sprfadestep2',
+        // (Down: carry set from the compare.)
+        `sbc #${FADE_INCREMENT}`, 'bcc _sprfadestep4', 'cmp temp4', 'bcc _sprfadestep4', 'beq _sprfadestep4', 'jmp _sprfadestep3',
+        // (Up: carry clear.)
+        '@_sprfadestep2', `adc #${FADE_INCREMENT}`, 'cmp temp4', 'bcs _sprfadestep4',
+        '@_sprfadestep3', `sta ${step}`, 'lda temp1', 'and #$F0', `ora ${step}`, 'inc temp5', 'jmp _sprfadestep5',
+        '@_sprfadestep4', 'lda temp1',
+        '@_sprfadestep5', 'ldx temp3', `sta ${palcol},x`, 'ldx temp2', 'sta P0C1,x', 'inc temp3', 'inc temp2', 'dec temp6', 'bne _sprfadestep1',
+        'lda temp5', 'rts'] : []),
+      // The playfield's fade step: each of its palettes a step (A the colors not there yet); and whether each of their colors is A
+      // (A 1, else 0).
+      ...(this.pfFades.has('pf') ? ['@_pcfpf', 'lda #0', 'sta temp7', ...eachPalette('_pcfpf1', [`lda ${v('_pcftpf')}`, 'sta temp1',
+        'jsr _sprfadestep', 'ora temp7', 'sta temp7']), 'lda temp7', 'rts',
+      '@_pcfsame', 'sta temp7', ...eachPalette('_pcfsame1', ['ldy #3', 'ldx temp3', '@_pcfsame2', `lda ${palcol},x`, 'cmp temp7',
+        'bne _pcfsame3', 'inx', 'dey', 'bne _pcfsame2']), 'lda #1', 'rts', '@_pcfsame3', 'lda #0', 'rts'] : []),
+      // The rainbow: A the kind of range, temp1 the offset; the three colors from the range's ramp (or the ROM) on from the offset.
+      ...(rainbows ? ['@_sprrainbow', 'tax', 'lda _sprrbwlo,x', 'sta temp4', 'lda _sprrbwhi,x', 'sta temp5', 'lda _sprrbwlen,x',
+        'sta temp6', 'beq _sprrainbow2', 'lda temp1', '@_sprrainbow1', 'cmp temp6', 'bcc _sprrainbow1a', 'sbc temp6', 'jmp _sprrainbow1',
+        '@_sprrainbow1a', 'sta temp1', '@_sprrainbow2', 'ldy temp1',
+        ...Array.from({length: 3}, () => ['lda (temp4),y', 'ldx temp3', `sta ${palcol},x`, 'ldx temp2', 'sta P0C1,x', 'inc temp3', 'inc temp2', 'iny'])
+            .flat(), 'rts'] : []),
+      // The playfield's rainbow: its palettes from the offset (or the frame counter), 3 colors on for each; and stopped, their colors
+      // back. (_pcrn the offset of the palette.)
+      ...(this.pfRainbow ? ['@_pcrstep', `lda ${v('_pcro')}`, `sta ${v('_pcrn')}`, `lda ${bitParts(B.flagBit('pfrainbow', 'frame')).byte}`,
+        `and #${bitParts(B.flagBit('pfrainbow', 'frame')).mask}`, 'beq _pcrstep0', `lda ${v('_frame')}`, `sta ${v('_pcrn')}`, '@_pcrstep0',
+        ...(pfPalettes.length ? eachPalette('_pcrstep1', [`lda ${v('_pcrn')}`, 'sta temp1', 'clc', 'adc #3', `sta ${v('_pcrn')}`,
+          `lda ${v('_pcrk')}`, 'jsr _sprrainbow']) : []), 'rts',
+        '@_pcrstop', ...pfPalettes.flatMap((p) => [`lda #${p}`, 'jsr _sprpalreset']), 'rts'] : []),
+      // A palette's colors back to the project's (A the palette).
+      '@_sprpalreset', 'sta temp1', 'asl', 'asl', 'tay', 'lda temp1', 'asl', 'clc', 'adc temp1', 'tax', 'lda #3', 'sta temp1',
+      '@_sprpalreset1', 'lda _sprpalinit,x', `sta ${palcol},x`, 'sta P0C1,y', 'inx', 'iny', 'dec temp1', 'bne _sprpalreset1', 'rts',
+      '@_sprpalinit', `.byte ${initial.join(',')}`,
+      // (From the last: _pcfi counts down, so the first palette is first.)
+      ...(pfPalettes.length ? ['@_pcfpals', `.byte ${[...pfPalettes].reverse().join(',')}`] : []),
+      // (The ranges: the ROM's bytes, then each ramp, repeated to RAMP_BYTES and 2 more for the colors after the last.)
+      ...(rainbows ? [
+        '@_sprrbwlo', `.byte 0${this.rainbowRanges.map((range, i) => `,<_sprrbw${i + 1}`).join('')}`,
+        '@_sprrbwhi', `.byte ${NOISE_PAGE}${this.rainbowRanges.map((range, i) => `,>_sprrbw${i + 1}`).join('')}`,
+        '@_sprrbwlen', `.byte 0${this.rainbowRanges.map((range) => `,${Math.floor(RAMP_BYTES / range.span) * range.span}`).join('')}`,
+        ...this.rainbowRanges.flatMap((range, i) => {
+          const length = Math.floor(RAMP_BYTES / range.span) * range.span + 2;
+          const bytes = Array.from({length}, (_, row) => rainbowColor(range, row));
+          return [`@_sprrbw${i + 1}`, ...Array.from({length: Math.ceil(length / 16)}, (_, line) => `.byte ${bytes.slice(line * 16, line * 16 + 16).join(',')}`)];
+        }),
+      ] : []),
+    ];
+    subroutines.push('@_sprcolors', 'asm', ...this.longBranches(lines), 'end');
+    return {subroutines, setup};
   };
 };

@@ -180,13 +180,18 @@ export default (BlocklyArg, B) => {
       throw new Error(`"${block.toString(40)}": the playfield color is not on the Atari 7800 (the tiles take their colors from their palettes)`);
     }
   };
+  // (With a fade of the background's color the color is kept in _palcol too, where the fade reads it: b7800/sprite-effects.js.)
+  const backgroundFaded = () => B.enabledBlocks.some((block) => block.type === 'background_fade_to' && block.getFieldValue('VAR') === 'COLUBK');
   forBlock['background_set_color'] = function(block) {
     backgroundColorOnly(block);
-    return `BACKGRND = ${value(block, 'VALUE') || '0'}\n`;
+    const color = value(block, 'VALUE') || '0';
+    if (!backgroundFaded()) return `BACKGRND = ${color}\n`;
+    const palcol = B.devVar('_palcol', 25);
+    return [`${palcol}[24] = ${color}`, `BACKGRND = ${palcol}[24]`].join('\n') + '\n';
   };
   forBlock['background_get_color'] = function(block) {
     backgroundColorOnly(block);
-    return ['BACKGRND', B.ORDER_ATOMIC];
+    return [backgroundFaded() ? `${B.devVar('_palcol', 25)}[24]` : 'BACKGRND', B.ORDER_ATOMIC];
   };
 
   // Scrolling: Left moves the picture left (the view right, a pixel), Up moves it up (the view down, a row); 2x two rows. The view stops
@@ -196,7 +201,14 @@ export default (BlocklyArg, B) => {
     const steps = {up: ['_bgdown', 1], down: ['_bgup', 1], upup: ['_bgdown', 2], downdown: ['_bgup', 2], left: ['_bgright', 1],
       right: ['_bgleft', 1]}[block.getFieldValue('DIRECTION')];
     if (!steps) return '';
-    const lines = Array(steps[1]).fill(`gosub ${steps[0]}`);
+    let lines = Array(steps[1]).fill(`gosub ${steps[0]}`);
+    // (With a Playfield transition, Up and Down go through it: a scroll its way brings in a row, 2x as well; see b7800/pf-draw.js.)
+    if (B.pfTransition && steps[0] !== '_bgright' && steps[0] !== '_bgleft') {
+      use({transition: true});
+      const through = steps[0] === '_bgdown' ? '_bgtrup' : '_bgtrdown';
+      const skip = B.newLabel('bgtr');
+      lines = steps[1] === 2 ? [`if ${v('_bgtr')} then goto ${skip}`, `gosub ${steps[0]}`, `@${skip}`, `gosub ${through}`] : [`gosub ${through}`];
+    }
     // (The sprites that scroll with the playfield move with it up and down: b7800/sprite-effects.js.)
     return (B.spriteFollow && !['left', 'right'].includes(block.getFieldValue('DIRECTION')) ? B.scrollFollowLines(lines) : lines).join('\n') + '\n';
   };
@@ -461,6 +473,9 @@ export default (BlocklyArg, B) => {
         ...maxSy('_bgsetrow1'), `cmp ${nw}`, 'bcc _bgsetrow2', `lda ${nw}`, '@_bgsetrow2', `sta ${sy}`, ...setBit('dirty'),
       ]), 'return');
     }
+    // The Draw blocks' engine, Playfield area is clear and the transition (b7800/pf-draw.js).
+    const drawn = this.pfDrawProgram();
+    subroutines.push(...drawn.subroutines);
     // The start of a frame (see frameLines): the background drawn again when it changed, else the saved one back (its x moved when the
     // view moved within a tile).
     subroutines.push('@_bgframe',
@@ -488,6 +503,8 @@ export default (BlocklyArg, B) => {
           `lda ${w}`, 'sec', `sbc ${tx}`, `cmp #${tilesDrawn}`, 'bcc _bgplot3', `lda #${tilesDrawn}`, '@_bgplot3', `sta ${n}`,
           `lda ${h}`, 'sec', `sbc ${sy}`, `cmp #${rows}`, 'bcc _bgplot4', `lda #${rows}`, '@_bgplot4', `sta ${nrows}`, 'lda #0', `sta ${r}`,
           '@_bgplotrow', `lda ${r}`, `cmp ${nrows}`, 'bcc _bgplotgo', 'jmp _bgplotdone', '@_bgplotgo',
+          // (While a background comes in, the row's cells are found for each row: b7800/pf-draw.js.)
+          ...(this.bg.transition ? [`lda ${v('_bgtr')}`, 'beq _bgplottr', 'jsr _bgtrrowp', '@_bgplottr'] : []),
           ...(onePalette ? [
             // (One palette for every tile: the row is one run, its empty cells drawn empty.)
             'lda #0', `sta ${rs}`, `ldy ${n}`, 'dey', `sty ${rl}`, `lda #${data.palettes.length ? data.palettes[0] << 5 : 0}`, `sta ${rp}`,
@@ -550,6 +567,7 @@ export default (BlocklyArg, B) => {
       ...(onePalette ? [] : byteRows('_tilepalc', [0, 0, ...data.palettes.flatMap((palette) => [palette << 5, 0])])),
       ...byteRows('_tilesolid', [0, ...data.tiles.map((tile) => (tile.solid ? 1 : 0))]),
       ...maps,
+      ...drawn.tables,
       // (The tiles start a graphics block: a tile's character is its place in it.)
       `if <${graphics.name} != 0`, 'echo "The tiles do not start a graphics block"', 'err', 'endif',
     ]).join('\n');
