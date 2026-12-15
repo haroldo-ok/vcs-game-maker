@@ -52,6 +52,8 @@ export default (Blockly, B) => {
     B.spritesUsed.add(index);
     return index;
   };
+  // (For the sprite effects too: b7800/sprite-effects.js.)
+  B.spriteOfBlock = spriteOf;
   const at = (table, index) => `${B.devVar(table)}[${index}]`;
   // What a Player get / set / change block's VAR names, without the player: x, y, animation, frame, realcolor, visibility, ...
   const propertyOf = (block) => {
@@ -231,6 +233,26 @@ export default (Blockly, B) => {
     if (OBJECT_NAMES.includes(name)) return B.objectSlot(name);
     throw notYet(block, name === 'playfield' ? 'The Playfield' : 'The pool sprite');
   };
+  // Distance X or Y between two sprites, or between a sprite and a number: the larger place less the smaller (worked out where it is
+  // read, not every frame as on the 2600).
+  const distance = (a, b) => {
+    const held = B.preambleResult();
+    return [`${held} = ${a} - ${b}`, `if ${a} < ${b} then ${held} = ${b} - ${a}`, held].join('\n');
+  };
+  ['x', 'y'].forEach((axis) => {
+    forBlock[`distance_${axis}_get`] = function(block) {
+      const a = at(`_spr${axis}`, slotOfName(block, block.getFieldValue('VAR0')));
+      const b = at(`_spr${axis}`, slotOfName(block, block.getFieldValue('VAR1')));
+      return [distance(a, b), B.ORDER_ATOMIC];
+    };
+    forBlock[`distance_${axis}_to_point_get`] = function(block) {
+      const a = at(`_spr${axis}`, slotOfName(block, block.getFieldValue('VAR0')));
+      const point = (value(block, 'POINT', B.ORDER_ATOMIC) || '0').trim();
+      if (/^(\d+|\$[0-9a-fA-F]+|%[01]+)$/.test(point)) return [distance(a, point), B.ORDER_ATOMIC];
+      const held = B.preambleResult();
+      return [`${held} = ${point}\n${distance(a, held)}`, B.ORDER_ATOMIC];
+    };
+  });
   // The bit the test leaves its answer in.
   // (For the behaviors too: b7800/motion.js.)
   B.slotOfName = slotOfName;
@@ -387,12 +409,15 @@ export default (Blockly, B) => {
     // (The blocks that test the solid tiles: b7800/solid.js.)
     const solid = this.solidProgram();
     // (The blocks asked for these as they were made, before the number of sprites was known.)
-    ['_sprx', '_spry', '_spra', '_sprf', '_sprt', '_sprp', '_sprs'].forEach((name) => {
+    // (And those of the sprite effects, when used: b7800/sprite-effects.js.)
+    ['_sprx', '_spry', '_spra', '_sprf', '_sprt', '_sprp', '_sprs', ...(this.spriteSize ? ['_sprz'] : []),
+      ...(this.spriteNoise ? ['_sprno', '_sprnh'] : [])].forEach((name) => {
       this.devVars.get(this.devVar(name)).bytes = count;
     });
     const graphics = this.spriteGraphics();
     const list = graphics.animations;
     const v = (name) => this.devVar(name);
+    const effects = this.spriteEffectsProgram(this.slotMark('count'), list[0].name);
     const [w, anim, frame, once, flags, timer, index] = ['_sprw', '_sprv', '_sprfr', '_spran', '_sprflags', '_sprtm', '_spri'].map(v);
     const [px, py] = ['_plotx', '_ploty'].map(v);
     const hit = this.hitUsed ? this.flagBit('hit', 'result') : null;
@@ -477,15 +502,22 @@ export default (Blockly, B) => {
         `if ${frame} < ${py} then ${hit} = 1`,
         'return',
         ''] : []),
+      // (A sprite showing ROM noise is drawn by _sprnoise: b7800/sprite-effects.js.)
+      ...(this.spriteNoise ? ['@_sprplotone', `if ${flags}{6} then goto _sprnoise`] : []),
       '@_sprplot',
       ...(list.length > 1 ? [`on ${once} goto ${list.map((a, i) => `_sprplot${i}`).join(' ')}`] : []),
       ...list.flatMap((a, i) => [`@_sprplot${i}`, `plotsprite ${a.name} ${timer} ${px} ${py} ${frame}`, 'return']),
     ];
     // (The work of every frame: each sprite's animation moves on, and a shown sprite is drawn. A missile is in its player's palette, as
     // on the 2600.)
+    const plot = this.spriteNoise ? 'gosub _sprplotone' : 'gosub _sprplot';
+    const copies = this.spriteSize ? v('_sprcz') : null;
     const common = [
       ...['missile0', 'missile1'].filter((name) => this.objectSlots.has(name)).map((name) =>
         `${arr('_sprp', this.objectSlots.get(name))} = ${this.spritesUsed.has(Number(name.slice(-1))) ? arr('_sprp', name.slice(-1)) : 0}`),
+      // (A missile has its player's copies, as on the 2600.)
+      ...(this.spriteSize ? ['missile0', 'missile1'].filter((name) => this.objectSlots.has(name) && this.spritesUsed.has(Number(name.slice(-1))))
+          .map((name) => `${arr('_sprz', this.objectSlots.get(name))} = ${arr('_sprz', name.slice(-1))}`) : []),
       ...(motion ? motion.common : []),
       ...(solid ? solid.common : []),
       // (The pairs of the overlap blocks, as they are at the end of the frame: started or stopped overlapping since the last one.)
@@ -499,6 +531,8 @@ export default (Blockly, B) => {
       `${flags} = ${arr('_sprs', index)} & %11110111`,
       `${once} = ${arr('_spra', index)}`,
       `if ${flags}{2} then goto _sprdraw`,
+      // (Paused: b7800/sprite-effects.js.)
+      ...(this.spritePlayback ? [`if ${flags}{4} then goto _sprdraw`] : []),
       `${timer} = ${arr('_sprt', index)}`,
       `if ${timer} then ${arr('_sprt', index)} = ${timer} - 1 : goto _sprdraw`,
       `${frame} = ${arr('_sprf', index)} + 1`,
@@ -518,7 +552,11 @@ export default (Blockly, B) => {
       `${py} = ${arr('_spry', index)}`,
       `${frame} = ${arr('_sprf', index)}`,
       `${timer} = ${arr('_sprp', index)}`,
-      'gosub _sprplot',
+      plot,
+      // (Its copies, the 2600's player size: the second and the third copy so many color clocks on.)
+      ...(this.spriteSize ? [`${copies} = ${arr('_sprz', index)}`, `if !${copies} then goto _sprnext`, `${px} = _sprcopy2[${copies}]`,
+        `${px} = ${px} + ${arr('_sprx', index)}`, plot, `${copies} = _sprcopy3[${copies}]`, `if !${copies} then goto _sprnext`,
+        `${px} = ${copies} + ${arr('_sprx', index)}`, plot] : []),
       '@_sprnext',
       `if ${index} then goto _sprloop`,
     ];
@@ -545,9 +583,12 @@ export default (Blockly, B) => {
       ...(framePalettes ? [['_framepal', list.flatMap((a) => a.framePalettes)]] : []),
       ...(motion ? motion.tables : []),
       ...(solid ? solid.tables : []),
+      ...(this.spriteSize ? [['_sprcopy2', [0, 16, 32, 16, 64, 0, 32, 0]], ['_sprcopy3', [0, 0, 0, 32, 0, 0, 64, 0]]] : []),
       ...(this.hitUsed || this.boxTablesUsed ? [['_framewid', list.flatMap((a) => a.boxWidths)], ['_framehgt', list.flatMap((a) => a.boxHeights)]] : []),
     ];
     if (motion) subroutines.push('', ...motion.subroutines);
+    subroutines.push('', ...effects.subroutines);
+    setup.push(...effects.setup);
     if (solid) {
       subroutines.push('', ...solid.subroutines);
       setup.push(...solid.setup);

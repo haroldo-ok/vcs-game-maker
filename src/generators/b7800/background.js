@@ -57,15 +57,18 @@ export default (BlocklyArg, B) => {
     const step = FORMATS_7800[format].paletteStep;
     const tiles = copy.tiles7800;
     const indexOfId = new Map(tiles.map((tile, i) => [tile.id, i]));
+    // (A character's bytes: 2 with doublewide on, see hooks/rom-7800.js.)
+    const bytes = this.options.charBytes;
     this.bgDataMade = {
       format,
+      bytes,
       // (A tile's width in clocks, the shifts that divide by it, and the tiles across the screen.)
-      clocks: tileClocksOf(format),
-      shift: Math.log2(tileClocksOf(format)),
-      across: screenTilesAcrossOf(format),
+      clocks: tileClocksOf(format, bytes),
+      shift: Math.log2(tileClocksOf(format, bytes)),
+      across: screenTilesAcrossOf(format, bytes),
       tiles,
-      // (A tile's character: 2 times its number, the empty tile being 0.)
-      charOf: (id) => (indexOfId.has(id) ? 2 * (indexOfId.get(id) + 1) : 0),
+      // (A tile's character: its number times a character's bytes, the empty tile being 0.)
+      charOf: (id) => (indexOfId.has(id) ? bytes * (indexOfId.get(id) + 1) : 0),
       palettes: tiles.map((tile) => tile.palette7800 - (tile.palette7800 % step)),
       backgrounds: copy.backgrounds,
       rows: mapRowsOf(this.options, scoreShown7800(config)),
@@ -108,9 +111,11 @@ export default (BlocklyArg, B) => {
   const readCell = (block, how) => {
     const result = B.preambleResult();
     const skip = B.newLabel('bgget');
-    return [...cellLines(block), 'asm', 'jsr _bgcell', `beq ${skip}`, 'ldy #0', 'lda (temp8),y', 'lsr',
+    return [...cellLines(block), 'asm', 'jsr _bgcell', `beq ${skip}`, 'ldy #0', 'lda (temp8),y', ...charToTile(),
       ...(how === 'solid' ? ['tax', 'lda _tilesolid,x'] : []), `@${skip}`, `sta ${result}`, 'end', result].join('\n');
   };
+  // A cell's character in A made its tile's number (the character divided by a character's bytes).
+  const charToTile = () => (B.backgroundData().bytes === 2 ? ['lsr'] : []);
   const writeCell = (block, charCode) => {
     use({cell: true, ram: true});
     const skip = B.newLabel('bgset');
@@ -119,11 +124,11 @@ export default (BlocklyArg, B) => {
   };
 
   forBlock['background_tile_set'] = function(block) {
-    // (Tile n is the Playfield tab's Tile n: character 2n; numbers past the last tile are the empty tile.)
+    // (Tile n is the Playfield tab's Tile n: character 2n, n with Double-wide tiles off; numbers past the last tile are the empty tile.)
     const tile = value(block, 'TILE') || '0';
     const count = B.backgroundData().tiles.length;
     const charVar = v('_bgch');
-    return [`${charVar} = ${tile}`, `if ${charVar} > ${count} then ${charVar} = 0`].join('\n') + '\n' + writeCell(block, `${charVar} * 2`);
+    return [`${charVar} = ${tile}`, `if ${charVar} > ${count} then ${charVar} = 0`].join('\n') + '\n' + writeCell(block, B.backgroundData().bytes === 2 ? `${charVar} * 2` : charVar);
   };
   forBlock['background_tile_get'] = function(block) {
     return [readCell(block, 'tile'), B.ORDER_ATOMIC];
@@ -135,7 +140,7 @@ export default (BlocklyArg, B) => {
   forBlock['background_change_pixel'] = function(block) {
     const data = B.backgroundData();
     const first = Math.max(0, data.tiles.findIndex((tile) => tile.solid));
-    const solidChar = 2 * (first + 1);
+    const solidChar = data.bytes * (first + 1);
     const op = block.getFieldValue('OPERATION');
     if (op === 'on') return writeCell(block, String(solidChar));
     if (op === 'off') return writeCell(block, '0');
@@ -145,6 +150,25 @@ export default (BlocklyArg, B) => {
     return [...read, `if ${result} then ${v('_bgch')} = 0 else ${v('_bgch')} = ${solidChar}`].join('\n') + '\n' +
       writeCell(block, v('_bgch'));
   };
+  // Playfield offset: the tiles of the map shown move a cell (the 2600 moves the playfield's pixels): an area's rows or columns each go
+  // round inside the area, the first left (up) and the next right (down) for the alternate ones; "all left" and "all right" carry the
+  // tile that leaves a row on to the next row (the last to the first), as the 2600's pixels do. The area is in cells of the map (columns
+  // and rows from 0). _bgod: bit 0 columns, bit 1 the first goes right (down), bit 2 alternate, bit 3 carry.
+  const OFFSET_FLAGS = {alternate: 4, alternate_rl: 6, left: 8, right: 10, wrap_left: 0, wrap_right: 2, alternate_ud: 5,
+    alternate_du: 7, up: 1, down: 3, wrap_up: 1, wrap_down: 3};
+  forBlock['background_offset'] = function(block) {
+    use({cell: true, ram: true, offset: true});
+    const flags = OFFSET_FLAGS[block.getFieldValue('DIRECTION')] || 0;
+    const [ox, oy, ow, oh] = ['_bgox', '_bgoy', '_bgow', '_bgoh'].map(v);
+    const area = block.getFieldValue('WHOLE') === 'TRUE' || !block.getInput('X1') ? [`${ox} = 0`, `${oy} = 0`, `${ow} = 255`, `${oh} = 255`] : [
+      // (The corners in order, then the size.)
+      `${ox} = ${value(block, 'X1') || '0'}`, `${ow} = ${value(block, 'X2') || '0'}`,
+      `if ${ow} < ${ox} then temp1 = ${ow} : ${ow} = ${ox} : ${ox} = temp1`, `${ow} = ${ow} - ${ox}`, `${ow} = ${ow} + 1`,
+      `${oy} = ${value(block, 'Y1') || '0'}`, `${oh} = ${value(block, 'Y2') || '0'}`,
+      `if ${oh} < ${oy} then temp1 = ${oh} : ${oh} = ${oy} : ${oy} = temp1`, `${oh} = ${oh} - ${oy}`, `${oh} = ${oh} + 1`];
+    return [...area, `${v('_bgod')} = ${flags}`, 'asm', 'jsr _bgoff', 'end'].join('\n') + '\n';
+  };
+
   forBlock['background_clear'] = function() {
     use({ram: true});
     return 'gosub _bgclear\n';
@@ -172,7 +196,9 @@ export default (BlocklyArg, B) => {
     const steps = {up: ['_bgdown', 1], down: ['_bgup', 1], upup: ['_bgdown', 2], downdown: ['_bgup', 2], left: ['_bgright', 1],
       right: ['_bgleft', 1]}[block.getFieldValue('DIRECTION')];
     if (!steps) return '';
-    return Array(steps[1]).fill(`gosub ${steps[0]}`).join('\n') + '\n';
+    const lines = Array(steps[1]).fill(`gosub ${steps[0]}`);
+    // (The sprites that scroll with the playfield move with it up and down: b7800/sprite-effects.js.)
+    return (B.spriteFollow && !['left', 'right'].includes(block.getFieldValue('DIRECTION')) ? B.scrollFollowLines(lines) : lines).join('\n') + '\n';
   };
   forBlock['background_scroll_edge_reached'] = function(block) {
     use({scroll: true});
@@ -234,7 +260,8 @@ export default (BlocklyArg, B) => {
     const data = this.backgroundData();
     const format = data.format;
     const zone = this.options.zoneHeight;
-    const tileWidth = tileWidthOf(format);
+    const bytes = data.bytes;
+    const tileWidth = tileWidthOf(format, bytes);
     const tiles = this.bg.used ? data.tiles : [];
     const rows = Array.from({length: zone}, (_, y) => [
       ...Array(tileWidth).fill(0),
@@ -242,20 +269,20 @@ export default (BlocklyArg, B) => {
     ]);
     const digits = withScore ? this.scoreDigitPixels(tileWidth, zone) : [];
     digits.forEach((row, y) => rows[y].push(...row));
-    const glyphBase = 2 * rows[0].length / tileWidth;
+    const glyphBase = bytes * rows[0].length / tileWidth;
     const glyphs = this.textUsed ? this.textGlyphPixels(tileWidth, zone) : [];
     glyphs.forEach((row, y) => rows[y].push(...row));
     const width = rows[0].length;
-    // (A graphics block line is 256 bytes: a character is 2.)
-    if (width / tileWidth * 2 > 256) {
-      throw new Error(`The tiles and the score's digits are ${width / tileWidth * 2} bytes across, more than the 256 of a graphics block: ` +
+    // (A graphics block line is 256 bytes: a character is 2, or 1.)
+    if (width / tileWidth * bytes > 256) {
+      throw new Error(`The tiles and the score's digits are ${width / tileWidth * bytes} bytes across, more than the 256 of a graphics block: ` +
         'take tiles away (or the secondary score font, or letters from the messages shown)');
     }
     const pixels = rows.flatMap((row) => row.map((raw, x) => pngIndexOf(format, clampValue(format, raw), x)));
     const colors = incgraphicColors(format);
     const name = this.nameDB_.getName('tiles7800', Blockly.Names.DEVELOPER_VARIABLE_TYPE).replace(/[^A-Za-z0-9]/g, '');
     this.charGraphicsMade = {name, files: {[`gfx/${name}.png`]: encodeIndexedPng(width, zone, pixels, PNG_PALETTE.slice(0, colors.length))},
-      lines: [`incgraphic gfx/${name}.png ${format} ${colors.join(' ')}`], digitBase: 2 * (tiles.length + 1), glyphBase};
+      lines: [`incgraphic gfx/${name}.png ${format} ${colors.join(' ')}`], digitBase: bytes * (tiles.length + 1), glyphBase};
     return this.charGraphicsMade;
   };
 
@@ -318,6 +345,45 @@ export default (BlocklyArg, B) => {
         'lda #1', 'rts', '@_bgcellout', 'lda #0', 'rts',
       ]));
     }
+    // Playfield offset (see background_offset): the area _bgox, _bgoy, _bgow wide and _bgoh tall (cut to the map), _bgod how it moves.
+    // _bgrotrow turns the row at temp8/temp9 (_bgow cells) a cell left (temp4 0) or right (1); _bgrotcol the column from temp8/temp9
+    // (_bgoh cells) up (0) or down (1). (temp5 counts the rows or columns, temp3 holds the cell that goes round, temp1 and temp2 and temp6
+    // and temp7 point at cells.)
+    if (this.bg.offset) {
+      const [ox, oy, ow, oh, od] = ['_bgox', '_bgoy', '_bgow', '_bgoh', '_bgod'].map(v);
+      // (The direction of row or column temp5: bit 1, the other way for an odd one when it alternates.)
+      const directionOf = (label) => [`lda ${od}`, 'lsr', 'and #1', 'sta temp4', `lda ${od}`, 'and #4', `beq ${label}`, 'lda temp5', 'and #1',
+        'eor temp4', 'sta temp4', `@${label}`];
+      subroutines.push(...asm([
+        '@_bgoff', `lda ${ox}`, `sta ${v('_bgcc')}`, `lda ${oy}`, `sta ${v('_bgcr')}`, 'jsr _bgcell', 'bne _bgoff1', 'rts',
+        '@_bgoff1', `lda ${w}`, 'sec', `sbc ${ox}`, `cmp ${ow}`, 'bcs _bgoff2', `sta ${ow}`, '@_bgoff2', `lda ${h}`, 'sec', `sbc ${oy}`,
+        `cmp ${oh}`, 'bcs _bgoff3', `sta ${oh}`, '@_bgoff3', `lda ${ow}`, 'beq _bgoff0', `lda ${oh}`, 'bne _bgoff4', '@_bgoff0', 'rts', '@_bgoff4',
+        'lda #0', 'sta temp5',
+        `lda ${od}`, 'and #1', 'bne _bgoffcol',
+        '@_bgoffrow', ...directionOf('_bgoffrow1'), 'jsr _bgrotrow', ...addTo('temp8', 'temp9', w, '_bgoffrow2'), 'inc temp5', 'lda temp5',
+        `cmp ${oh}`, 'bne _bgoffrow',
+        // (Carry: the column of the rows' ends goes round too, the last column up for left, the first down for right.)
+        `lda ${od}`, 'and #8', 'beq _bgoff8', 'jsr _bgcell', `lda ${od}`, 'lsr', 'and #1', 'sta temp4', 'bne _bgoffcarry', `ldx ${ow}`, 'dex',
+        'txa', 'clc', 'adc temp8', 'sta temp8', 'bcc _bgoffcarry', 'inc temp9', '@_bgoffcarry', 'jsr _bgrotcol', 'jmp _bgoff8',
+        '@_bgoffcol', ...directionOf('_bgoffcol1'), 'jsr _bgrotcol', 'inc temp8', 'bne _bgoffcol2', 'inc temp9', '@_bgoffcol2', 'inc temp5',
+        'lda temp5', `cmp ${ow}`, 'bne _bgoffcol',
+        '@_bgoff8', ...setBit('dirty'), 'rts',
+        '@_bgrotrow', `ldx ${ow}`, 'dex', 'bne _bgrotrow1', 'rts', '@_bgrotrow1', 'stx temp2', 'lda temp4', 'bne _bgrotrow3', 'ldy #0',
+        'lda (temp8),y', 'sta temp3', '@_bgrotrow2', 'iny', 'lda (temp8),y', 'dey', 'sta (temp8),y', 'iny', 'cpy temp2', 'bne _bgrotrow2',
+        'lda temp3', 'sta (temp8),y', 'rts',
+        '@_bgrotrow3', 'ldy temp2', 'lda (temp8),y', 'sta temp3', '@_bgrotrow4', 'dey', 'lda (temp8),y', 'iny', 'sta (temp8),y', 'dey',
+        'bne _bgrotrow4', 'lda temp3', 'sta (temp8),y', 'rts',
+        '@_bgrotcol', `ldx ${oh}`, 'dex', 'bne _bgrotcol1', 'rts', '@_bgrotcol1', 'lda temp8', 'sta temp6', 'lda temp9', 'sta temp7', 'ldy #0',
+        'lda temp4', 'bne _bgrotcol3', 'lda (temp6),y', 'sta temp3',
+        '@_bgrotcol2', 'lda temp6', 'clc', `adc ${w}`, 'sta temp1', 'lda temp7', 'adc #0', 'sta temp2', 'lda (temp1),y', 'sta (temp6),y',
+        'lda temp1', 'sta temp6', 'lda temp2', 'sta temp7', 'dex', 'bne _bgrotcol2', 'lda temp3', 'sta (temp6),y', 'rts',
+        // (Down: from the bottom cell up.)
+        '@_bgrotcol3', 'stx temp1', '@_bgrotcol4', ...addTo('temp6', 'temp7', w, '_bgrotcol5'), 'dec temp1', 'bne _bgrotcol4',
+        'lda (temp6),y', 'sta temp3',
+        '@_bgrotcol6', 'lda temp6', 'sec', `sbc ${w}`, 'sta temp1', 'lda temp7', 'sbc #0', 'sta temp2', 'lda (temp1),y', 'sta (temp6),y',
+        'lda temp1', 'sta temp6', 'lda temp2', 'sta temp7', 'dex', 'bne _bgrotcol6', 'lda temp3', 'sta (temp6),y', 'rts',
+      ]));
+    }
     // The solid tiles under a box (see b7800/solid.js): _sbx, _sby, _sbw and _sbh the box on the screen, _sbdir the order the cells
     // are looked at in (bit 0 the rows from the bottom up, bit 1 the columns from the right). A is 1 when a cell of a solid tile is in
     // it (the first in that order: _sbrow its row on the screen, _sbcol its column of the map), else 0. Only the rows the screen shows
@@ -347,9 +413,9 @@ export default (BlocklyArg, B) => {
         `adc ${w}`, '@_bgsmul1', 'ror', 'ror temp8', 'dex', 'bne _bgsmul', 'sta temp9', 'lda temp8', 'clc', `adc ${bl}`, 'sta temp8',
         'lda temp9', `adc ${bh}`, 'sta temp9',
         `lda ${sbdir}`, 'and #2', 'bne _bgsright', 'ldy temp5',
-        '@_bgsleft1', 'lda (temp8),y', 'lsr', 'tax', 'lda _tilesolid,x', 'bne _bgshit', 'cpy temp6', 'iny', 'bcc _bgsleft1', 'jmp _bgsnext',
+        '@_bgsleft1', 'lda (temp8),y', ...charToTile(), 'tax', 'lda _tilesolid,x', 'bne _bgshit', 'cpy temp6', 'iny', 'bcc _bgsleft1', 'jmp _bgsnext',
         '@_bgsright', 'ldy temp6',
-        '@_bgsright1', 'lda (temp8),y', 'lsr', 'tax', 'lda _tilesolid,x', 'bne _bgshit', 'cpy temp5', 'beq _bgsnext', 'dey',
+        '@_bgsright1', 'lda (temp8),y', ...charToTile(), 'tax', 'lda _tilesolid,x', 'bne _bgshit', 'cpy temp5', 'beq _bgsnext', 'dey',
         'jmp _bgsright1',
         '@_bgsnext', `lda ${sbdir}`, 'lsr', 'bcs _bgsup', 'lda temp7', 'cmp temp2', 'beq _bgsnone', 'inc temp7', 'jmp _bgsrow',
         '@_bgsup', 'lda temp7', 'cmp temp1', 'beq _bgsnone', 'dec temp7', 'jmp _bgsrow',

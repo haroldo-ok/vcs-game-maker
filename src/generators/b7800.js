@@ -28,6 +28,8 @@ import installScore from './b7800/score';
 import installText from './b7800/text';
 import installSound from './b7800/sound';
 import installSpeech from './b7800/speech';
+import installTriggers from './b7800/triggers';
+import installSpriteEffects from './b7800/sprite-effects';
 
 const B7800 = new Blockly.Generator('B7800');
 B7800.addReservedWords(RESERVED_NAMES_7800.join(','));
@@ -104,6 +106,10 @@ B7800.init = function(workspace) {
   this.flagFamilies = new Map();
   this.commonLines = [];
   this.runOnceCount = 0;
+  // Whether a Shake screen block is used (see commonGameLogic).
+  this.shakeUsed = false;
+  // The Draw screen blocks' frames: true in the game, false on the title screen (see draw_screen in b7800/blocks.js).
+  this.drawFrames = new Set();
   this.runOnceTotal = this.enabledBlocks.filter((block) => block.type === 'event_run_once').length;
   this.everyCounters = new Map();
   this.switchEdges = new Set();
@@ -145,12 +151,39 @@ B7800.init = function(workspace) {
   this.scoreBcdUsed = false;
   this.scoreColorUsed = false;
   this.scoreFontSwitched = false;
+  // (The score bars and their color, and the two score layouts in the program: see b7800/score.js.)
+  this.scoreBarsUsed = false;
+  this.scoreBarColorUsed = false;
+  this.scoreLayoutScan();
+  // The sprite effects the blocks use (see b7800/sprite-effects.js); whether a sprite follows the playfield's scrolling is known first,
+  // for the Playfield scroll blocks.
+  this.spritePlayback = false;
+  this.spriteSize = false;
+  this.spriteNoise = false;
+  this.spriteFades = new Set();
+  this.spriteRainbows = new Set();
+  this.rainbowRanges = [];
+  this.spriteFollow = this.enabledBlocks.some((block) => block.type === 'sprite_scroll_with_playfield_set');
   // What the text blocks use (see b7800/text.js): the messages Show text names (ids as strings), whether one picks a message by number.
   this.textUsed = false;
   this.textById = false;
   this.textShown = new Set();
   this.textColorUsed = false;
   this.textDataMade = null;
+  // (The text area, the scrolling, the line scroll, Clear text after, Blink text and Fade text to; the scrolling messages by id, all of
+  // them by number; the text typed in blocks.)
+  this.textArea = false;
+  this.textScroll = false;
+  this.textLineScroll = false;
+  this.textClearAfter = false;
+  this.textBlink = false;
+  this.textFade = false;
+  this.textScrollIds = new Set();
+  this.textScrollById = false;
+  this.textLiterals = new Map();
+  // The triggers of the scenes (see b7800/triggers.js): the checks and the scenes, and whether a check is made.
+  this.triggerUsed = false;
+  this.triggerScan();
   // What plays sound (see b7800/sound.js).
   this.soundScan();
   // What the AtariVox says and keeps (see b7800/speech.js; after the sound, as it reads the music).
@@ -165,10 +198,12 @@ B7800.newLabel = function(kind) {
 };
 
 // A variable the generator uses (a byte, or `bytes` side by side), named from an underscore; the name it got (a project variable
-// with the same name keeps it, this one gets a number after it).
+// with the same name keeps it, this one gets a number after it). A name given first as a byte and later with more keeps the most.
 B7800.devVar = function(name, bytes = 1) {
   const real = this.nameDB_.getName(name, Blockly.Names.DEVELOPER_VARIABLE_TYPE);
-  if (!this.devVars.has(real)) this.devVars.set(real, {name: real, bytes});
+  const known = this.devVars.get(real);
+  if (!known) this.devVars.set(real, {name: real, bytes});
+  else if (bytes > known.bytes) known.bytes = bytes;
   return real;
 };
 
@@ -199,7 +234,8 @@ B7800.preambleResult = function() {
 // title screen) the score is plotted when it is shown; the text rows in both.
 B7800.frameLines = function(game = false) {
   // (With a background, the frame starts from the background drawn last frame: see b7800/background.js.)
-  return [this.bg.used ? 'gosub _bgframe' : 'clearscreen', ...(game && this.scoreData().shown ? ['gosub _scoreplot'] : []),
+  // (The sprite color blocks' work first, before the screen is drawn: see b7800/sprite-effects.js.)
+  return [...(this.spriteFades.size || this.spriteRainbows.size ? ['gosub _sprcolors'] : []), this.bg.used ? 'gosub _bgframe' : 'clearscreen', ...(game && this.scoreData().shown ? ['gosub _scoreplot'] : []),
     ...(this.textUsed ? ['gosub _txtplot'] : []), 'gosub commongamelogic', 'drawscreen'];
 };
 
@@ -299,6 +335,15 @@ B7800.commonGameLogic = function() {
     lines.push('asm', 'lda SWCHA', ...(joy === 'joy0' ? ['lsr', 'lsr', 'lsr', 'lsr'] : ['and #$0F']), 'eor #$0F', 'tax',
         'lda _joydir8table,x', `sta ${this.devVar(`_${joy}dir8`)}`, 'end');
   });
+  // Shake screen: while frames are left, the picture moves a few lines (7800basic's shakescreen lo, a random 0 to a quarter of a zone)
+  // on the frames the count left is odd, and is put back on the others and at the end.
+  if (this.shakeUsed) {
+    const shake = this.devVar('_shake');
+    const off = this.newLabel('shake');
+    const done = this.newLabel('shake');
+    lines.push(`if ${shake} = 0 then goto ${done}`, `${shake} = ${shake} - 1`, `if !${shake}{0} then goto ${off}`, 'shakescreen lo',
+        `goto ${done}`, `@${off}`, 'shakescreen off', `@${done}`);
+  }
   // The key held on a keypad, 1 to 12 (* is 10, 0 is 11, # is 12), 0 for none.
   this.keypadIds.forEach((port) => {
     const id = this.devVar(`_keypad${port}`);
@@ -369,11 +414,14 @@ B7800.finish = function(code) {
   this.graphicFiles = {...(chars ? chars.files : {}), ...(sprites ? sprites.files : {})};
   const common = [this.commonGameLogic(), ...(sprites ? sprites.common : []), ...this.soundFrameLines(), ...this.speechFrameLines()].join('\n');
   const subroutines = [...this.subroutines.entries()].map(([name, lines]) => [`@${name}`, lines, 'return'].join('\n'));
+  this.drawFrames.forEach((game) => subroutines.push([`@${game ? '_drawframe' : '_drawframetitle'}`, ...this.frameLines(game), 'return'].join('\n')));
   if (background) subroutines.push(background.subroutines);
   subroutines.push(score.subroutines);
   if (text) subroutines.push(text.subroutines);
   if (sound) subroutines.push(sound.subroutines);
   if (speech) subroutines.push(speech.subroutines);
+  const triggers = this.triggerProgram();
+  if (triggers) subroutines.push(triggers);
   if (sprites) subroutines.push(sprites.subroutines.join('\n'));
   const functions = [...this.functions.values()];
   for (let i = this.preambleSlotsUsed; i > 0; i--) this.devVar(`_pv${i - 1}`);
@@ -395,8 +443,8 @@ B7800.finish = function(code) {
     `set zoneheight ${options.zoneHeight}`,
     `set screenheight ${options.screenHeight}`,
     ...(speech ? speech.options : []),
-    // (The tiles and the score's digits are characters 2 bytes wide: before displaymode, which reads it.)
-    ...(chars ? ['set doublewide on'] : []),
+    // (The tiles and the score's digits are characters 2 bytes wide, unless Double-wide tiles is off: before displaymode, which reads it.)
+    ...(chars && this.options.charBytes === 2 ? ['set doublewide on'] : []),
     `displaymode ${options.displayMode}`,
     '',
     ...dims,
@@ -491,6 +539,8 @@ installScore(Blockly, B7800);
 installText(Blockly, B7800);
 installSound(Blockly, B7800);
 installSpeech(Blockly, B7800);
+installTriggers(Blockly, B7800);
+installSpriteEffects(Blockly, B7800);
 
 // Whether a 7800 project has the block (it has code here): the toolbox of a 7800 project shows only these (see filterToolboxFor7800).
 export const supports7800 = (type) => typeof B7800.forBlock[type] === 'function';

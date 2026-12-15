@@ -180,43 +180,13 @@
           <!-- Atari 7800: the 8 palettes of the project (3 colors each, P0C1 to P7C3) and the color to draw with, of the animation
                worked on (its format and palette). -->
           <template v-else-if="is7800Project" v-slot:below-tools>
-            <div class="palettes-7800-root" :class="{'palettes-7800-collapsed': palettes7800Collapsed}">
-              <div class="palettes-7800-label-row">
-                <v-btn
-                  icon
-                  x-small
-                  :title="palettes7800Collapsed ? 'Show palettes' : 'Hide palettes'"
-                  class="palettes-7800-collapse-btn"
-                  @click="togglePalettes7800"
-                >
-                  <v-icon small>{{ palettes7800Collapsed ? 'mdi-chevron-right' : 'mdi-chevron-down' }}</v-icon>
-                </v-btn>
-                <div class="palettes-7800-section-label">Palettes</div>
-              </div>
-              <div v-if="!palettes7800Collapsed" class="palettes-7800">
-                <!-- (A click on a card gives the selected frames that palette; a click on a color changes the color.) -->
-                <div
-                  v-for="(colors, palette) in palettes7800"
-                  :key="palette"
-                  class="palette-7800"
-                  :class="{'palette-7800-selected': paletteCardSelected7800(palette), 'palette-7800-unusable': paletteCardUnusable7800(palette)}"
-                  :title="paletteCardTitle7800(palette)"
-                  @click="handleSelectPalette7800(palette)"
-                >
-                  <span class="palette-7800-label">P{{ palette }}</span>
-                  <span v-for="(color, c) in colors" :key="c" class="palette-7800-color" @click.stop>
-                    <color-swatch-picker
-                      :value="color"
-                      atari7800
-                      square
-                      :allow-clear="false"
-                      :title="`P${palette}C${c + 1}: click to change`"
-                      @input="(byte) => handleSetPaletteColor7800(palette, c, byte)"
-                    />
-                  </span>
-                </div>
-              </div>
-            </div>
+            <palettes-7800
+              collapse-name="player-7800-palettes"
+              :selected="paletteCardsSelected7800"
+              :usable="paletteCardsUsable7800"
+              :card-title="paletteCardTitle7800"
+              @select="handleSelectPalette7800"
+            />
             <div class="draw-values-7800" title="The color to draw with">
               <span class="palette-7800-label">Draw</span>
               <div
@@ -441,7 +411,6 @@
                     </v-menu>
 
                     <v-btn
-                      v-if="!is7800Project"
                       :title="testingId === animation.id ? 'Building...' :
                         buildInProgress ? 'Another build is already running - try again once it finishes' :
                         'Test this animation (played by Player 0) in the emulator'"
@@ -666,7 +635,7 @@ import {is7800} from '../utils/console';
 import {options7800Of} from '../hooks/rom-7800';
 import {FORMATS_7800, FORMAT_DESCRIPTIONS_7800, clampValue, formatOf, formatsOfScreen, framePaletteOf, palettes7800Of, palettesShownOf, palettesUsableOf, indexColors7800Of, cellColors7800Of,
   widthStepOf} from '../utils/sprite-7800';
-import ColorSwatchPicker from '../components/ColorSwatchPicker.vue';
+import Palettes7800 from '../components/Palettes7800.vue';
 
 // Width of one frame editor at 100% zoom. The container is normally sized by
 // its  contents, so this pins it before the zoom factor is applied.
@@ -690,7 +659,7 @@ const copiedFrameRowColors = ref(null);
 const copiedFrameData = ref(null);
 
 export default defineComponent({
-  components: {CardFolderBar, ColorSwatchPicker, ConfirmDeleteMenu, EditorZoom, FrameSelectMark, GraphicBytes, GraphicEditorToolbar, PixelEditor, PixelGridToggle, PlayfieldColorStrip, QuickColorPalette},
+  components: {CardFolderBar, ConfirmDeleteMenu, EditorZoom, FrameSelectMark, GraphicBytes, GraphicEditorToolbar, PixelEditor, PixelGridToggle, Palettes7800, PlayfieldColorStrip, QuickColorPalette},
   props: ['storageFactory', 'title', 'fgColor', 'name'],
   setup(props) {
     const instance = getCurrentInstance();
@@ -788,12 +757,6 @@ export default defineComponent({
     const rowAspectOf = (animation) => (is7800Project.value ? 2 * pixelWidth7800(animation) : (singleHeightOf(animation) ? 2 : 1));
     // The colors of an animation's numbers in its frames' pixel editors (see utils/sprite-7800.js).
     const indexColors7800 = (animation, frame) => (animation ? indexColors7800Of(format7800(animation), palette7800(animation, frame), palettes7800.value) : []);
-    // The toolbar's palette section folds away like the Quick colors of a 2600 project (components/QuickColorPalette.vue),
-    // kept in the same per-tab view storage under a fixed id just for it.
-    const PALETTES_7800_ENTRY = {id: 'palettes-7800'};
-    const {isCollapsed: isPaletteSectionCollapsed, toggleCollapsed: togglePaletteSectionEntry} = useCollapsedIds('player-7800-palettes');
-    const palettes7800Collapsed = computed(() => isPaletteSectionCollapsed(PALETTES_7800_ENTRY));
-    const togglePalettes7800 = () => togglePaletteSectionEntry(PALETTES_7800_ENTRY);
     // The number to draw with, in every animation (the toolbar's Draw colors): an animation with fewer colors draws its last one.
     const drawValue7800 = ref(1);
     const drawColor7800 = (animation, frame) => {
@@ -832,19 +795,18 @@ export default defineComponent({
     });
     // The palette cards shown selected: the palettes the colors of that frame come from (160B: the four of its group; 320B: the group's
     // first only, the chip ignoring the low palette bits; 320C: the group's last three).
-    const paletteCardSelected7800 = (palette) => {
+    const paletteCardsSelected7800 = computed(() => {
       const animation = workedAnimation7800.value;
-      if (!animation) return false;
-      return palettesShownOf(format7800(animation), palette7800(animation, workedFrame7800.value)).includes(palette);
-    };
+      return animation ? palettesShownOf(format7800(animation), palette7800(animation, workedFrame7800.value)) : [];
+    });
     // A card its format cannot take colors from (320B's 1 to 3 and 5 to 7, 320C's 0 and 4) is dimmed; a click on it picks its group.
-    const paletteCardUnusable7800 = (palette) => {
+    const paletteCardsUsable7800 = computed(() => {
       const animation = workedAnimation7800.value;
-      return !!animation && !palettesUsableOf(format7800(animation)).includes(palette);
-    };
+      return animation ? palettesUsableOf(format7800(animation)) : [0, 1, 2, 3, 4, 5, 6, 7];
+    });
     const paletteCardTitle7800 = (palette) => {
       const animation = workedAnimation7800.value;
-      if (!paletteCardUnusable7800(palette)) return `Palette ${palette}: click to use it for the selected frames`;
+      if (paletteCardsUsable7800.value.includes(palette)) return `Palette ${palette}: click to use it for the selected frames`;
       const format = format7800(animation);
       const usable = palettesUsableOf(format);
       return `Palette ${palette}: a ${format} sprite takes its colors from palette ${usable.join(', ').replace(/, (\d)$/, ' or $1')} only`;
@@ -902,14 +864,6 @@ export default defineComponent({
         frame.pixels = resizeRowsToWidth(frame.pixels || [[0]], wanted);
       });
     });
-    // A color of a palette (the Options of the project: palettes7800).
-    const handleSetPaletteColor7800 = (palette, c, byte) => {
-      if (byte == null) return;
-      const config = configurationStorage.value || {};
-      const palettes = palettes7800Of(config).map((colors) => colors.slice());
-      palettes[palette][c] = byte;
-      configurationStorage.value = {...config, palettes7800: palettes};
-    };
     // The ROM bytes beside each animation's ID (see utils/graphic-bytes.js): one player's copy worked out from the pictures, or what the last build measured.
     const measuredGraphicBytes = useMeasuredGraphicBytes();
     const animationBytesEstimate = (animation) => estimateAnimationBytes(animation, configurationStorage.value || {}, (state.value && state.value.animations) || [animation]);
@@ -1608,15 +1562,23 @@ export default defineComponent({
         // drawing (not the 8 pixel wide box) is centered; vertically the middle
         // of the sprite's height (its tallest frame), so empty rows at the top
         // or bottom count and the sprite doesn't jump between frames.
-        let minX = widthOfAnimation(animation); let maxX = -1;
+        // (A 7800 sprite: in color clocks, a 320 format's pixel being half of one, and in lines.)
+        const width = is7800Project.value ? widthOf(animation) : widthOfAnimation(animation);
+        let minX = width; let maxX = -1;
         animation.frames.forEach((frame) => (frame.pixels || []).forEach((row) => row.forEach((on, x) => {
           if (!on) return;
           minX = Math.min(minX, x); maxX = Math.max(maxX, x);
         })));
         const rows = Math.max(...animation.frames.map((frame) => (frame.pixels || []).length), 1);
+        const middle = maxX < 0 ? width / 2 : (minX + maxX + 1) / 2;
+        if (is7800Project.value) {
+          await buildPlayerAnimationPreviewRom(state.value.animations.indexOf(animation), middle * pixelWidth7800(animation), rows, 1, false,
+              animation.name);
+          return;
+        }
         // (The preview takes the height in rows of 2 lines: a 1 line animation's rows are half of that.)
         await buildPlayerAnimationPreviewRom(state.value.animations.indexOf(animation),
-            maxX < 0 ? widthOfAnimation(animation) / 2 : (minX + maxX + 1) / 2, singleHeightOf(animation) ? rows / 2 : rows,
+            middle, singleHeightOf(animation) ? rows / 2 : rows,
             animation.previewWidthScale || 1,
             // The animation's row colors show even when the Options tab's per-row sprite colors are off.
             animation.frames.some((f) => f.rowColors && f.rowColors.some((c) => c != null && c !== DEFAULT_ROW_COLOR)),
@@ -1801,9 +1763,9 @@ export default defineComponent({
       openHeightMenu, handleUnifiedSetHeight, handleSetHeightHotkey,
       measuredGraphicBytes, animationBytesEstimate,
       is7800Project, formats7800, palettes7800, format7800, palette7800, widthStep7800, pixelWidth7800, MAX_WIDTH_7800, widthOf, rowAspectOf,
-      palettes7800Collapsed, togglePalettes7800, workedFrame7800, paletteCardSelected7800, paletteCardUnusable7800, paletteCardTitle7800, handleSelectPalette7800,
+      workedFrame7800, paletteCardsSelected7800, paletteCardsUsable7800, paletteCardTitle7800, handleSelectPalette7800,
       indexColors7800, drawValue7800, drawColor7800, cellColors7800, normalizer7800, workedAnimation7800, formatDescriptions7800, paletteItems7800,
-      handleSetFormat7800, handleSetPalette7800, handleSetWidth7800, handleSetPaletteColor7800,
+      handleSetFormat7800, handleSetPalette7800, handleSetWidth7800,
       props};
   },
 });
@@ -2116,74 +2078,13 @@ export default defineComponent({
   font-size: 13px;
 }
 
-/* The 7800 palette section's chevron and label, the same look as the Quick colors of components/QuickColorPalette.vue. */
-.palettes-7800-root {
-  padding-top: 6px;
-}
-
-.palettes-7800-label-row {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-}
-
-.palettes-7800-collapse-btn {
-  margin-left: -4px;
-  margin-top: -6px;
-  min-width: 0;
-  height: 16px !important;
-  width: 16px !important;
-}
-
-.palettes-7800-section-label {
-  font-size: 12px;
-  color: rgba(0, 0, 0, 0.6);
-  margin-top: -2px;
-  margin-bottom: 2px;
-  transform: translateY(-2px);
-}
-
-.palettes-7800-collapsed .palettes-7800-section-label {
-  margin-bottom: 0;
-}
-
-.palettes-7800-collapsed {
-  margin-bottom: -4px;
-}
-
-/* The toolbar's 7800 palettes (a label and 3 colors each) and the colors to draw with. */
-.palettes-7800,
+/* The toolbar's 7800 colors to draw with (the palettes above them: components/Palettes7800.vue). */
 .draw-values-7800 {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 8px;
   margin-top: 4px;
-}
-
-/* A palette is a card, outlined like the frame worked on when it is that frame's palette. */
-.palette-7800 {
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px 6px 3px 4px;
-  border: 1px solid rgba(0, 0, 0, 0.24);
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-.palette-7800-selected {
-  border-color: var(--v-primary-base, #1976d2);
-  outline: 2px solid var(--v-primary-base, #1976d2);
-}
-
-.palette-7800-unusable {
-  opacity: 0.45;
-  border-style: dashed;
-}
-
-.palette-7800-color {
-  display: inline-flex;
 }
 
 .palette-7800-label {

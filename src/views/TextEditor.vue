@@ -12,6 +12,17 @@
           message's "Multiline" for word-wrap onto a second static line instead.
         </p>
 
+        <!-- A 7800 project: the palette the Show text blocks draw letters in (generators/b7800/text.js). -->
+        <div v-if="console7800" class="text-bkcolor-row tight-under-intro">
+          <v-select
+            v-model="textPalette7800"
+            :items="PALETTE_ITEMS_7800"
+            label="Text palette"
+            hint="The palette the Show text blocks draw letters in (its color 1; the Text color blocks change that color)."
+            persistent-hint
+            class="text-palette-7800-field"
+          />
+        </div>
         <div class="text-bkcolor-row tight-under-intro">
           <color-swatch-picker
             :value="textBkColor"
@@ -267,6 +278,8 @@ import {useCardFolders} from '../hooks/card-folders';
 import {insertCardAfter, removeCards} from '../utils/card-refs';
 import {useCardSelection} from '../hooks/card-selection';
 import {useConfigurationStorage, useTextStringsStorage, useTextColumnsStorage} from '../hooks/project';
+import {DEFAULTS_7800, is7800} from '../hooks/rom-7800';
+import {PALETTE_ITEMS_7800, configSetting} from '../utils/console';
 import {DEFAULT_TEXT_JUSTIFY, DEFAULT_TEXT_STRINGS, DEFAULT_TEXT_MAX_DISPLAY_WIDTH,
   TEXT_MAX_DISPLAY_WIDTH_OPTIONS, TEXT_CARD_MAX_LENGTH,
   processTextStringsStorageDefaults} from '../blocks/text-strings';
@@ -281,6 +294,8 @@ export default defineComponent({
   setup() {
     const textStringsStorage = useTextStringsStorage();
     const configurationStorage = useConfigurationStorage();
+    const console7800 = computed(() => is7800(configurationStorage.value));
+    const textPalette7800 = configSetting(configurationStorage, 'textPalette7800', DEFAULTS_7800.textPalette7800);
 
     // The Text Minikernel's  message background color (the "textbkcolor"
     // const - see generators/bbasic.js's generateConfiguration) - a single
@@ -597,6 +612,7 @@ export default defineComponent({
     const measuredGraphicBytes = useMeasuredGraphicBytes();
     const textEntryBytesEstimate = (entry) => textEntryBytes(entry.text, entry.justify);
     return {
+      console7800, textPalette7800, PALETTE_ITEMS_7800,
       measuredGraphicBytes, textEntryBytesEstimate,
       selectedCardId, selectedCardIds, selectCard, deselectCard, deleteQuestion,
       state, handleChildChange, handleAddEntry, handleDeleteEntry, handleDuplicateEntry, handleTextChange,
@@ -686,6 +702,10 @@ export default defineComponent({
    sitting lower than .text-scroll-cursor-switch's centered toggle+label
    row right next to it - nudged up to bring its input line back onto
    the same baseline. */
+.text-palette-7800-field {
+  max-width: 260px;
+}
+
 .text-blink-speed-field {
   max-width: 260px;
   margin-top: -12px;

@@ -675,6 +675,53 @@ export default (Blockly, B) => {
     return [B.devVar(`_keypad${port}`), B.ORDER_ATOMIC];
   };
 
+  // ---------------------------------------------------------------- Screen
+  // Draw screen: one more frame drawn there, as the main loop draws one (its work of the frame too: the sprites' animations and
+  // behaviors, the sound), by a subroutine made at the end (B7800.finish: what a frame draws is known once every block is made); the
+  // score is left out on the title screen, as the title loop leaves it out.
+  forBlock['draw_screen'] = function(block) {
+    let owner = block.getParent();
+    while (owner && owner.type !== 'event_block') owner = owner.getParent();
+    const game = !(owner && /^title_/.test(owner.getFieldValue('EVENT')));
+    B.drawFrames.add(game);
+    return `gosub ${game ? '_drawframe' : '_drawframetitle'}\n`;
+  };
+  // Shake screen for n frames (at most 127, as on the 2600): the frames left in _shake, counted down every frame, the picture moved a
+  // few lines on every other frame with 7800basic's shakescreen (see commonGameLogic).
+  forBlock['screen_shake'] = function(block) {
+    B.shakeUsed = true;
+    const shake = B.devVar('_shake');
+    const frames = (value(block, 'FRAMES', B.ORDER_ASSIGNMENT) || '0').trim();
+    const literal = literalOf(frames);
+    if (literal !== null) return `${shake} = ${Math.min(literal, 127)}\n`;
+    return `${shake} = ${frames}\nif ${shake} > 127 then ${shake} = 127\n`;
+  };
+  forBlock['palette_is_pal'] = function() {
+    return ['paldetected', B.ORDER_ATOMIC];
+  };
+
+  // ---------------------------------------------------------------- The stack
+  // DPC+'s variable stack, in RAM: 256 bytes (_stack) and the place of the last value pushed (_stackpos). A push moves one place toward
+  // 0, a pull one back; the first push goes to place 255.
+  const stackAt = () => `${B.devVar('_stack', 256)}[${B.devVar('_stackpos')}]`;
+  const pushLines = (name) => [`${B.devVar('_stackpos')} = ${B.devVar('_stackpos')} - 1`, `${stackAt()} = ${name}`];
+  const pullLines = (name) => [`${name} = ${stackAt()}`, `${B.devVar('_stackpos')} = ${B.devVar('_stackpos')} + 1`];
+  forBlock['variables_push'] = function(block) {
+    return pushLines(variableOf(block)).join('\n') + '\n';
+  };
+  forBlock['variables_pull'] = function(block) {
+    return pullLines(variableOf(block)).join('\n') + '\n';
+  };
+  forBlock['variables_keep_safe'] = function(block) {
+    const name = variableOf(block);
+    return [...pushLines(name), statements(block, 'DO'), ...pullLines(name)].join('\n') + '\n';
+  };
+  forBlock['variables_stack_position'] = function(block) {
+    const position = Math.min(255, Math.max(0, Math.round(Number(block.getFieldValue('POSITION')) || 0)));
+    B.devVar('_stack', 256);
+    return `${B.devVar('_stackpos')} = ${position}\n`;
+  };
+
   // ---------------------------------------------------------------- Events
   forBlock['event_block'] = function(block) {
     B.addGameEvent(block.getFieldValue('EVENT'), statements(block, 'DO'));

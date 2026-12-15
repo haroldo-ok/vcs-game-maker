@@ -1,6 +1,7 @@
 <template>
   <!-- A 7800 background map: its tiles drawn in a grid (see utils/tiles-7800.js). Click or drag paints the tile given (0 erases);
-       Alt+click or a right click picks the tile under the pointer. -->
+       Alt+click or a right click picks the tile under the pointer. The cell under the pointer shows the tile a click puts there, boxed
+       (as the 2600 Playfield tab's Stamp shows its tile), on a canvas over the map. -->
   <div class="tile-map-canvas-wrap" :style="{width: `${map.width * cellWidth}px`}">
     <canvas
       ref="canvas"
@@ -9,8 +10,14 @@
       :height="map.height * cellHeight"
       @mousedown="handleDown"
       @mousemove="handleMove"
-      @mouseleave="handleUp"
+      @mouseleave="handleLeave"
       @contextmenu.prevent
+    />
+    <canvas
+      ref="overlay"
+      class="tile-map-overlay"
+      :width="map.width * cellWidth"
+      :height="map.height * cellHeight"
     />
   </div>
 </template>
@@ -38,7 +45,10 @@ export default defineComponent({
   emits: ['paint', 'pick', 'stroke-end'],
   setup(props, {emit}) {
     const canvas = ref(null);
+    const overlay = ref(null);
     let painting = false;
+    // The cell under the pointer, or null.
+    let hover = null;
 
     const draw = () => {
       const el = canvas.value;
@@ -84,6 +94,41 @@ export default defineComponent({
       }
     };
 
+    // The tile a click would put in the cell under the pointer: its picture there (the Empty tile's cell dark), with a box round it.
+    const drawHover = () => {
+      const el = overlay.value;
+      if (!el) return;
+      const ctx = el.getContext('2d');
+      ctx.clearRect(0, 0, el.width, el.height);
+      if (!hover) return;
+      const left = hover.x * props.cellWidth;
+      const top = hover.y * props.cellHeight;
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.6)';
+      ctx.fillRect(left, top, props.cellWidth, props.cellHeight);
+      const picture = props.tileColors[props.paintTile];
+      if (picture) {
+        const columns = Math.max(1, ...picture.map((row) => row.length));
+        const pw = props.cellWidth / columns;
+        const ph = props.cellHeight / Math.max(1, picture.length);
+        picture.forEach((row, py) => row.forEach((css, px) => {
+          if (!css) return;
+          ctx.fillStyle = css;
+          ctx.fillRect(Math.floor(left + px * pw), Math.floor(top + py * ph), Math.ceil(pw), Math.ceil(ph));
+        }));
+      }
+      // (A black line round a white one, so the box shows on a light tile as on a dark one.)
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = 'rgba(0, 0, 0, 0.9)';
+      ctx.strokeRect(left + 0.5, top + 0.5, props.cellWidth - 1, props.cellHeight - 1);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)';
+      ctx.strokeRect(left + 1.5, top + 1.5, props.cellWidth - 3, props.cellHeight - 3);
+    };
+    const setHover = (cell) => {
+      if ((cell && hover && cell.x === hover.x && cell.y === hover.y) || (!cell && !hover)) return;
+      hover = cell;
+      drawHover();
+    };
+
     const cellAt = (event) => {
       const rect = canvas.value.getBoundingClientRect();
       const x = Math.floor((event.clientX - rect.left) / (rect.width / props.map.width));
@@ -103,9 +148,13 @@ export default defineComponent({
       emit('paint', cell);
     };
     const handleMove = (event) => {
-      if (!painting) return;
       const cell = cellAt(event);
-      if (cell) emit('paint', cell);
+      setHover(cell);
+      if (painting && cell) emit('paint', cell);
+    };
+    const handleLeave = () => {
+      setHover(null);
+      handleUp();
     };
     const handleUp = () => {
       if (!painting) return;
@@ -120,14 +169,17 @@ export default defineComponent({
     onBeforeUnmount(() => window.removeEventListener('mouseup', handleUp));
     watch(() => [props.map, props.tileColors, props.cellWidth, props.cellHeight, props.showGrid, props.screenWidth, props.screenHeight],
         () => setTimeout(draw, 0), {deep: true});
+    // (A new tile picked, or new pictures or sizes: the cell under the pointer shows it.)
+    watch(() => [props.paintTile, props.tileColors, props.cellWidth, props.cellHeight], () => setTimeout(drawHover, 0));
 
-    return {canvas, handleDown, handleMove, handleUp, draw};
+    return {canvas, overlay, handleDown, handleMove, handleUp, handleLeave, draw};
   },
 });
 </script>
 
 <style scoped>
 .tile-map-canvas-wrap {
+  position: relative;
   max-width: 100%;
   overflow-x: auto;
 }
@@ -136,5 +188,12 @@ export default defineComponent({
   display: block;
   cursor: crosshair;
   image-rendering: pixelated;
+}
+
+.tile-map-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
 }
 </style>

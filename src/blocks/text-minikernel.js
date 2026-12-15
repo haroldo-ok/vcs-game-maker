@@ -3,6 +3,7 @@ import * as Blockly from 'blockly/core';
 import {COLOR_ICON, TEXT_ICON} from './icon';
 import {buildTextStringOptions} from './text-strings';
 import {PICK_BY, appendIdInput, isIdMode, nameOrIdMixin, pickByField} from './name-or-id';
+import {projectIs7800} from '../utils/console';
 
 // Was '#795548' - identical (down to the exact RGB triplet) to Data's
 // 'rgb(121, 85, 72)', making Text and Data blocks indistinguishable by
@@ -505,6 +506,18 @@ Blockly.Blocks['text_minikernel_show_scroll'] = {
     this.setTooltip('Shows a message in place of the score, with a set scroll speed/pause. Only has an effect when the message is longer than the Text tab\'s max display width.');
   },
 };
+
+// In a 7800 project, Show text, Scroll text and Scroll text by name or number put the text on a row of the screen (0 the top, as Show
+// text at row does): the blocks get the row (see generators/b7800/text.js).
+['text_minikernel_show', 'text_minikernel_show_scroll', 'text_minikernel_show_named_scroll'].forEach((type) => {
+  const {init} = Blockly.Blocks[type];
+  Blockly.Blocks[type].init = function() {
+    init.call(this);
+    if (!projectIs7800()) return;
+    this.appendValueInput('ROW').setCheck('Number').appendField('at row');
+    this.setInputsInline(true);
+  };
+});
 
 // Works exactly like background_fade_finished (see blocks/background.js's
 // comment - same shared bit/flag machinery, same "fires once, regardless

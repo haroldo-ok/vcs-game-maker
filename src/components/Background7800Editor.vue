@@ -24,6 +24,14 @@
         <pixel-grid-toggle v-model="showPixelGrid" />
       </template>
       <template v-slot:below-tools>
+        <!-- (The palettes of the Sprites tab too: a click on a card gives the selected tiles that palette.) -->
+        <palettes-7800
+          collapse-name="background-7800-palettes"
+          :selected="paletteCardsSelected"
+          :usable="paletteCardsUsable"
+          :card-title="paletteCardTitle"
+          @select="handleSelectPalette"
+        />
         <div class="draw-values-7800" title="The color to draw with">
           <span class="palette-7800-label">Draw</span>
           <div
@@ -52,8 +60,12 @@
       </div>
       <div v-if="!isTilesCollapsed(tilesEntry)" class="option-section-content">
         <p class="v-messages theme--light v-messages__message">
-          A tile is 2 bytes wide and as tall as a zone, in a palette of the Sprites tab. The tile selected is the one the backgrounds are
+          A tile is {{ bytes === 1 ? '1 byte' : '2 bytes' }} wide and as tall as a zone, in one of the palettes above (the Sprites tab's). The tile selected is the one the backgrounds are
           painted with; the Empty tile erases. Sprites stop at the tiles marked Solid.
+          <!-- (MARIA's time for a line runs out after 64 characters of a byte: see the Double-wide tiles hint on the Options tab.) -->
+          <template v-if="screenColumns > 64">
+            A row has {{ screenColumns }} tiles across in this format, but the 7800 has time to draw only 64 tiles on a line: a full row shows 64.
+          </template>
         </p>
         <div class="tiles-controls">
           <!-- The tiles' zoom, apart from the backgrounds' (the toolbar's). Below 100% the tiles are a sheet: no cards, IDs or buttons. -->
@@ -249,6 +261,20 @@
           >
             <v-icon>mdi-content-duplicate</v-icon>
           </v-btn>
+          <!-- (A ROM of this background alone in the emulator, as the 2600 tab's: see buildBackgroundPreviewRom in hooks/rom.js.) -->
+          <v-btn
+            :title="testingId === background.id ? 'Building...' :
+              buildInProgress ? 'Another build is already running - try again once it finishes' :
+              'Test this background in the emulator'"
+            icon
+            small
+            :disabled="buildInProgress && testingId !== background.id"
+            :loading="testingId === background.id"
+            class="player-icon-btn-size"
+            @click.stop="handleTestBackground(background)"
+          >
+            <v-icon>mdi-play</v-icon>
+          </v-btn>
         </div>
         <div class="background-name-row">
           <v-text-field
@@ -259,6 +285,7 @@
             @change="(name) => handleSetBackgroundName(background, name)"
           />
           <v-text-field
+            :key="`width-${background.id}-${sizeFieldsKey}`"
             class="background-name-field map-7800-size"
             :value="background.map7800.width"
             type="number"
@@ -266,9 +293,13 @@
             :max="maxMapWidth"
             label="Width (tiles)"
             hide-details
+            @focus="handleSizeFocus(background)"
+            @input="(value) => handleSizeInput(background, value, background.map7800.height)"
             @change="(value) => handleResize(background, value, background.map7800.height)"
+            @blur="handleSizeBlur"
           />
           <v-text-field
+            :key="`height-${background.id}-${sizeFieldsKey}`"
             class="background-name-field map-7800-size"
             :value="background.map7800.height"
             type="number"
@@ -276,7 +307,10 @@
             :max="maxMapHeight"
             label="Height (tiles)"
             hide-details
+            @focus="handleSizeFocus(background)"
+            @input="(value) => handleSizeInput(background, background.map7800.width, value)"
             @change="(value) => handleResize(background, background.map7800.width, value)"
+            @blur="handleSizeBlur"
           />
         </div>
         <div v-if="!isMapCollapsed(background)" class="map-7800-canvas">
@@ -306,6 +340,7 @@ import ConfirmDeleteMenu from './ConfirmDeleteMenu.vue';
 import GraphicEditorToolbar from './GraphicEditorToolbar.vue';
 import EditorZoom from './EditorZoom.vue';
 import PixelEditor from './PixelEditor.vue';
+import Palettes7800 from './Palettes7800.vue';
 import PixelGridToggle from './PixelGridToggle.vue';
 import TileMapCanvas from './TileMapCanvas.vue';
 import {useBackgroundCardColumnsStorage, useBackgroundsStorage, useConfigurationStorage} from '../hooks/project';
@@ -315,11 +350,12 @@ import {useDragReorder} from '../hooks/drag-reorder';
 import {useEditorZoom} from '../hooks/zoom';
 import {insertCardAfter, removeCards} from '../utils/card-refs';
 import {options7800Of} from '../hooks/rom-7800';
+import {buildBackgroundPreviewRom, useBuildInProgress} from '../hooks/rom';
 import {processBackgroundStorageDefaults} from '../blocks/background';
 import {recordFieldsChange} from '../utils/row-color-history';
 import {CLOCK_ASPECT} from '../utils/pixel-aspect';
 import {FORMATS_7800, FORMAT_DESCRIPTIONS_7800, cellColors7800Of, clampValue, formatsOfScreen, indexColors7800Of, palettes7800Of,
-  shownColor, shownCss} from '../utils/sprite-7800';
+  palettesShownOf, palettesUsableOf, shownColor, shownCss} from '../utils/sprite-7800';
 import {MAX_MAP_HEIGHT_7800, MAX_MAP_WIDTH_7800, MAX_TILES_7800, emptyMap, ensureTiles7800, fitTilePixels,
   mapRowsOf, resizeMap, scoreShown7800, screenTilesAcrossOf, solidBlockTile, tileClocksOf, tileFormatOf, tileWidthOf} from '../utils/tiles-7800';
 
@@ -328,7 +364,7 @@ const TILE_ZOOM_LEVELS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 
 export default defineComponent({
   name: 'Background7800Editor',
-  components: {ConfirmDeleteMenu, GraphicEditorToolbar, EditorZoom, PixelEditor, PixelGridToggle, TileMapCanvas},
+  components: {ConfirmDeleteMenu, GraphicEditorToolbar, EditorZoom, Palettes7800, PixelEditor, PixelGridToggle, TileMapCanvas},
   setup() {
     const instance = getCurrentInstance();
     const backgroundsStorage = useBackgroundsStorage();
@@ -352,15 +388,17 @@ export default defineComponent({
       if (current !== data.value || JSON.stringify(current) !== before) backgroundsStorage.value = current;
     };
     ensure();
-    watch(() => [options.value.zoneHeight, options.value.screenHeight, options.value.displayMode, scoreShown.value], ensure);
+    watch(() => [options.value.zoneHeight, options.value.screenHeight, options.value.displayMode, options.value.charBytes, scoreShown.value], ensure);
 
     const tiles = computed(() => (data.value && data.value.tiles7800) || []);
     const backgrounds = computed(() => (data.value && data.value.backgrounds) || []);
     const format = computed(() => tileFormatOf(data.value, options.value.displayMode));
     const formatItems = computed(() => formatsOfScreen(options.value.displayMode)
         .map((value) => ({value, text: `${value}: ${FORMAT_DESCRIPTIONS_7800[value] || ''}`})));
-    const tileWidth = computed(() => tileWidthOf(format.value));
-    const screenColumns = computed(() => screenTilesAcrossOf(format.value));
+    // (A character's bytes: 2, or 1 with Double-wide tiles off on the Options tab.)
+    const bytes = computed(() => options.value.charBytes);
+    const tileWidth = computed(() => tileWidthOf(format.value, bytes.value));
+    const screenColumns = computed(() => screenTilesAcrossOf(format.value, bytes.value));
     const palettes = computed(() => palettes7800Of(config.value));
     const step = computed(() => FORMATS_7800[format.value].paletteStep);
     const paletteItems = computed(() => Array.from({length: 8 / step.value}, (_, i) => i * step.value)
@@ -374,7 +412,7 @@ export default defineComponent({
     // utils/pixel-aspect.js) and a zone of lines tall; in the backgrounds a line is a CSS pixel at the zoom 1 (the toolbar's zoom,
     // remembered as the other tabs' are).
     const zoom = useEditorZoom('background-7800', 2);
-    const tileAspect = computed(() => (tileClocksOf(format.value) * CLOCK_ASPECT) / zoneHeight.value);
+    const tileAspect = computed(() => (tileClocksOf(format.value, bytes.value) * CLOCK_ASPECT) / zoneHeight.value);
     const tileBoxHeight = computed(() => zoneHeight.value * zoom.value);
     const tileBoxWidth = computed(() => Math.round(tileBoxHeight.value * tileAspect.value));
     // A background card in columns: the screen's width of the map (a wider map scrolls in it), with the card's padding and border.
@@ -386,7 +424,7 @@ export default defineComponent({
     const tileZoom = useEditorZoom('background-7800-tiles', 1, TILE_ZOOM_LEVELS);
     const tilesSheet = computed(() => tileZoom.value < 1);
     const tileCardStyle = computed(() => {
-      const canvas = Math.max(8, Math.round(8 * tileClocksOf(format.value) * CLOCK_ASPECT * tileZoom.value));
+      const canvas = Math.max(8, Math.round(8 * tileClocksOf(format.value, bytes.value) * CLOCK_ASPECT * tileZoom.value));
       return {'width': `${tilesSheet.value ? canvas : Math.max(132, canvas + 34)}px`, '--tile-canvas-width': `${canvas}px`};
     });
     const showPixelGrid = ref(true);
@@ -487,21 +525,58 @@ export default defineComponent({
     };
     const allMaps = () => backgrounds.value.map((background) => ({owner: background, fields: ['map7800']}));
 
+    // The Play button of a background card: a ROM showing that background alone (one build at a time).
+    const testingId = ref(null);
+    const buildInProgress = useBuildInProgress();
+    const handleTestBackground = async (background) => {
+      if (buildInProgress.value) return;
+      testingId.value = background.id;
+      try {
+        await buildBackgroundPreviewRom(background.id, background.name);
+      } finally {
+        testingId.value = null;
+      }
+    };
+
+    // The toolbar's palettes (components/Palettes7800.vue), as the Sprites tab's: the tiles a card gives its palette are the selected
+    // ones, or the tile last drawn in; the cards shown selected are the palettes the first of them takes its colors from.
+    const paletteTiles = () => {
+      const selected = tiles.value.filter((tile) => selectedTileIds.value.includes(tile.id));
+      return selected.length ? selected : [activeTile.value].filter(Boolean);
+    };
+    const paletteCardsSelected = computed(() => {
+      const tile = paletteTiles()[0];
+      return tile ? palettesShownOf(format.value, tilePalette(tile)) : [];
+    });
+    const paletteCardsUsable = computed(() => palettesUsableOf(format.value));
+    const paletteCardTitle = (palette) => (paletteCardsUsable.value.includes(palette) ?
+      `Palette ${palette}: click to use it for the selected tiles` :
+      `Palette ${palette}: a ${format.value} tile takes its colors from palette ${paletteCardsUsable.value.join(', ').replace(/, (\d)$/, ' or $1')} only`);
+    const handleSelectPalette = (palette) => {
+      const targets = paletteTiles();
+      if (!targets.length) return;
+      // (A card of a group picks the group: the tile keeps the group's first palette, as the Palette field does.)
+      const value = palette - (palette % step.value);
+      change(targets.map((tile) => ({owner: tile, fields: ['palette7800']})), () => targets.forEach((tile) => Vue.set(tile, 'palette7800', value)));
+    };
+
     // (A format of narrower tiles has more across the screen: a map narrower than the screen gets empty columns on the right.)
     const handleSetFormat = (value) => change([{owner: data.value, fields: ['tileFormat7800', 'tiles7800']}, ...allMaps()], () => {
       Vue.set(data.value, 'tileFormat7800', value);
-      const width = tileWidthOf(value);
+      const width = tileWidthOf(value, bytes.value);
       data.value.tiles7800.forEach((tile) => {
         tile.pixels = fitTilePixels(tile.pixels, width, zoneHeight.value).map((row) => row.map((pixel) => clampValue(value, pixel)));
+        // (The part kept from a wider tile was in the other format's pixels: see utils/tiles-7800.js.)
+        Vue.delete(tile, 'pixelsWide');
       });
-      const across = screenTilesAcrossOf(value);
+      const across = screenTilesAcrossOf(value, bytes.value);
       backgrounds.value.forEach((background) => {
         if (background.map7800.width < across) Vue.set(background, 'map7800', resizeMap(background.map7800, across, background.map7800.height));
       });
     });
     const handleAddTile = () => change([{owner: data.value, fields: ['tiles7800']}], () => {
       const id = Math.max(0, ...tiles.value.map((tile) => tile.id)) + 1;
-      const tile = solidBlockTile(id, format.value, zoneHeight.value);
+      const tile = solidBlockTile(id, format.value, zoneHeight.value, bytes.value);
       tile.pixels = tile.pixels.map((row) => row.map(() => 0));
       tile.solid = false;
       data.value.tiles7800.push(tile);
@@ -557,11 +632,35 @@ export default defineComponent({
     const handlePick = (background, {x, y}) => {
       handleSelectTile(background.map7800.cells[y][x] || 0);
     };
+    // The size fields change the map at each step (the arrows, or each digit typed that makes a size it can have), from the map as it
+    // was when the field was clicked: a smaller size on the way to a larger one (1 on the way to 12) loses no cells. One Undo step a field.
+    const sizeEdit = ref(null);
+    const handleSizeFocus = (background) => {
+      sizeEdit.value = {id: background.id, map: JSON.parse(JSON.stringify(background.map7800)), key: {}};
+    };
+    const handleSizeBlur = () => {
+      sizeEdit.value = null;
+    };
+    const resizeTo = (background, w, h) => {
+      if (w === background.map7800.width && h === background.map7800.height) return;
+      const edit = sizeEdit.value && sizeEdit.value.id === background.id ? sizeEdit.value : null;
+      change([{owner: background, fields: ['map7800']}], () => Vue.set(background, 'map7800', resizeMap(edit ? edit.map : background.map7800, w, h)),
+          edit ? edit.key : undefined);
+    };
+    const handleSizeInput = (background, width, height) => {
+      const w = Number(width);
+      const h = Number(height);
+      if (!Number.isInteger(w) || !Number.isInteger(h) || w < screenColumns.value || w > MAX_MAP_WIDTH_7800 || h < 1 || h > MAX_MAP_HEIGHT_7800) return;
+      resizeTo(background, w, h);
+    };
+    // (Left or Enter: a size it can not have becomes the nearest it can, and the fields show it: made again, as a field keeps what was
+    // typed when its value stays the same.)
+    const sizeFieldsKey = ref(0);
     const handleResize = (background, width, height) => {
       const w = Math.max(screenColumns.value, Math.min(MAX_MAP_WIDTH_7800, Math.round(Number(width)) || screenColumns.value));
       const h = Math.max(1, Math.min(MAX_MAP_HEIGHT_7800, Math.round(Number(height)) || 1));
-      if (w === background.map7800.width && h === background.map7800.height) return;
-      change([{owner: background, fields: ['map7800']}], () => Vue.set(background, 'map7800', resizeMap(background.map7800, w, h)));
+      resizeTo(background, w, h);
+      if (String(w) !== String(width).trim() || String(h) !== String(height).trim()) sizeFieldsKey.value += 1;
     };
     const handleSetBackgroundName = (background, name) => change([{owner: background, fields: ['name']}], () => Vue.set(background, 'name', name));
     const handleAddMap = () => change([{owner: data.value, fields: ['backgrounds']}], () => {
@@ -610,7 +709,8 @@ export default defineComponent({
     });
 
     return {
-      tiles, backgrounds, format, formatItems, tileWidth, zoneHeight, paletteItems, tilePalette, zoom, tileAspect, tileBoxWidth, tileBoxHeight,
+      paletteCardsSelected, paletteCardsUsable, paletteCardTitle, handleSelectPalette, testingId, buildInProgress, handleTestBackground,
+      bytes, tiles, backgrounds, format, formatItems, tileWidth, zoneHeight, paletteItems, tilePalette, zoom, tileAspect, tileBoxWidth, tileBoxHeight,
       mapCardWidth, cardColumns, tileZoom, tilesSheet, tileCardStyle, TILE_ZOOM_LEVELS, isTilesCollapsed, toggleTilesCollapsed, tilesEntry: {id: 'tiles'},
       showPixelGrid, drawValue, indexColors, drawColor, cellColors, normalizer, activeTileId, activeEditor, activeTile, handleActivate,
       tilePictures, paintTileId, selectedTileId, selectedTileIds, handleSelectTile, isTileSelected, tileDeleteQuestion,
@@ -618,7 +718,7 @@ export default defineComponent({
       selectedMapId, selectedMapIds, selectMap, mapDeleteQuestion, isMapCollapsed, toggleMapCollapsed,
       dragAttrs, dragCardClass, dragHandleListeners, dragTargetListeners, handleDeselectCards, graphicToolbarHeight,
       strokeKey, save, handleSetFormat, handleAddTile, handleDuplicateTile, handleDeleteTile, handleSetTileField, copiedTilePixels,
-      handleCopyTile, handlePasteTile, handlePaint, handlePick, handleResize, handleSetBackgroundName, handleAddMap, handleDeleteMap,
+      handleCopyTile, handlePasteTile, handlePaint, handlePick, handleResize, sizeFieldsKey, handleSizeFocus, handleSizeInput, handleSizeBlur, handleSetBackgroundName, handleAddMap, handleDeleteMap,
       handleDuplicateMap,
       maxTiles: MAX_TILES_7800, maxMapWidth: MAX_MAP_WIDTH_7800, maxMapHeight: MAX_MAP_HEIGHT_7800,
       screenColumns,

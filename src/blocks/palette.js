@@ -1,4 +1,5 @@
 import * as Blockly from 'blockly/core';
+import {projectIs7800} from '../utils/console';
 
 // The PXE kernel sends every color through a 256 byte table (PALETTE, in RAM at $0700) on its way to the TIA, so changing an entry changes
 // every place that color is used.
@@ -108,3 +109,12 @@ Blockly.defineBlocksWithJsonArray([
     'tooltip': 'PXE kernel only: true for PAL colors, false for NTSC (it looks at color 16 of the palette, so it is wrong if a Palette block changed that color).',
   },
 ]);
+
+// On an Atari 7800 project the block is not the PXE kernel's: 7800basic tells a PAL console from an NTSC one when it starts (paldetected).
+const initPaletteIsPal = Blockly.Blocks['palette_is_pal'].init;
+Blockly.Blocks['palette_is_pal'].init = function() {
+  initPaletteIsPal.call(this);
+  if (!projectIs7800()) return;
+  this.inputList[0].fieldRow[0].setValue('Console is PAL');
+  this.setTooltip('True on a PAL console, false on an NTSC one (the console is checked when the game starts).');
+};

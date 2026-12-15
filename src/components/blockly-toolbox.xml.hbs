@@ -73,6 +73,9 @@
     </category>
     <category name="Input" colour="green">
         <block type="input_console_switch_get"></block>
+        {{#if tiles7800On}}
+        <block type="palette_is_pal"></block>
+        {{/if}}
         <block type="color_get"></block>
         <block type="random_seed_set">
             <value name="SEED">
@@ -1437,11 +1440,12 @@
             </value>
         </block>
         {{/if}}
-        <block type="text_minikernel_show"></block>
+        <block type="text_minikernel_show">{{#if tiles7800On}}<value name="ROW"><shadow type="math_number"><field name="NUM">0</field></shadow></value>{{/if}}</block>
         <block type="text_minikernel_show_row"></block>
         <block type="text_minikernel_show_named"></block>
         <block type="text_minikernel_show_named_row"></block>
         <block type="text_minikernel_show_scroll">
+            {{#if tiles7800On}}<value name="ROW"><shadow type="math_number"><field name="NUM">0</field></shadow></value>{{/if}}
             <value name="SCROLL_SPEED">
                 <shadow type="math_number">
                     <field name="NUM">20</field>
@@ -1454,6 +1458,7 @@
             </value>
         </block>
         <block type="text_minikernel_show_named_scroll">
+            {{#if tiles7800On}}<value name="ROW"><shadow type="math_number"><field name="NUM">0</field></shadow></value>{{/if}}
             <value name="SCROLL_SPEED">
                 <shadow type="math_number">
                     <field name="NUM">20</field>

@@ -8,6 +8,25 @@
         blocks. Pick a built-in digit font below, or draw a custom one.
       </p>
 
+      <!-- A 7800 project: the palette and the color of it the score's digits are drawn in (generators/b7800/score.js). -->
+      <div v-if="console7800" class="score-font-row">
+        <v-select
+          v-model="scorePalette7800"
+          :items="PALETTE_ITEMS_7800"
+          label="Score palette"
+          hint="The palette the score's digits are drawn in. In 160B, 320B and 320C the palettes go by groups of four."
+          persistent-hint
+          class="score-font-select"
+        />
+        <v-select
+          v-model="scoreColor7800"
+          :items="PALETTE_COLOR_ITEMS_7800"
+          label="Score color"
+          hint="The color of that palette the digits are drawn in (color 3 of palette 7, white, at first; the Score color blocks change it)."
+          persistent-hint
+          class="score-font-select"
+        />
+      </div>
       <div class="score-font-row">
         <v-select
           v-model="selectedFont"
@@ -32,7 +51,7 @@
           class="score-padding-field"
         />
         <v-select
-          v-if="!scoreLayoutUnavailable"
+          v-if="!scoreLayoutUnavailable && !console7800"
           v-model="scoreBarLines"
           :items="scoreBarLineItems"
           label="Score bars line"
@@ -219,6 +238,8 @@ import PixelGridToggle from '../components/PixelGridToggle.vue';
 import {useConfigurationStorage, usePixelGridOverlayStorage, useScoreFontEditsStorage, useScoreFontStorage,
   useSquishCustomScoreFontStorage} from '../hooks/project';
 import {useEditorZoom} from '../hooks/zoom';
+import {DEFAULTS_7800, is7800} from '../hooks/rom-7800';
+import {PALETTE_COLOR_ITEMS_7800, PALETTE_ITEMS_7800, configSetting} from '../utils/console';
 import {recordReorder} from '../hooks/reorder-history';
 import {colorByteToCss, scoreColorByteOf} from '../utils/palette';
 import {SCORE_FONT_NAMES} from '../generators/score-fonts';
@@ -276,6 +297,9 @@ export default defineComponent({
     // PixelGridToggle.vue's comment) - not per-tab state.
     const showPixelGrid = usePixelGridOverlayStorage();
     const digitWidth = computed(() => `${Math.round(DIGIT_BASE_WIDTH * zoom.value)}px`);
+    const console7800 = computed(() => is7800(configurationStorage.value));
+    const scorePalette7800 = configSetting(configurationStorage, 'scorePalette7800', DEFAULTS_7800.scorePalette7800);
+    const scoreColor7800 = configSetting(configurationStorage, 'scoreColor7800', DEFAULTS_7800.scoreColor7800);
 
     // Squish (and Squish Custom, which starts from Squish's  digits and is
     // then editable below like the regular Custom font) shrinks the score
@@ -707,6 +731,7 @@ export default defineComponent({
     };
 
     return {
+      console7800, scorePalette7800, scoreColor7800, PALETTE_ITEMS_7800, PALETTE_COLOR_ITEMS_7800,
       state,
       handleChange,
       handleReset,

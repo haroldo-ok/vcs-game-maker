@@ -60,6 +60,15 @@
             hint="160A: 160 pixels across, 3 colors a sprite. 320A: 320 across, 1 color. 320B: 320 across, 3 colors."
             persistent-hint
           />
+          <!-- (On unless turned off: a project from before the setting had tiles 2 bytes wide.) -->
+          <v-checkbox
+            :input-value="configurationState.doubleWide7800 !== false"
+            @change="(on) => { configurationState.doubleWide7800 = !!on; handleChangeConfiguration(); }"
+            label="Double-wide tiles"
+            hint="Tiles 2 bytes wide (8 color clocks in 160A and 320A, 20 across the screen). Off: 1 byte, half as wide, twice as many across; the score's digits stay as wide, the text's letters are as wide as a tile. A tile made narrower keeps its right half for when it is wide again. In 160B, 320C and 320B a tile is then 2 clocks wide, 80 across, but the 7800 has time to draw only 64 tiles on a line: a full row shows 64."
+            persistent-hint
+            class="option-switch"
+          />
           <v-select
             v-model="configurationState.sprites7800"
             @change="handleChangeConfiguration"
@@ -72,35 +81,9 @@
             v-model="configurationState.showScore"
             @change="handleChangeConfiguration"
             label="Show score at bottom of screen"
-            hint="Six digits in the Score tab's font, in the screen's last zone (the maps on the Playfield tab are a row shorter)."
+            hint="Six digits in the Score tab's font, palette and color, in the screen's last zone (the maps on the Playfield tab are a row shorter)."
             persistent-hint
             class="option-switch"
-          />
-          <v-select
-            v-if="configurationState.showScore !== false"
-            v-model="configurationState.scorePalette7800"
-            @change="handleChangeConfiguration"
-            :items="scorePalettes7800"
-            label="Score palette"
-            hint="The palette the score's digits are drawn in. In 160B, 320B and 320C the palettes go by groups of four."
-            persistent-hint
-          />
-          <v-select
-            v-if="configurationState.showScore !== false"
-            v-model="configurationState.scoreColor7800"
-            @change="handleChangeConfiguration"
-            :items="scoreColors7800"
-            label="Score color"
-            hint="The color of that palette the digits are drawn in (color 3 of palette 7, white, at first; the Score color blocks change it)."
-            persistent-hint
-          />
-          <v-select
-            v-model="configurationState.textPalette7800"
-            @change="handleChangeConfiguration"
-            :items="scorePalettes7800"
-            label="Text palette"
-            hint="The palette the Show text blocks draw letters in (its color 1; the Text color blocks change that color)."
-            persistent-hint
           />
           <v-checkbox
             v-model="configurationState.enableAtariVox"
@@ -1212,8 +1195,6 @@ export default defineComponent({
       consoleOptions: CONSOLE_OPTIONS, consoleChoice, consoleIs7800, consoleChoiceEnabled: CONSOLE_CHOICE_ENABLED,
       romSizes7800: ROM_SIZES_7800, zoneHeights7800: ZONE_HEIGHTS_7800, screenHeights7800: SCREEN_HEIGHTS_7800,
       displayModes7800: DISPLAY_MODES_7800, spriteCounts7800: SPRITE_COUNTS_7800,
-      scorePalettes7800: [0, 1, 2, 3, 4, 5, 6, 7].map((value) => ({value, text: `Palette ${value}`})),
-      scoreColors7800: [1, 2, 3].map((value) => ({value, text: `Color ${value}`})),
       enableMissile0BlankLines,
       loadLastProject, showStartupTips, checkForUpdates, undoLimit, MIN_UNDO_LIMIT, MAX_UNDO_LIMIT,
       muteBlocklySounds, adaptiveFrameSkip, emulatorSettings, previewShowNames, hideSidebar, hideTopToolbar, darkMode, desaturateBlocklyColors, colorblindMode,

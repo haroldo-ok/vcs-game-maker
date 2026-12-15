@@ -572,7 +572,7 @@
           {{ romCapacityText }}
         </div>
         <v-progress-linear
-          v-if="romCapacityText"
+          v-if="romCapacityText && romCapacity.total.usableBytes"
           :value="romCapacityPercentFilled"
           :color="romCapacityBarColor"
           height="6"
@@ -581,6 +581,10 @@
         />
         <div class="rom-capacity-log">
           <div v-if="romCapacitySummary" class="rom-capacity-summary">{{ romCapacitySummary }}</div>
+          <!-- A 7800 build: the room 7800basic reports left (see romSpaceOf7800 in hooks/rom-7800.js). -->
+          <div v-if="romSpaceLines7800.length" class="rom-capacity-variables">
+            <div v-for="line in romSpaceLines7800" :key="line">{{ line }}</div>
+          </div>
           <div v-if="romVariablesSummary" class="rom-capacity-summary"><strong>Total Variables:</strong> {{ romVariablesSummary }}</div>
           <div v-if="romDpcPlusRamText" class="rom-capacity-summary"><strong>DPC+ RAM:</strong> {{ romDpcPlusRamText }}</div>
           <div v-if="romDpcPlusRamItems.length" class="rom-capacity-variables">
@@ -1208,7 +1212,10 @@ export default {
     romCapacityText() {
       const capacity = this.romCapacity;
       if (!capacity) return '';
-      return `${capacity.total.freeBytes.toLocaleString()} bytes free`;
+      return `${capacity.total.freeBytes.toLocaleString()} bytes free${capacity.console7800 ? ' in the main area' : ''}`;
+    },
+    romSpaceLines7800() {
+      return (this.romCapacity && this.romCapacity.lines7800) || [];
     },
     // Feeds the progress bar right under the "bytes free" line above -
     // same total-across-every-bank figure that text is already built from,
@@ -1227,7 +1234,7 @@ export default {
     // conversation.
     romCapacitySummary() {
       const capacity = this.romCapacity;
-      if (!capacity) return '';
+      if (!capacity || capacity.console7800) return '';
       const totalUsed = capacity.total.usableBytes - capacity.total.freeBytes;
       const bank1Used = capacity.bank1.usableBytes - capacity.bank1.freeBytes;
       return `${totalUsed.toLocaleString()} of ${capacity.total.usableBytes.toLocaleString()} bytes used ` +

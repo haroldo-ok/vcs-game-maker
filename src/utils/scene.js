@@ -1,6 +1,7 @@
 'use strict';
 
 import {isPxe, playerCount} from './pxe';
+import {is7800} from './console';
 
 // A scene is a Data table card (see blocks/data.js) with `scene: true`, whose values are laid out the same way for every kind of game, so that a
 // stage, a level, a menu or a cut scene can all be kept in one: eight values for the header, then eight for each sprite that is placed.
@@ -100,7 +101,12 @@ export const MISSILE_WIDTHS = [1, 2, 4, 8];
 
 // The sprites a scene can hold under the kernel and options of the project: Player 0 and the missiles and the ball on the standard kernel; with
 // DPC+ also the virtual sprites that the Options tab has turned on (Player 1 up to the highest one that is on).
+// A 7800 project: its sprites (the Options tab's Sprites, up to Player 16, the last a scene has a number for), the missiles and the ball.
 export const availableSceneObjects = (config) => {
+  if (is7800(config)) {
+    const count = Math.min(17, playerCount(config));
+    return [...Array.from({length: Math.min(count, 10)}, (_, i) => i), 10, 11, 12, ...Array.from({length: Math.max(0, count - 10)}, (_, i) => 13 + i)];
+  }
   const dpcPlus = !!config && config.kernel === 'dpcplus';
   const highest = playerCount(config) - 1;
   const configured = config && config.dpcPlusSpriteMax;
@@ -205,9 +211,9 @@ export const decodeScene = (values, names = [], calls = [], pointNames = [], ent
   for (let i = 0; i < offsetCount; i++) {
     const at = SCENE_RECORD_SIZE * (1 + count + triggerCount + i);
     offsets.push({
-      left: Math.min(31, clampByte(list[at])),
+      left: clampByte(list[at]),
       top: clampByte(list[at + 1]),
-      right: Math.min(31, clampByte(list[at + 2])),
+      right: clampByte(list[at + 2]),
       bottom: clampByte(list[at + 3]),
       direction: SCENE_OFFSET_DIRECTIONS[clampByte(list[at + 4])] || 'left',
       whole: clampByte(list[at + 5]) === 1,
@@ -399,21 +405,23 @@ const sceneBlockList = (table, config = {}, mark = false, variables = null) => {
   // With triggers in the project the scene that is showing is kept (see generators/bbasic/triggers.js).
   if (mark) blocks.push(`<block type="scene_mark"><field name="SCENE">${table.id}</field></block>`);
   if (scene.background > 0) blocks.push(`<block type="background_set_select"><field name="VAR">${scene.background}</field></block>`);
+  // (A 7800 sprite's color is its palette, 0 to 7; it has no width/quantity and no flip.)
+  const console7800 = is7800(config);
   scene.objects.forEach((sprite) => {
     const name = sceneObjectName(sprite.object);
     const flags = sprite.flags;
     if (isScenePlayer(sprite.object)) {
       const player = scenePlayerNumber(sprite.object);
       blocks.push(...placeSpriteXml(sprite.object, number(sprite.x), number(sprite.y)));
-      if (flags & SCENE_FLAG_COLOR) blocks.push(setPlayer(player, `${name}realcolor`, number(sprite.color)));
-      if (flags & SCENE_FLAG_SIZE) {
+      if (flags & SCENE_FLAG_COLOR) blocks.push(setPlayer(player, `${name}realcolor`, number(console7800 ? sprite.color & 7 : sprite.color)));
+      if (flags & SCENE_FLAG_SIZE && !console7800) {
         blocks.push(`<block type="sprite_player_size"><field name="PLAYER">${player}</field><field name="SIZE">$${Math.min(7, sprite.size)}</field></block>`);
       }
       if (flags & SCENE_FLAG_ANIMATION && sprite.animation !== SCENE_NO_ANIMATION) {
         blocks.push(`<block type="sprite_player_set_animation"><field name="PLAYER">${player}</field><field name="VAR">${sprite.animation}</field>` +
           '<field name="RESTART">TRUE</field><field name="START">1</field><field name="LOOP">TRUE</field></block>');
       }
-      blocks.push(setPlayer(player, `__${name}size_3_`, number(flags & SCENE_FLAG_FLIPPED ? 1 : 0)));
+      if (!console7800) blocks.push(setPlayer(player, `__${name}size_3_`, number(flags & SCENE_FLAG_FLIPPED ? 1 : 0)));
       blocks.push(setPlayer(player, `${name}visibility`, number(flags & SCENE_FLAG_HIDDEN ? 0 : 1)));
     } else if (sprite.object === 12) {
       blocks.push(...placeSpriteXml(sprite.object, number(sprite.x), number(sprite.y)));

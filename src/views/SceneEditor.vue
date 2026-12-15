@@ -159,12 +159,12 @@
                   </div>
 
                   <div class="scene-body">
-                    <div class="scene-canvas-wrap" :style="{width: `${480 * zoom}px`}">
+                    <div class="scene-canvas-wrap" :style="{width: `${480 * zoom}px`, aspectRatio: `291.2 / ${sceneLines()}`}">
                       <canvas
                         :id="`scene-canvas-${scene.table.id}`"
                         class="scene-canvas"
-                        width="160"
-                        height="192"
+                        :width="console7800 ? 320 : 160"
+                        :height="sceneLines()"
                         @pointerdown="(event) => handlePointerDown(scene, event)"
                         @pointermove="(event) => handlePointerHover(scene, event)"
                       />
@@ -527,7 +527,18 @@
                           @change="(value) => handleField(scene, 'height', value)"
                         />
                         </div>
-                        <div v-if="hasColor(selectedSprite(scene).object)" class="scene-color-row">
+                        <v-select
+                          v-if="console7800 && isPlayer(selectedSprite(scene).object)"
+                          label="Palette"
+                          outlined
+                          dense
+                          hide-details
+                          class="scene-select-field"
+                          :items="paletteItems7800"
+                          :value="hasFlag(selectedSprite(scene), COLOR_FLAG) ? selectedSprite(scene).color & 7 : -1"
+                          @change="(value) => handleColor(scene, value < 0 ? null : value)"
+                        />
+                        <div v-else-if="hasColor(selectedSprite(scene).object)" class="scene-color-row">
                           <span class="scene-label">Color</span>
                           <color-swatch-picker
                             :value="hasFlag(selectedSprite(scene), COLOR_FLAG) ? selectedSprite(scene).color : null"
@@ -549,6 +560,7 @@
                           @change="(value) => handleAnimation(scene, value)"
                         />
                         <v-select
+                          v-if="!console7800 || !isPlayer(selectedSprite(scene).object)"
                           label="Width"
                           outlined
                           dense
@@ -560,7 +572,7 @@
                         />
                         <div class="scene-check-row">
                         <v-checkbox
-                          v-if="isPlayer(selectedSprite(scene).object)"
+                          v-if="isPlayer(selectedSprite(scene).object) && !console7800"
                           label="Facing left"
                           dense
                           hide-details
@@ -703,6 +715,8 @@ import {REDO_TITLE, UNDO_TITLE, undoRedoKind} from '../utils/undo-hotkey';
 import {colorByteToCss} from '../utils/palette';
 import {pfRowDivisorFor, backgroundRowLinesFor} from '../utils/playfield-coords';
 import {pfIsWide} from '../utils/pxe';
+import {PALETTE_ITEMS_7800, is7800} from '../utils/console';
+import {drawMap7800, drawSprite7800, scene7800Setup, sceneGrid7800, spriteRects7800} from '../utils/scene-7800';
 import {
   SCENE_FLAG_ANIMATION, SCENE_FLAG_COLOR, SCENE_FLAG_FLIPPED, SCENE_FLAG_HEIGHT, SCENE_FLAG_HIDDEN, SCENE_FLAG_SIZE, SCENE_NO_ANIMATION,
   MISSILE_WIDTHS, sceneHasTriggerExtra, triggerObjectsOf, SCENE_TRIGGER_LOAD, SCENE_TRIGGER_MOVE, SCENE_SCREEN_LINES, SCENE_SCREEN_WIDTH, availableSceneObjects,
@@ -748,7 +762,6 @@ const backgroundLayout = (background, config) => ({
 });
 
 const SCREEN_WIDTH = 160;
-const SCREEN_LINES = 192;
 // How an offset area is marked on the picture: the way its pixels move.
 const OFFSET_ARROWS = {alternate: '⇄', alternate_rl: '⇄', left: '←', right: '→', alternate_ud: '⇅', alternate_du: '⇅', up: '↑', down: '↓'};
 // The playfield is 128 pixels wide, centered on the 160 pixel screen.
@@ -770,6 +783,12 @@ export default defineComponent({
     const animationsStorage = usePlayerAnimationsStorage();
 
     const config = () => (configurationStorage && configurationStorage.value) || {};
+    // A 7800 project's scenes are drawn as the 7800 shows them (utils/scene-7800.js): the map's tiles, the sprites at their clocks and
+    // lines, in palettes; the picture is the 7800 screen's lines tall.
+    const console7800 = computed(() => is7800(config()));
+    const setup7800 = computed(() => (console7800.value ? scene7800Setup(config(), backgroundsStorage) : null));
+    const sceneLines = () => (setup7800.value ? setup7800.value.lines : SCENE_SCREEN_LINES);
+    const paletteItems7800 = [{text: 'The animation\'s', value: -1}, ...PALETTE_ITEMS_7800];
     const loadTables = () => processDataTablesStorageDefaults(dataStorage).dataTables.slice();
     const tables = ref(loadTables());
     const selected = ref(null);
@@ -897,7 +916,7 @@ export default defineComponent({
         withScene(scene, (next) => {
           const moved = next.triggers[selected.value.trigger];
           moved.left = clampTo(moved.left + step[0] * moveBy, 0, SCENE_SCREEN_WIDTH - moved.width);
-          moved.top = clampTo(moved.top + step[1] * moveBy, 0, SCENE_SCREEN_LINES - moved.height);
+          moved.top = clampTo(moved.top + step[1] * moveBy, 0, sceneLines() - moved.height);
         });
         return;
       }
@@ -1057,7 +1076,7 @@ export default defineComponent({
     const spriteColor = (object) => adjustedBlockColour(sceneObjectColour(object));
     const isPlayer = isScenePlayer;
     const hasFlag = (sprite, flag) => !!(sprite.flags & flag);
-    const hasColor = (object) => isScenePlayer(object) || (object !== 12 && config().kernel === 'dpcplus');
+    const hasColor = (object) => isScenePlayer(object) || (object !== 12 && config().kernel === 'dpcplus' && !console7800.value);
     const freeObjects = (scene) => availableSceneObjects(config()).filter((object) => !scene.objects.some((sprite) => sprite.object === object));
     const widthItems = (object) => [{text: 'Leave as it is', value: -1},
       ...(isScenePlayer(object) ? PLAYER_WIDTH_LABELS.map((text, value) => ({text, value})) :
@@ -1135,9 +1154,11 @@ export default defineComponent({
     const offsetFrameItems = SCENE_OFFSET_MASKS.map((mask) => ({text: mask === 0 ? 'every frame' : `${mask + 1} frames`, value: mask}));
     // The cells of the playfield the scene has: its columns, its rows, and how tall a row is in lines.
     const offsetGrid = (scene) => {
+      if (setup7800.value) return sceneGrid7800(setup7800.value, scene.background);
       const background = backgrounds().find(({id}) => id === scene.background) || backgrounds()[0];
       const pixels = background && background.pixels ? background.pixels : [];
-      return {rows: pixels.length || 11, columns: pixels[0] ? pixels[0].length : 32, rowLines: background ? backgroundLayout(background, config()).rowLines : 16};
+      return {rows: pixels.length || 11, columns: pixels[0] ? pixels[0].length : 32, rowLines: background ? backgroundLayout(background, config()).rowLines : 16,
+        cellWidth: 4, left: playfieldLeftOf(config())};
     };
     // The rectangle of an area on the picture, in pixels and lines.
     const offsetRect = (scene, offset) => {
@@ -1146,7 +1167,7 @@ export default defineComponent({
       const right = offset.whole ? grid.columns - 1 : Math.max(offset.left, offset.right);
       const top = offset.whole ? 0 : Math.min(offset.top, offset.bottom);
       const bottom = offset.whole ? grid.rows - 1 : Math.max(offset.top, offset.bottom);
-      return {x: playfieldLeftOf(config()) + 4 * left, y: grid.rowLines * top, width: 4 * (right - left + 1), height: grid.rowLines * (bottom - top + 1)};
+      return {x: grid.left + grid.cellWidth * left, y: grid.rowLines * top, width: grid.cellWidth * (right - left + 1), height: grid.rowLines * (bottom - top + 1)};
     };
     const handleAddOffset = (scene) => {
       const index = (scene.offsets || []).length;
@@ -1217,12 +1238,12 @@ export default defineComponent({
     const clampTo = (value, low, high) => Math.min(high, Math.max(low, Math.round(Number(value)) || 0));
     const handleTriggerField = (scene, field, value) => changeTrigger(scene, (trigger) => {
       if (field === 'left') trigger.left = clampTo(value, 0, SCENE_SCREEN_WIDTH - 1);
-      else if (field === 'top') trigger.top = clampTo(value, 0, SCENE_SCREEN_LINES - 1);
+      else if (field === 'top') trigger.top = clampTo(value, 0, sceneLines() - 1);
       else if (field === 'width') trigger.width = clampTo(value, 1, SCENE_SCREEN_WIDTH);
-      else if (field === 'height') trigger.height = clampTo(value, 1, SCENE_SCREEN_LINES);
+      else if (field === 'height') trigger.height = clampTo(value, 1, sceneLines());
       else trigger[field] = clampTo(value, 0, 255);
       trigger.width = Math.min(trigger.width, SCENE_SCREEN_WIDTH - trigger.left);
-      trigger.height = Math.min(trigger.height, SCENE_SCREEN_LINES - trigger.top);
+      trigger.height = Math.min(trigger.height, sceneLines() - trigger.top);
     });
     const handleTriggerName = (scene, name) => changeTrigger(scene, (trigger) => {
       trigger.name = String(name || '').trim() || trigger.name;
@@ -1479,6 +1500,7 @@ export default defineComponent({
     // BOTTOM edge is, in steps of two lines from the top of the playfield. A DPC+ missile or ball is the exception: its Y is its top edge in lines.
     const dpcPlus = () => config().kernel === 'dpcplus';
     const spriteLeft = (sprite) => {
+      if (console7800.value) return sprite.x;
       // (A DPC+ ball is 17 to the left of its X, a missile 14: measured with the ball, Missile 0 and Missile 1 of a scene on both kernels.)
       if (!isScenePlayer(sprite.object)) return PLAYFIELD_LEFT + sprite.x - (dpcPlus() ? (sprite.object === 12 ? 17 : 14) : 18);
       // (Under DPC+ Player 0 is 13 and the players after it 16 in the measurements.)
@@ -1504,6 +1526,7 @@ export default defineComponent({
 
     // The rectangles a sprite covers, in pixels and lines, for drawing and for finding what the pointer is on.
     const spriteRects = (sprite) => {
+      if (setup7800.value) return spriteRects7800(sprite, setup7800.value, animations());
       const left = spriteLeft(sprite);
       if (isScenePlayer(sprite.object)) {
         const frame = frameOf(sprite);
@@ -1532,7 +1555,8 @@ export default defineComponent({
       const sprite = {...(placed || newSceneObject(object)), object, x: point.x, y: point.y};
       if (!placed && !isScenePlayer(object)) sprite.flags |= SCENE_FLAG_HEIGHT;
       const rects = spriteRects(sprite);
-      const line = isScenePlayer(object) ? (dpcPlus() ? rects[0].top + rects[0].height : 2 * point.y) : rects[0].top;
+      // (A 7800 sprite's Y is its top line.)
+      const line = isScenePlayer(object) && !console7800.value ? (dpcPlus() ? rects[0].top + rects[0].height : 2 * point.y) : rects[0].top;
       return {px: spriteLeft(sprite), line, rects};
     };
     const drawScene = (scene) => {
@@ -1540,16 +1564,22 @@ export default defineComponent({
       if (!canvas) return;
       const context = canvas.getContext('2d');
       const cfg = config();
-      context.clearRect(0, 0, SCREEN_WIDTH, SCREEN_LINES);
-      const background = backgrounds().find(({id}) => id === scene.background);
+      // (A 7800 picture is 320 pixels across for the 320 modes' half clocks: drawn in clocks, two pixels each.)
+      const s7800 = setup7800.value;
+      context.setTransform(s7800 ? 2 : 1, 0, 0, 1, 0, 0);
+      context.clearRect(0, 0, SCREEN_WIDTH, sceneLines());
+      if (s7800) drawMap7800(context, s7800, scene.background);
+      const background = s7800 ? null : backgrounds().find(({id}) => id === scene.background);
       // The solid colors a playfield can set (the Playfield tab, when it has no row colors of that kind).
       const solid = (key, noRows) => (background && noRows && background[key] !== undefined && background[key] !== null ?
         colorByteToCss(background[key]) : null);
       const rowColorsOfBackground = background ? backgroundRowColors(background, cfg) : {pf: null, bk: null};
       const solidPf = solid('playfieldColor', !rowColorsOfBackground.pf);
       const solidBk = solid('backgroundColor', !rowColorsOfBackground.bk);
-      context.fillStyle = solidBk || '#000';
-      context.fillRect(0, 0, SCREEN_WIDTH, SCREEN_LINES);
+      if (!s7800) {
+        context.fillStyle = solidBk || '#000';
+        context.fillRect(0, 0, SCREEN_WIDTH, sceneLines());
+      }
       if (background && background.pixels && background.pixels.length) {
         // The rows and their height come from the playfield of the scene (its pfres), and the colors are the ones its card shows.
         const {rowLines} = backgroundLayout(background, cfg);
@@ -1557,7 +1587,7 @@ export default defineComponent({
         const rows = background.pixels.length;
         const total = rows * rowLines;
         // A list of colors can have more or fewer colors than the picture has rows: each is drawn at the height it covers.
-        for (let line = 0; line < Math.min(SCREEN_LINES, Math.ceil(total)); line++) {
+        for (let line = 0; line < Math.min(sceneLines(), Math.ceil(total)); line++) {
           const row = Math.min(rows - 1, Math.floor(line / rowLines));
           const pfColor = pf ? colorAtHeight(pf, line + 0.5, total) : solidPf || PLAYFIELD_COLOR;
           const bkColor = bk ? colorAtHeight(bk, line + 0.5, total) : null;
@@ -1617,7 +1647,9 @@ export default defineComponent({
       scene.objects.forEach((sprite) => {
         context.globalAlpha = hasFlag(sprite, SCENE_FLAG_HIDDEN) ? 0.35 : 1;
         const rects = spriteRects(sprite);
-        if (isScenePlayer(sprite.object)) {
+        if (s7800) {
+          drawSprite7800(context, sprite, s7800, animations(), scene.objects);
+        } else if (isScenePlayer(sprite.object)) {
           const frame = frameOf(sprite);
           const size = hasFlag(sprite, SCENE_FLAG_SIZE) ? Math.min(7, sprite.size) : 0;
           const stretch = COPY_STRETCH[size];
@@ -1669,6 +1701,7 @@ export default defineComponent({
         context.textBaseline = 'bottom';
         context.fillText(point.name, Math.round(px) + 3, Math.round(line) - 1);
       });
+      context.setTransform(1, 0, 0, 1, 0, 0);
     };
     // The grid of the playfield's cells over the picture, with the "X,Y" of each cell as the Playfield tab's grid has. It is a canvas at the
     // size it is shown at, so the lines and the numbers stay sharp at any zoom.
@@ -1684,6 +1717,10 @@ export default defineComponent({
       // (Its shown size follows the picture's in CSS; only the bitmap is sized here.)
       const context = canvas.getContext('2d');
       context.scale(ratio, ratio);
+      if (setup7800.value) {
+        drawGrid7800(context, scene, width, height);
+        return;
+      }
       const background = backgrounds().find(({id}) => id === scene.background);
       if (!background || !background.pixels || !background.pixels.length) return;
       const cfg = config();
@@ -1691,7 +1728,7 @@ export default defineComponent({
       const rows = background.pixels.length;
       const columns = background.pixels[0] ? background.pixels[0].length : 32;
       const scaleX = width / SCREEN_WIDTH;
-      const scaleY = height / SCREEN_LINES;
+      const scaleY = height / sceneLines();
       const cellWidth = 4 * scaleX;
       const cellHeight = rowLines * scaleY;
       const left = playfieldLeftOf(cfg) * scaleX;
@@ -1730,6 +1767,35 @@ export default defineComponent({
         }
       }
     };
+    // A 7800 map's cells (the part the screen shows), with the "column,row" of each.
+    const drawGrid7800 = (context, scene, width, height) => {
+      const grid = offsetGrid(scene);
+      const columns = Math.min(grid.columns, Math.ceil(SCREEN_WIDTH / grid.cellWidth));
+      const rows = Math.min(grid.rows, setup7800.value.rows);
+      const cellWidth = grid.cellWidth * width / SCREEN_WIDTH;
+      const cellHeight = grid.rowLines * height / sceneLines();
+      context.strokeStyle = 'rgba(170, 170, 170, 0.5)';
+      context.lineWidth = 1;
+      context.beginPath();
+      for (let column = 0; column <= columns; column++) {
+        context.moveTo(Math.round(column * cellWidth) + 0.5, 0);
+        context.lineTo(Math.round(column * cellWidth) + 0.5, rows * cellHeight);
+      }
+      for (let row = 0; row <= rows; row++) {
+        context.moveTo(0, Math.round(row * cellHeight) + 0.5);
+        context.lineTo(columns * cellWidth, Math.round(row * cellHeight) + 0.5);
+      }
+      context.stroke();
+      const fontSize = Math.min(cellHeight * 0.6, cellWidth * 0.35, 12);
+      if (!showGridLabels.value || fontSize < 5) return;
+      context.font = `${fontSize}px sans-serif`;
+      context.textAlign = 'center';
+      context.textBaseline = 'middle';
+      context.fillStyle = 'rgba(255, 255, 255, 0.85)';
+      for (let row = 0; row < rows; row++) {
+        for (let column = 0; column < columns; column++) context.fillText(`${column},${row}`, (column + 0.5) * cellWidth, (row + 0.5) * cellHeight);
+      }
+    };
     // The pictures change size with the zoom, the number of columns and the window, so the grid is drawn again whenever one does.
     const watchPictureSizes = () => {
       if (!window.ResizeObserver) return;
@@ -1752,7 +1818,7 @@ export default defineComponent({
       const rect = canvas.getBoundingClientRect();
       return {
         px: ((event.clientX - rect.left) / rect.width) * SCREEN_WIDTH,
-        line: ((event.clientY - rect.top) / rect.height) * SCREEN_LINES,
+        line: ((event.clientY - rect.top) / rect.height) * sceneLines(),
       };
     };
     // The sprite under the pointer (the one drawn last when they overlap).
@@ -1872,10 +1938,10 @@ export default defineComponent({
       let {left, top, width, height} = start;
       if (drag.mode === 'move') {
         left = clampTo(start.left + dx, 0, SCENE_SCREEN_WIDTH - start.width);
-        top = clampTo(start.top + dy, 0, SCENE_SCREEN_LINES - start.height);
+        top = clampTo(start.top + dy, 0, sceneLines() - start.height);
       } else if (drag.mode === 'br') {
         width = clampTo(start.width + dx, 1, SCENE_SCREEN_WIDTH - start.left);
-        height = clampTo(start.height + dy, 1, SCENE_SCREEN_LINES - start.top);
+        height = clampTo(start.height + dy, 1, sceneLines() - start.top);
       } else {
         left = clampTo(start.left + dx, 0, start.left + start.width - 1);
         top = clampTo(start.top + dy, 0, start.top + start.height - 1);
@@ -1891,7 +1957,7 @@ export default defineComponent({
     const handleOffsetDrag = (event) => {
       const {px, line} = pointerAt(drag.canvas, event);
       const grid = offsetGrid(drag.scene);
-      const dc = Math.round((px - drag.startPx) / 4);
+      const dc = Math.round((px - drag.startPx) / grid.cellWidth);
       const dr = Math.round((line - drag.startLine) / grid.rowLines);
       const offset = drag.scene.offsets[drag.offset];
       if (!offset) return;
@@ -2008,6 +2074,7 @@ export default defineComponent({
       tableIndex, dragAttrs, dragCardClass, dragHandleListeners, dragTargetListeners, selectedScene, canUndoScene, canRedoScene,
       handleUndo, handleRedo, reorderCanUndo, reorderCanRedo, UNDO_TITLE, REDO_TITLE, isToolbarScrolled, handleDuplicateScene,
       handleDeselect, testingId, buildInProgress, handleTestScene,
+      console7800, sceneLines, paletteItems7800,
       objectLabel, spriteColor, isPlayer, hasFlag, hasColor, freeObjects, widthItems, selectedSprite, isSelected, select,
       selectedPoint, isPointSelected, selectPoint, handleAddPoint, handleRemovePoint, handlePointName, handlePointField, handlePointSprite, pointSpriteItems,
       selectedOffset, isOffsetSelected, selectOffset, offsetDirectionItems, offsetFrameItems, handleAddOffset, handleRemoveOffset, handleOffsetField,

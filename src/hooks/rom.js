@@ -17,7 +17,7 @@ import {cycleScoreOn, fixFracIncs, flattenBanks, isPxe, pfBuffersOf, pfIsWide, p
 import {setMeasuredGraphicBytes, useMeasuredGraphicBytes} from '../utils/graphic-bytes';
 import {legalizeForPxe} from '../utils/pxe-legalize';
 import {preprocessBatariBasic, compileBatariBasicToAsm, assembleBatariBasic, getIncludeIdentifiers} from './bb-compiler';
-import {build7800Rom, is7800} from './rom-7800';
+import {build7800PreviewRom, build7800Rom, is7800, options7800Of} from './rom-7800';
 import B7800 from '../generators/b7800';
 
 import '../blocks';
@@ -3075,7 +3075,23 @@ const previewScoreConfig = () => {
   return cycleScoreOn(config) ? {enableCycleScore: true, showScore: true} : {showScore: false};
 };
 
+// A preview of a 7800 project (see build7800PreviewRom in hooks/rom-7800.js): the blocks in the system start event, then the game loop
+// draws the screen. Only the sprites the blocks name are in the program, and the score is left out.
+const preview7800Xml = (steps) => {
+  const chain = steps.map((step) => step + '<next>').join('') + steps.map(() => '</next></block>').join('');
+  return '<xml xmlns="https://developers.google.com/blockly/xml"><block type="event_block"><field name="EVENT">system_start</field>' +
+    `<statement name="DO">${chain}</statement></block></xml>`;
+};
+const PREVIEW_7800_CONFIG = {showScore: false};
+
 export const buildBackgroundPreviewRom = (backgroundId, name) => {
+  if (is7800(useConfigurationStorage().value)) {
+    return buildPreviewRom({
+      name: name ? `Background ${backgroundId} (${name})` : `Background ${backgroundId}`,
+      configOverride: PREVIEW_7800_CONFIG,
+      xml: preview7800Xml([`<block type="background_set_select"><field name="VAR">${backgroundId}</field>`]),
+    });
+  }
   // Both players hidden, so only the background shows.
   const hide = (player) => `<block type="sprite_player_set"><field name="PLAYER">${player}</field>` +
     `<field name="VAR">player${player}visibility</field><value name="VALUE"><shadow type="math_number">` +
@@ -3107,13 +3123,22 @@ export const buildBackgroundPreviewRom = (backgroundId, name) => {
 // stands for, see utils/scene.js), so the playfield and the sprites show as placed. A sprite that is not in the scene is hidden.
 export const buildScenePreviewRom = (table) => {
   const config = useConfigurationStorage().value || {};
+  // The playfield offset areas of the scene move in the preview, as they do in a game (an event that works them while the scene is showing).
+  const offsets = sceneTablesHaveOffsets([table]);
+  // A 7800 preview has only the sprites the scene names (no name row, no score).
+  if (is7800(config)) {
+    return buildPreviewRom({
+      name: `Scene ${table.id}${table.name ? ` (${table.name})` : ''}`,
+      configOverride: PREVIEW_7800_CONFIG,
+      xml: '<xml xmlns="https://developers.google.com/blockly/xml"><block type="event_block"><field name="EVENT">system_start</field>' +
+        `<statement name="DO">${sceneBlocksXml(table, config, offsets)}</statement></block>${offsets ? triggerEventXml([table], config, false) : ''}</xml>`,
+    });
+  }
   const hide = (player) => `<block type="sprite_player_set"><field name="PLAYER">${player}</field>` +
     `<field name="VAR">player${player}visibility</field><value name="VALUE"><shadow type="math_number">` +
     `<field name="NUM">0</field></shadow></value>`;
   // The name of the scene shows on the Text Minikernel's first line, as the previews of a playfield and of a sprite show theirs.
   const steps = [...previewNameSteps(table.name), hide(0), hide(1)];
-  // The playfield offset areas of the scene move in the preview, as they do in a game (an event that works them while the scene is showing).
-  const offsets = sceneTablesHaveOffsets([table]);
   const chain = steps.map((step) => step + '<next>').join('') + sceneBlocksXml(table, config, offsets) + steps.map(() => '</next></block>').join('');
   const offsetEvent = offsets ? triggerEventXml([table], config, false) : '';
   return buildPreviewRom({
@@ -3133,6 +3158,23 @@ export const buildScenePreviewRom = (table) => {
 // pixels from the left, over every frame), height the sprite's height in rows
 // and widthScale 1/2/4, so the sprite ends up centered.
 export const buildPlayerAnimationPreviewRom = (animationIndex, centerX, height, widthScale, spriteColors, name) => {
+  // A 7800 sprite's x and y are its top left corner (in color clocks and lines; centerX and height are in them too): Player 0 is put in the
+  // middle of the screen (no background block: none is drawn; no score).
+  const projectConfig = useConfigurationStorage().value || {};
+  if (is7800(projectConfig)) {
+    const set7800 = (variable, value) => `<block type="sprite_player_set"><field name="PLAYER">0</field>` +
+      `<field name="VAR">player0${variable}</field><value name="VALUE"><shadow type="math_number"><field name="NUM">${value}</field></shadow></value>`;
+    return buildPreviewRom({
+      name: name ? `Player animation ${animationIndex} (${name})` : `Player animation ${animationIndex}`,
+      configOverride: PREVIEW_7800_CONFIG,
+      xml: preview7800Xml([
+        set7800('x', Math.max(0, Math.min(159, Math.round(80 - centerX)))),
+        set7800('y', Math.max(0, Math.round((options7800Of(projectConfig).screenHeight - (height || 8)) / 2))),
+        `<block type="sprite_player_set_animation"><field name="PLAYER">0</field><field name="VAR">${animationIndex}</field>` +
+          '<field name="RESTART">TRUE</field><field name="START">1</field><field name="LOOP">TRUE</field>',
+      ]),
+    });
+  }
   const num = (value) => `<value name="VALUE"><shadow type="math_number">` +
     `<field name="NUM">${value}</field></shadow></value>`;
   const setPlayer = (player, variable, value) =>
@@ -3199,6 +3241,28 @@ const buildPreviewRom = async ({name, xml, titleScreen = false, configOverride =
   setEmulatorPaused(true);
   const errorStorage = useErrorStorage();
   const configurationStorage = useConfigurationStorage();
+  // A 7800 project's preview is a 7800basic program (the override in place only while it is generated, as below).
+  if (is7800(configurationStorage.value)) {
+    try {
+      clearCompileLog();
+      const generate = () => {
+        const original = configurationStorage.value;
+        const romOutdated = useRomOutdated();
+        const wasOutdated = romOutdated.value;
+        configurationStorage.value = {...(original || {}), ...(configOverride || {})};
+        try {
+          return withHeadlessWorkspace((workspace) => B7800.workspaceToCode(workspace), xml);
+        } finally {
+          configurationStorage.value = original;
+          romOutdated.value = wasOutdated;
+        }
+      };
+      return await build7800PreviewRom(name, generate, () => B7800.graphicFiles || {});
+    } finally {
+      buildInProgress.value = false;
+      setEmulatorPaused(false);
+    }
+  }
   try {
     clearCompileLog();
     appendCompileLog(`Building a preview of ${name}...`, 'stage');
