@@ -1,0 +1,23 @@
+{
+  "appId": "com.abstractpolygon.vcsgamemaker",
+  "productName": "VCS Game Maker",
+  "directories": {
+    "output": "out/nsis-build"
+  },
+  "win": {
+    "icon": "build/icons/icon.ico"
+  },
+  "nsis": {
+    "oneClick": false,
+    "perMachine": false,
+    "allowElevation": true,
+    "allowToChangeInstallationDirectory": true,
+    "createDesktopShortcut": true,
+    "createStartMenuShortcut": true,
+    "shortcutName": "VCS Game Maker",
+    "uninstallDisplayName": "VCS Game Maker",
+    "installerIcon": "build/icons/icon.ico",
+    "uninstallerIcon": "build/icons/icon.ico",
+    "artifactName": "VCS-Game-Maker-${version}-Windows-${arch}-Setup.${ext}"
+  }
+}

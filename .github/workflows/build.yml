@@ -64,6 +64,18 @@ jobs:
         env:
           # The Windows ARM runner builds the ARM installer (see forge.config.js); the other runners build for the processor they run on, as before.
           WIX_ARCH: ${{ matrix.os == 'windows-11-arm' && 'arm64' || '' }}
+      # The Windows .exe installer next to the .msi: an NSIS wizard (all users or just me, the folder, shortcuts, an uninstaller) made by
+      # electron-builder from the app the step above packaged (settings in build/nsis/electron-builder.json). It does not use the Windows
+      # Installer service, so it also installs where the .msi cannot. electron-builder fetches NSIS itself.
+      - name: Make the Windows .exe installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          arch=${{ matrix.os == 'windows-11-arm' && 'arm64' || 'x64' }}
+          app=$(find out -maxdepth 1 -type d -name "*-win32-$arch" | head -1)
+          npx --yes electron-builder@26.18.0 --win nsis --$arch --prepackaged "$app" --config build/nsis/electron-builder.json --publish never
+          mkdir -p "out/make/nsis/$arch"
+          cp out/nsis-build/*-Setup.exe "out/make/nsis/$arch/"
       # VCS portable: the Linux Intel/AMD app as a folder that runs where it is unpacked, with no installation, made for the Atari VCS (AtariOS
       # is Debian 10). The Electron program itself needs glibc 2.25 or older, so it runs on that system as it is; the launcher turns the
       # sandbox off, which needs a setuid helper only an installed package can have.
@@ -158,7 +170,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: installers
-      # Only the files a person downloads (the Windows Setup, the macOS dmg and zip, the Linux AppImage, Flatpak, snap and VCS portable, the web zip).
+      # Only the files a person downloads (the Windows Setup .msi and .exe, the macOS dmg and zip, the Linux AppImage, Flatpak, snap and VCS portable, the web zip).
       - name: Create or update the release
         run: |
           # Each file gets a name that says which system it is for.
@@ -167,6 +179,7 @@ jobs:
             name=$(basename "$file")
             case "$name" in
               *.msi) case "$file" in */arm64/*) new="VCS-Game-Maker-$TAG-Windows-arm64-Setup.msi" ;; *) new="VCS-Game-Maker-$TAG-Windows-Setup.msi" ;; esac ;;
+              *-Setup.exe) case "$file" in */arm64/*) new="VCS-Game-Maker-$TAG-Windows-arm64-Setup.exe" ;; *) new="VCS-Game-Maker-$TAG-Windows-Setup.exe" ;; esac ;;
               *VCS-portable.tar.gz) new="VCS-Game-Maker-$TAG-Linux-x64-VCS-portable.tar.gz" ;;
               *.flatpak) case "$name" in *arm64*) arch=arm64 ;; *) arch=x64 ;; esac; new="VCS-Game-Maker-$TAG-Linux-$arch.flatpak" ;;
               *.snap) case "$name" in *arm64*) arch=arm64 ;; *) arch=x64 ;; esac; new="VCS-Game-Maker-$TAG-Linux-$arch.snap" ;;
@@ -185,7 +198,7 @@ jobs:
                 tar -czf "release-files/$new.tar.gz" -C release-files "$new"
                 rm "release-files/$new" ;;
             esac
-          done < <(find installers -type f \( -name '*.msi' -o -name '*.zip' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.flatpak' -o -name '*.snap' -o -name '*VCS-portable.tar.gz' \))
+          done < <(find installers -type f \( -name '*.msi' -o -name '*-Setup.exe' -o -name '*.zip' -o -name '*.dmg' -o -name '*.AppImage' -o -name '*.flatpak' -o -name '*.snap' -o -name '*VCS-portable.tar.gz' \))
           mapfile -t files < <(find release-files -type f)
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${files[@]}" --clobber

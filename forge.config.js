@@ -2,6 +2,10 @@ const {FusesPlugin} = require('@electron-forge/plugin-fuses');
 const {FuseV1Options, FuseVersion} = require('@electron/fuses');
 const path = require('path');
 
+// The processor of the Windows installer: arm64 when the Windows ARM build says so (WIX_ARCH, see .github/workflows/build.yml), else
+// the one the app is built for here (forge packages for the machine's processor): x64, or x86 on a 32-bit Node.
+const WIX_ARCH = process.env.WIX_ARCH || ({arm64: 'arm64', ia32: 'x86'})[process.arch] || 'x64';
+
 module.exports = {
   packagerConfig: {
     asar: true,
@@ -43,11 +47,12 @@ module.exports = {
         // The same code in every version: Windows Installer takes it as the same product, and installing a newer version removes the older
         // one first (without it the maker makes a new code for each build and the versions pile up side by side). A version built
         // before this was set has another code, so it has to be uninstalled once by hand. The ARM installer is a separate product.
-        upgradeCode: process.env.WIX_ARCH === 'arm64' ? 'e5e59324-8177-4021-9847-6e0d5e012a8b' : '307cfdc8-5650-4361-9e78-0956887f9a33',
+        upgradeCode: WIX_ARCH === 'arm64' ? 'e5e59324-8177-4021-9847-6e0d5e012a8b' : '307cfdc8-5650-4361-9e78-0956887f9a33',
         icon: 'build/icons/icon.ico',
         defaultInstallMode: 'perMachine',
-        // Set by the Windows ARM build (see .github/workflows/build.yml); without it the installer is made the way it always was.
-        ...(process.env.WIX_ARCH ? {arch: process.env.WIX_ARCH} : {}),
+        // The package's processor (see WIX_ARCH above): without it the maker makes a 32-bit (x86) package that installs into Program Files
+        // (x86), as the x64 installer was up to 0.55.5.
+        arch: WIX_ARCH,
         // Shows the installer's Customize page, where the Desktop shortcut can be ticked or not (the Start Menu one is always added).
         // The pictures of the installer: the strip across the top of its screens (493 x 58) and the picture on its first and last screens
         // (493 x 312), both 24-bit BMPs.
