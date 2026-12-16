@@ -35,7 +35,7 @@
         <v-list-item @click="openInNewTab('https://abstractpolygon.com')">
           <v-list-item-content>
             <v-list-item-title>Nick R. / AbstractPolygon</v-list-item-title>
-            <v-list-item-subtitle>Designer/Developer</v-list-item-subtitle>
+            <v-list-item-subtitle>Lead Designer/Developer</v-list-item-subtitle>
             <v-list-item-subtitle>abstractpolygon.com</v-list-item-subtitle>
           </v-list-item-content>
         </v-list-item>
