@@ -185,6 +185,8 @@ export default (BlocklyArg, B) => {
   forBlock['background_set_color'] = function(block) {
     backgroundColorOnly(block);
     const color = value(block, 'VALUE') || '0';
+    // (With a title screen the game's background color is kept in _ttgbk too, for after the title: see b7800/titlescreen.js.)
+    if (!backgroundFaded() && B.title) return [`${B.devVar('_ttgbk')} = ${color}`, `BACKGRND = ${B.devVar('_ttgbk')}`].join('\n') + '\n';
     if (!backgroundFaded()) return `BACKGRND = ${color}\n`;
     const palcol = B.devVar('_palcol', 25);
     return [`${palcol}[24] = ${color}`, `BACKGRND = ${palcol}[24]`].join('\n') + '\n';
@@ -258,10 +260,17 @@ export default (BlocklyArg, B) => {
   };
 
   // ---------------------------------------------------------------- The program's part
+  // The pixels of the filled characters the background rows are drawn with (the score's, the text's), each once.
+  B.fillPixels = function() {
+    const rows = [this.scoreBkRow(), this.textBkRow ? this.textBkRow() : null].filter(Boolean);
+    return [...new Set(rows.map((row) => row.pixel))];
+  };
   // The tiles as one graphic: the empty tile, then each tile.
   // The characters as one graphic: the empty tile, the tiles (when a block uses a background), the score's digits (when it is shown,
-  // see b7800/score.js), then the text's glyphs (when a block uses text, b7800/text.js); they have to be in the tiles' graphics block.
-  // {name, files, lines, digitBase and glyphBase: the character of the first digit and glyph}; null when there are no characters.
+  // see b7800/score.js), the filled characters of the background rows (fillPixels), the text's scroll cursor (the arrow and the end
+  // icon), then the text's glyphs (when a block uses text, b7800/text.js); they have to be in the tiles' graphics block.
+  // {name, files, lines, digitBase and glyphBase: the character of the first digit and glyph, fillChar: a filled character's by its
+  // pixel, cursorChar: the arrow's}; null when there are no characters.
   B.characterGraphics = function() {
     if (this.charGraphicsMade !== undefined) return this.charGraphicsMade;
     const withScore = this.scoreData().shown;
@@ -281,6 +290,13 @@ export default (BlocklyArg, B) => {
     ]);
     const digits = withScore ? this.scoreDigitPixels(tileWidth, zone) : [];
     digits.forEach((row, y) => rows[y].push(...row));
+    // (The filled characters of the background rows, one for each pixel they are drawn in: see fillPixels.)
+    const fills = this.fillPixels();
+    const fillBase = bytes * rows[0].length / tileWidth;
+    fills.forEach((pixel) => rows.forEach((row) => row.push(...Array(tileWidth).fill(pixel))));
+    // (The text's scroll cursor: the arrow, then the end icon.)
+    const cursorChar = bytes * rows[0].length / tileWidth;
+    if (this.textCursorDrawn && this.textCursorDrawn()) this.textCursorPixels(tileWidth, zone).forEach((row, y) => rows[y].push(...row));
     const glyphBase = bytes * rows[0].length / tileWidth;
     const glyphs = this.textUsed ? this.textGlyphPixels(tileWidth, zone, glyphBase) : [];
     glyphs.forEach((row, y) => rows[y].push(...row));
@@ -294,7 +310,8 @@ export default (BlocklyArg, B) => {
     const colors = incgraphicColors(format);
     const name = this.nameDB_.getName('tiles7800', Blockly.Names.DEVELOPER_VARIABLE_TYPE).replace(/[^A-Za-z0-9]/g, '');
     this.charGraphicsMade = {name, files: {[`gfx/${name}.png`]: encodeIndexedPng(width, zone, pixels, PNG_PALETTE.slice(0, colors.length))},
-      lines: [`incgraphic gfx/${name}.png ${format} ${colors.join(' ')}`], digitBase: bytes * (tiles.length + 1), glyphBase};
+      lines: [`incgraphic gfx/${name}.png ${format} ${colors.join(' ')}`], digitBase: bytes * (tiles.length + 1), glyphBase,
+      fillChar: (pixel) => fillBase + bytes * fills.indexOf(pixel), cursorChar};
     return this.charGraphicsMade;
   };
 

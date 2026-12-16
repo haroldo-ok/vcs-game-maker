@@ -34,6 +34,11 @@ const SPLIT_GAP = 4;
 // The most units a health bar (a solid block) and a lives bar (a dot, then a gap) hold.
 const HEALTH_MAX = 8;
 const LIVES_MAX = 4;
+// A fade of the score's color: the frames given over this are the frames a step takes; a step moves the luminance this much (as the text's).
+const FADE_STEPS = 4;
+const FADE_INCREMENT = 4;
+// The most characters a character object is wide (its width is 5 bits, 0 being 32).
+const PLOT_MAX = 32;
 
 export default (Blockly, B) => {
   const {forBlock} = B;
@@ -112,7 +117,7 @@ export default (Blockly, B) => {
     const glyphs = this.scoreFonts().flatMap((font) => fontToDigits(resolveScoreDigitBytes(font)).slice(0, DECIMAL_DIGIT_COUNT));
     // (The bars' characters: each pattern of the units one holds but the empty one, the rows of the digits lit.)
     const bars = this.scoreBarsUsed ? this.scoreBarLayout() : null;
-    const barPixel = this.scoreBarColorUsed ? this.scoreBarPaint().pixel : data.pixel;
+    const barPixel = this.scoreBarsSeparateColor() ? this.scoreBarPaint().pixel : data.pixel;
     const unitWidth = bars ? tileWidth / bars.unitsPerChar : 0;
     return Array.from({length: zoneHeight}, (_, y) => [
       ...glyphs.flatMap((glyph) => Array.from({length: digitWidth}, (__, x) => {
@@ -142,6 +147,39 @@ export default (Blockly, B) => {
     const cfg = config();
     const digits = Math.max(1, Math.min(3, Math.round(Number(cfg.scoreColor7800 ?? DEFAULTS_7800.scoreColor7800)) || 1));
     return this.characterPaint(cfg.scorePalette7800 ?? DEFAULTS_7800.scorePalette7800, digits % 3 + 1);
+  };
+  // Whether the bars have a separate color (scoreBarPaint's): a block sets it, or a flash of the bars needs it.
+  B.scoreBarsSeparateColor = function() {
+    return this.scoreBarColorUsed || this.scoreFlashBars;
+  };
+  // The score's background row (Score set background color): the third color of the score's palette (not the digits' or the bars').
+  B.scoreBkPaint = function() {
+    const cfg = config();
+    const digits = Math.max(1, Math.min(3, Math.round(Number(cfg.scoreColor7800 ?? DEFAULTS_7800.scoreColor7800)) || 1));
+    return this.characterPaint(cfg.scorePalette7800 ?? DEFAULTS_7800.scorePalette7800, (digits + 1) % 3 + 1);
+  };
+  // The color the score's background row starts in: the Score tab's Score background color, black when it is the background's.
+  B.scoreBkStart = function() {
+    const byte = config().scoreBkColor;
+    return Number.isFinite(Number(byte)) && byte !== null && byte !== '' ? Number(byte) & 255 : 0;
+  };
+  // The background row's paint when the score has one: a block sets its color, the score is shown, and the tiles' format draws it in a
+  // pixel the digits and the bars' color are not drawn in (else null, with a warning). (From the settings only: the block asks while the
+  // blocks are made, before it is known whether the bars have a separate color.)
+  B.scoreBkRow = function() {
+    if (this.scoreBkRowMade !== undefined) return this.scoreBkRowMade;
+    let row = null;
+    if (this.scoreBkUsed && this.scoreData().shown) {
+      const paint = this.scoreBkPaint();
+      const taken = [this.scoreData().pixel, this.scoreBarPaint().pixel];
+      if (taken.includes(paint.pixel)) {
+        this.warnings.push('Score set background color: the tiles\' format has no third color of the score palette to draw the score\'s background in; it does nothing.');
+      } else {
+        row = paint;
+      }
+    }
+    this.scoreBkRowMade = row;
+    return row;
   };
   // The two score layouts in the program (scoreLayoutKeysOf: the Score tab's first, then those Set score layout blocks name); [] for one score.
   B.scoreLayoutScan = function() {
@@ -246,6 +284,62 @@ export default (Blockly, B) => {
     const v = colorVar();
     return [n !== null && n < 0 ? `${v} = ${v} - ${-n}` : `${v} = ${v} + ${delta}`, colorWrite()].join('\n') + '\n';
   };
+  // Score line colors hue: the score has one color on the 7800, so its hue (the top 4 bits) is the value's and its brightness stays.
+  forBlock['score_line_hue_set'] = function(block) {
+    const v = colorVar();
+    return [`${v} = (${v} & $0F) | ((${value(block, 'VALUE') || '0'}) & $F0)`, colorWrite()].join('\n') + '\n';
+  };
+  // Fade Score color to: as the text's fade (the luminance a step toward the color's, in its hue, FADE_STEPS steps over the frames); given
+  // again while it fades to the same color it goes on, and a color the score has already does nothing. _scoreplot does the steps.
+  const fadeBits = () => ({on: B.flagBit('scfx', 'fading'), done: B.flagBit('scfx', 'faded')});
+  forBlock['score_fade_to'] = function(block) {
+    B.scoreFade = true;
+    const {on} = fadeBits();
+    const [c, target, pace, timer] = [B.preambleResult(), B.devVar('_scft'), B.devVar('_scfp'), B.devVar('_scfm')];
+    const frames = value(block, 'FRAMES') || '1';
+    const n = B.literalOf(frames);
+    const reset = B.newLabel('scfade');
+    const skip = B.newLabel('scfade');
+    return [`${c} = ${value(block, 'VALUE') || '0'}`, `if ${target} <> ${c} then goto ${reset}`, `if ${on} then goto ${skip}`,
+      `if ${colorVar()} = ${c} then goto ${skip}`, `@${reset}`, `${target} = ${c}`,
+      ...(n !== null ? [`${pace} = ${Math.max(1, Math.min(255, Math.floor(n / FADE_STEPS)))}`] :
+        [`${pace} = (${frames}) / ${FADE_STEPS}`, `if ${pace} = 0 then ${pace} = 1`]),
+      `${timer} = ${pace}`, `${on} = 1`, `@${skip}`].join('\n') + '\n';
+  };
+  forBlock['score_fade_finished'] = function(block) {
+    B.scoreFade = true;
+    colorVar();
+    const skip = B.newLabel('scfaded');
+    return [`if !${fadeBits().done} then goto ${skip}`, B.statementToCode(block, 'DO'), `@${skip}`].join('\n') + '\n';
+  };
+  // Flash Score color: the digits, the bars or both show the color for the frames, then their usual color for as many, the times given (kept to
+  // 127). Each kind (d the digits, b the bars) counts its phases down from twice the times: the color shows while they are even and not 0.
+  // Its color stays in _scorecol (the bars': _sbcol, or the digits' when they follow them), so _scoreplot writes the register each frame.
+  const flashVars = (kind) => ['c', 'p', 't', 'n'].map((part) => B.devVar(`_sfl${part}${kind}`));
+  forBlock['score_flash'] = function(block) {
+    const target = block.getFieldValue('TARGET');
+    const kinds = target === 'digits' ? ['d'] : target === 'bars' ? ['b'] : ['d', 'b'];
+    const color = value(block, 'VALUE') || '0';
+    const frames = value(block, 'FRAMES') || '1';
+    const times = value(block, 'TIMES') || '1';
+    colorVar();
+    kinds.forEach((kind) => B.scoreFlashes.add(kind));
+    if (kinds.includes('b')) B.scoreBarsUsed = true;
+    const first = B.preambleResult();
+    const lines = [`${first} = ${color}`];
+    kinds.forEach((kind) => {
+      const [c, p, t, n] = flashVars(kind);
+      lines.push(`${c} = ${first}`, `${p} = ${frames}`, `if ${p} = 0 then ${p} = 1`, `${n} = ${times}`, `if ${n} > 127 then ${n} = 127`,
+          `${n} = ${n} * 2`, `${t} = ${p}`);
+    });
+    return lines.join('\n') + '\n';
+  };
+  // Score set background color: a row of filled characters behind the score, as wide as the screen, in a color of the score's palette
+  // that is not the digits' or the bars' (see scoreBkPaint; the register is the color).
+  forBlock['score_bk_color_set'] = function(block) {
+    if (!B.scoreBkRow()) return '';
+    return `${B.scoreBkRow().register} = ${value(block, 'VALUE') || '0'}\n`;
+  };
   forBlock['score_font_set'] = function(block) {
     const cfg = config();
     if (secondaryScoreFontName(cfg.scoreFont, cfg.secondaryScoreFont) === null) return 'rem No secondary score font chosen on the Score tab\n';
@@ -306,10 +400,13 @@ export default (Blockly, B) => {
   forBlock['score_bar_change_health'] = (block) => barFill(block, 'DELTA', false, false);
   forBlock['score_bar_change_lives'] = (block) => barFill(block, 'DELTA', true, false);
   // One flat color for the bars (see scoreBarPaint).
+  // (With a flash of the bars in the program, _sbcol keeps the color for the frames after it.)
   forBlock['score_bar_color_set'] = function(block) {
     B.scoreBarsUsed = true;
     B.scoreBarColorUsed = true;
-    return `${B.scoreBarPaint().register} = ${value(block, 'VALUE') || '0'}\n`;
+    if (!B.scoreFlashBars) return `${B.scoreBarPaint().register} = ${value(block, 'VALUE') || '0'}\n`;
+    const kept = B.devVar('_sbcol');
+    return [`${kept} = ${value(block, 'VALUE') || '0'}`, `${B.scoreBarPaint().register} = ${kept}`].join('\n') + '\n';
   };
 
   // ---------------------------------------------------------------- The two scores
@@ -409,6 +506,46 @@ export default (Blockly, B) => {
   };
 
   // ---------------------------------------------------------------- The program's part
+  // The color work of each frame, at the start of _scoreplot: the fade's step (done the frame it gets there), then each flash's (its
+  // timer, and the color its register shows: the flash's while its phases are even and not 0, else the color it keeps).
+  const bitParts = (flag) => {
+    const [, byte, bit] = /^(.*)\{(\d+)\}$/.exec(flag);
+    return {byte, mask: 1 << Number(bit)};
+  };
+  B.scoreColorWork = function() {
+    const lines = [];
+    const col = this.scoreColorUsed ? this.devVar('_scorecol') : null;
+    const register = this.scoreData().register;
+    if (this.scoreFade) {
+      const on = bitParts(B.flagBit('scfx', 'fading'));
+      const done = bitParts(B.flagBit('scfx', 'faded'));
+      const [target, pace, timer] = [this.devVar('_scft'), this.devVar('_scfp'), this.devVar('_scfm')];
+      lines.push(`lda ${done.byte}`, `and #${255 - done.mask}`, `sta ${done.byte}`, `lda ${on.byte}`, `and #${on.mask}`, 'beq _scfx9',
+          `dec ${timer}`, 'bne _scfx9', `lda ${pace}`, `sta ${timer}`, `lda ${target}`, 'and #$0F', 'sta temp1', `lda ${col}`, 'and #$0F',
+          'cmp temp1', 'beq _scfx5', 'bcc _scfx2',
+          // (Down: carry set from the compare.)
+          `sbc #${FADE_INCREMENT}`, 'bcc _scfx5', 'cmp temp1', 'bcc _scfx5', 'beq _scfx5', 'jmp _scfx3',
+          // (Up: carry clear.)
+          '@_scfx2', `adc #${FADE_INCREMENT}`, 'cmp temp1', 'bcs _scfx5',
+          '@_scfx3', 'sta temp1', `lda ${target}`, 'and #$F0', 'ora temp1', `sta ${col}`, 'jmp _scfx8',
+          '@_scfx5', `lda ${target}`, `sta ${col}`, `lda ${on.byte}`, `and #${255 - on.mask}`, `sta ${on.byte}`, `lda ${done.byte}`,
+          `ora #${done.mask}`, `sta ${done.byte}`,
+          '@_scfx8', `lda ${col}`, `sta ${register}`, '@_scfx9');
+    }
+    const flash = (kind, normal, reg) => {
+      const [c, p, t, n] = ['c', 'p', 't', 'n'].map((part) => this.devVar(`_sfl${part}${kind}`));
+      const label = `_scfl${kind}`;
+      lines.push(`lda ${n}`, `beq ${label}1`, `dec ${t}`, `bne ${label}1`, `lda ${p}`, `sta ${t}`, `dec ${n}`,
+          `@${label}1`, `lda ${n}`, `beq ${label}2`, 'and #1', `bne ${label}2`, `lda ${c}`, `jmp ${label}3`,
+          `@${label}2`, `lda ${normal}`, `@${label}3`, `sta ${reg}`);
+    };
+    if (this.scoreFlashes.has('d')) flash('d', col, register);
+    if (this.scoreFlashes.has('b') && this.scoreBarsUsed) {
+      flash('b', this.scoreBarColorUsed ? this.devVar('_sbcol') : col, this.scoreBarPaint().register);
+    }
+    return lines;
+  };
+
   // {subroutines, setup}: the score's subroutines (_scoreplot when it is shown) and its setup. digitBase: the character of the first
   // font's 0 in the graphic.
   B.scoreProgram = function(digitBase) {
@@ -429,8 +566,10 @@ export default (Blockly, B) => {
     const store = [...add, `sta ${chars},x`, 'inx', ...Array.from({length: dc - 1}, () => ['clc', `adc #${bytes}`, `sta ${chars},x`, 'inx']).flat()];
     const width = SCORE_DIGITS * dc;
     // (A plot of characters: their address, the palette and width byte, x, the score's zone; temp1 to temp5, as plotcharacters takes them.)
+    // (With a Score card on the title screen the zone is in _scorez: the card's while the title shows, b7800/titlescreen.js.)
+    const zone = this.titleScoreCard ? this.devVar('_scorez') : `#${data.zone}`;
     const plotArgs = (lo, hi, paletteWidth, x) => [lo, 'sta temp1', hi, 'sta temp2', paletteWidth, 'sta temp3', x, 'sta temp4',
-      `lda #${data.zone}`, 'sta temp5'];
+      `lda ${zone}`, 'sta temp5'];
     const paletteWidth = (chars) => hex((data.palette << 5) | ((32 - chars) & 31));
     // The bars: each bar's units into its characters (bar 1 from bit 7, its unit on the left, bar 2 from bit 0), then plotted.
     const bars = this.scoreBarsUsed ? this.scoreBarLayout() : null;
@@ -460,9 +599,18 @@ export default (Blockly, B) => {
         // (The right digits start split characters on; the one score has none.)
         pick('_scorerw', (key) => (split(key) === width ? 0 : paletteWidth(width - split(key)))), ...(anyNormal ? ['beq _scoreplot2'] : []), 'sta temp3',
         pick('_scoreroff', split), 'clc', `adc #<${chars}`, 'sta temp1', `lda #>${chars}`, 'adc #0', 'sta temp2',
-        pick('_scorerx', rightX), 'sta temp4', `lda #${data.zone}`, 'sta temp5', 'jmp plotcharacters', ...(anyNormal ? ['@_scoreplot2', 'rts'] : [])];
+        pick('_scorerx', rightX), 'sta temp4', `lda ${zone}`, 'sta temp5', 'jmp plotcharacters', ...(anyNormal ? ['@_scoreplot2', 'rts'] : [])];
     const tableOf = (name, valueOf) => [`@${name}`, `.byte ${keys.map((key) => valueOf(key)).join(',')}`];
+    // The background row: filled characters across the screen, PLOT_MAX at a time, first (behind the digits and the bars).
+    const bkRow = data.shown ? this.scoreBkRow() : null;
+    const across = 160 / (8 / dc);
+    const fillLines = bkRow ? Array.from({length: Math.ceil(across / PLOT_MAX)}, (_, i) => {
+      const chars = Math.min(PLOT_MAX, across - i * PLOT_MAX);
+      return [...plotArgs('lda #<_scorefill', 'lda #>_scorefill', `lda #${paletteWidth(chars)}`, `lda #${i * PLOT_MAX * (8 / dc)}`),
+        'jsr plotcharacters'];
+    }).flat() : [];
     const scoreTables = [
+      ...(bkRow ? ['@_scorefill', `.byte ${Array(Math.min(PLOT_MAX, across)).fill(this.characterGraphics().fillChar(bkRow.pixel)).join(',')}`] : []),
       ...(bars ? ['@_scorebarglyph', `.byte ${Array.from({length: bars.patterns}, (_, i) => (i ? barBase + (i - 1) * bytes : 0)).join(',')}`] : []),
       ...(several ? [...tableOf('_scorelw', (key) => paletteWidth(split(key))), ...tableOf('_scorelx', leftX),
         ...tableOf('_scorerw', (key) => (split(key) === width ? 0 : paletteWidth(width - split(key)))), ...tableOf('_scoreroff', split),
@@ -473,7 +621,7 @@ export default (Blockly, B) => {
       ...(switched ? [`lda #${digitBase}`, `ldx ${fontVar}`, 'beq _scoreplot0', `lda #${digitBase + fontStride}`, '@_scoreplot0',
         `sta ${base}`] : []),
       // (Written in the time between frames, so the screen never shows the digits half written.)
-      '@_scorewait', 'lda visibleover', 'bne _scorewait', 'ldx #0', 'ldy #0',
+      '@_scorewait', 'lda visibleover', 'bne _scorewait', ...this.scoreColorWork(), ...fillLines, 'ldx #0', 'ldy #0',
       '@_scoreplot1', 'lda score0,y', 'and #$F0', ...Array(4 - shifts).fill('lsr'), ...store,
       'lda score0,y', 'and #$0F', ...Array(shifts).fill('asl'), ...store, 'iny', 'cpy #3', 'bne _scoreplot1',
       ...barLines, ...plotLines, ...scoreTables, 'end'] : []),
@@ -486,6 +634,8 @@ export default (Blockly, B) => {
     ] : [])];
     const setup = [
       ...(this.scoreColorUsed ? [`${this.devVar('_scorecol')} = ${hex(data.color)}`] : []),
+      ...(this.scoreFlashBars && this.scoreBarColorUsed ? [`${this.devVar('_sbcol')} = ${hex(this.scoreBarPaint().color)}`] : []),
+      ...(bkRow ? [`${bkRow.register} = ${hex(this.scoreBkStart())}`] : []),
     ];
     return {subroutines: subroutines.join('\n'), setup};
   };

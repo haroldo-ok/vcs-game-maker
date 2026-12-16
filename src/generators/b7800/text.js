@@ -25,13 +25,19 @@
 // The work of every frame is at the start of _txtplot: the scroll's step, Clear text after's count (_txtct), Blink text (_txtbk: count
 // in bits 0-4, bit 5 forever, bit 6 clear at the end, bit 7 hidden; hidden text is not plotted) and Fade text to (_txtft the color it
 // goes to, _txtfm counting _txtfp frames a step). _txtfl: bit 0 the frame blinking is done, bit 1 fading, bit 2 the frame a fade is done.
+//
+// The background row (Text set background color): filled characters behind each row that has a line, as wide as the line (and the
+// cursor), in the text palette's color 3. The scroll cursor (the Text tab's "Show a scroll cursor", with the text area): a character
+// right of the area's last row, the arrow (the Text tab's cursor glyph) while there is more of the message past it, blinking at the Text
+// tab's blink speed, else the end icon; both in the text palette's color 2, which each frame gets the color of the one shown (_txtcc,
+// _txtec). Text scroll cursor hide and show: a bit (txcur hidden).
 import {useTextFontStorage} from '../../hooks/project';
 import {isIdMode} from '../../blocks/name-or-id';
 import {findTextStringById, listTextStrings, resolveTextMaxDisplayWidth} from '../../blocks/text-strings';
 import {encodeTextMessage, encodeTextMessageLines} from '../bbasic/text-minikernel';
 import {DEFAULT_TEXT_SCROLL_PAUSE, DEFAULT_TEXT_SCROLL_SPEED, encodeScrollableMessage, isScrollable} from '../bbasic/text-scroll';
-import {TEXT_GLYPH_HEIGHT, TEXT_GLYPH_ORDER, TEXT_GLYPH_WIDTH, getDefaultTextFont, loadedDefaultTextFont, processTextFontDefaults,
-  resolveBlinkMask} from '../../utils/text-font';
+import {TEXT_CURSOR_HEIGHT, TEXT_GLYPH_HEIGHT, TEXT_GLYPH_ORDER, TEXT_GLYPH_WIDTH, getDefaultTextFont, loadedDefaultTextFont,
+  processCursorGlyphDefaults, processTextFontDefaults, resolveBlinkMask} from '../../utils/text-font';
 import {screenTileRows, tileClocksOf} from '../../utils/tiles-7800';
 
 // The letters of a line.
@@ -48,6 +54,10 @@ const FADE_INCREMENT = 4;
 const BLINK_DONE = 1;
 const FADING = 2;
 const FADE_DONE = 4;
+// The end icon: a square two pixels of the font wide and two rows tall.
+const END_ICON = [[1, 1], [1, 1]];
+// The scroll cursor's and the end icon's color at the start (the 2600's).
+const CURSOR_COLOR = 0x0E;
 // (The default font is loaded from the 2600's text kernel file: started here, so that it is there before a program is made.)
 getDefaultTextFont().catch(() => {});
 
@@ -75,6 +85,8 @@ export default (Blockly, B) => {
   const linesOf = (entry) => allLinesOf(entry).slice(0, B.textArea ? shownOf(entry) + MAX_LINES_PAST : shownOf(entry));
   // The byte Show text gives _txtshow: the lines shown (1 or 2), and 4 times the lines past them.
   const showByte = (entry) => shownOf(entry) + 4 * Math.min(MAX_LINES_PAST, allLinesOf(entry).length - shownOf(entry));
+  // (For a title screen's Text card, b7800/titlescreen.js: the rows a message shows.)
+  B.textShownLines = shownOf;
   // A scrolling message's letters, and the furthest it goes (its letters past the first 12).
   const scrollGlyphs = (text) => encodeScrollableMessage(text);
   const scrollMax = (glyphs) => Math.min(255, Math.max(0, glyphs.length - LINE_LETTERS));
@@ -108,6 +120,11 @@ export default (Blockly, B) => {
     return showLines(block, `_txtmsg${entry.id}`, showByte(entry));
   };
   forBlock['text_7800_show'] = function(block) {
+    use();
+    return showEntry(block);
+  };
+  // The 2600's Show text (no row: the top row, 0); a 7800 project's toolbox has Show text at row instead.
+  forBlock['text_minikernel_show_named'] = function(block) {
     use();
     return showEntry(block);
   };
@@ -265,6 +282,21 @@ export default (Blockly, B) => {
     B.textFade = true;
     return whenFlag(block, 2);
   };
+  // The background row's color: its register (see textBkRow).
+  forBlock['text_minikernel_set_background'] = function(block) {
+    use();
+    const row = B.textBkRow();
+    return row ? code([`${row.register} = ${value(block, 'VALUE') || '0'}`]) : '';
+  };
+  // The scroll cursor's and the end icon's colors, and whether it shows: only with the Text tab's scroll cursor on (see textCursorOn).
+  const cursorBlock = (lines) => {
+    use();
+    return B.textCursorOn() ? code(lines()) : '';
+  };
+  forBlock['text_minikernel_set_cursor_color'] = (block) => cursorBlock(() => [`${v('_txtcc')} = ${value(block, 'VALUE') || '0'}`]);
+  forBlock['text_minikernel_set_end_icon_color'] = (block) => cursorBlock(() => [`${v('_txtec')} = ${value(block, 'VALUE') || '0'}`]);
+  forBlock['text_minikernel_scroll_cursor_visible'] = (block) => cursorBlock(() =>
+    [`${B.flagBit('txcur', 'hidden')} = ${block.getFieldValue('ACTION') === 'hide' ? 1 : 0}`]);
 
   // ---------------------------------------------------------------- Scrolling
   // The scroll's state, when it is not off: Pause, Start and Unpause (not of a scroll that is off), Stop (to the start, paused) and Restart
@@ -359,6 +391,49 @@ export default (Blockly, B) => {
       lit(index, y, Math.floor(x / across)))));
   };
 
+  // Whether the scroll cursor is on (the Text tab's switch), and whether it is drawn (with the text area: its place is the area's).
+  B.textCursorOn = function() {
+    return !!(this.config || {}).enableTextScrollCursor;
+  };
+  B.textCursorDrawn = function() {
+    return this.textUsed && this.textArea && this.textCursorOn();
+  };
+  // The background row's paint: the text palette's color 3, when a block sets it and the tiles' format draws it in a pixel the letters
+  // (and the cursor, when the Text tab has it) are not drawn in (else null, with a warning). (From the settings only: the Text set
+  // background color block asks while the blocks are made, before the text's data is known.)
+  B.textBkRow = function() {
+    if (this.textBkRowMade !== undefined) return this.textBkRowMade;
+    let row = null;
+    if (this.textBkUsed && this.textUsed) {
+      const paint = this.characterPaint(this.config.textPalette7800, 3);
+      const taken = [this.characterPaint(this.config.textPalette7800).pixel,
+        ...(this.textCursorOn() ? [this.characterPaint(this.config.textPalette7800, 2).pixel] : [])];
+      if (taken.includes(paint.pixel)) {
+        this.warnings.push('Text set background color: the tiles\' format has no other color of the text palette to draw the text\'s background in; it does nothing.');
+      } else {
+        row = paint;
+      }
+    }
+    this.textBkRowMade = row;
+    return row;
+  };
+  // The pixels of the cursor's two characters, the arrow and the end icon, rows of the zone's height: each at the left of its character,
+  // a pixel of the font as wide as the letters' (half a character of 8 clocks holds a letter), at the bottom of where the letters are.
+  B.textCursorPixels = function(tileWidth, zoneHeight) {
+    const pixel = this.characterPaint(this.config.textPalette7800, 2).pixel;
+    const tall = zoneHeight >= 16 ? 2 : 1;
+    const bottom = Math.floor((zoneHeight - TEXT_GLYPH_HEIGHT * tall) / 2) + TEXT_GLYPH_HEIGHT * tall;
+    const top = bottom - TEXT_CURSOR_HEIGHT * tall;
+    const across = (this.textData().pairable ? tileWidth / 2 : tileWidth) / TEXT_GLYPH_WIDTH;
+    const shape = (rows) => Array.from({length: zoneHeight}, (_, y) => Array.from({length: tileWidth}, (__, x) => {
+      const row = y >= top && y < bottom ? rows[Math.floor((y - top) / tall)] : null;
+      return row && row[Math.floor(x / across)] ? pixel : 0;
+    }));
+    const arrow = shape(processCursorGlyphDefaults(useTextFontStorage()));
+    const end = shape(END_ICON);
+    return arrow.map((row, y) => [...row, ...end[y]]);
+  };
+
   // The work of every frame, before the rows are plotted (see the top of this file).
   B.textFrameWork = function() {
     const lines = [];
@@ -401,8 +476,8 @@ export default (Blockly, B) => {
           '@_txtwbk2', `lda ${state}`, 'bpl _txtwbk9', 'and #$7F', `sta ${state}`, 'and #$20', 'bne _txtwbk9', `dec ${state}`,
           `lda ${state}`, 'and #$1F', 'bne _txtwbk9', `lda ${state}`, 'and #$40', 'beq _txtwbk3', 'jsr _txtclear',
           '@_txtwbk3', 'lda #0', `sta ${state}`, `lda ${flags}`, `ora #${BLINK_DONE}`, `sta ${flags}`, '@_txtwbk9',
-          // (Hidden text is not plotted.)
-          `bit ${state}`, 'bpl _txtwbk10', 'rts', '@_txtwbk10');
+          // (Hidden text is not plotted; with a background row or the cursor, only its letters are not: see textProgram.)
+          ...(this.textBkRow() || this.textCursorDrawn() ? [] : [`bit ${state}`, 'bpl _txtwbk10', 'rts', '@_txtwbk10']));
     }
     return lines;
   };
@@ -411,6 +486,7 @@ export default (Blockly, B) => {
   // {subroutines, asmTables, setup}; null when no block uses text. glyphBase: the character of the first glyph in the graphic.
   B.textProgram = function(glyphBase) {
     if (!this.textUsed) return null;
+    const graphics = this.characterGraphics();
     const data = this.textData();
     const zones = screenTileRows(this.options);
     const {format, bytes} = this.backgroundData();
@@ -430,13 +506,44 @@ export default (Blockly, B) => {
     const withArea = !!this.textArea;
     const [ar, ab, abh, o, m, ss] = withArea ? [v('_txtar'), v('_txtab'), v('_txtabh'), v('_txto'), v('_txtam'), v('_txtss')] : [];
     const areaOff = withArea ? [`lda ${ss}`, 'and #$FC', 'ora #2', `sta ${ss}`] : [];
+    const paletteWidth = (chars) => `#$${((data.paint.palette << 5) | ((32 - chars) & 31)).toString(16).toUpperCase()}`;
+    // The background row (as wide as the line, and the cursor right of it) and the cursor: their characters.
+    const bkRow = this.textBkRow();
+    const cursor = this.textCursorDrawn();
+    const fillChars = lineChars + (cursor ? 1 : 0);
+    // (What a title screen's Text card plots its lines with: b7800/titlescreen.js.)
+    this.textLayout = {lineChars, x, paletteWidth, fill: !!bkRow};
+    // (Hidden text, Blink text's: its letters are not plotted, its background row and the cursor are.)
+    const hiddenCheck = this.textBlink && (bkRow || cursor) ? [`bit ${v('_txtbk')}`, 'bmi _txtplot2'] : [];
+    // The cursor: on the area's last row (the one under it with two), when the area is on, the row has a line and the cursor is not hidden;
+    // the arrow while the area is not at its end (blinking), else the end icon, color 2 of the text palette the color of the one shown.
+    const cursorLines = cursor ? (() => {
+      const [, hbyte, hbit] = /^(.*)\{(\d+)\}$/.exec(B.flagBit('txcur', 'hidden'));
+      const blinkMask = resolveBlinkMask((this.config || {}).textScrollCursorBlinkSpeed);
+      const register = this.characterPaint(this.config.textPalette7800, 2).register;
+      return [`lda ${hbyte}`, `and #${1 << Number(hbit)}`, 'bne _txtcur9', `lda ${ss}`, 'and #3', 'cmp #2', 'beq _txtcur9',
+        `ldx ${ar}`, `lda ${ss}`, 'and #$10', 'beq _txtcur1', 'inx', '@_txtcur1', `cpx #${zones}`, 'bcs _txtcur9', `lda ${hi},x`, 'beq _txtcur9',
+        'stx temp5', `lda ${o}`, `cmp ${m}`, 'bcs _txtcur3',
+        ...(blinkMask ? [`lda ${v('_frame')}`, `and #${blinkMask}`, 'beq _txtcur9'] : []),
+        `lda ${v('_txtcc')}`, `sta ${register}`, 'lda #<_txtcurc', 'sta temp1', 'lda #>_txtcurc', 'jmp _txtcur4',
+        '@_txtcur3', `lda ${v('_txtec')}`, `sta ${register}`, 'lda #<_txtendc', 'sta temp1', 'lda #>_txtendc',
+        '@_txtcur4', 'sta temp2', `lda ${paletteWidth(1)}`, 'sta temp3', `lda #${x + lineChars * clocks}`, 'sta temp4', 'jsr plotcharacters',
+        '@_txtcur9'];
+    })() : [];
     const routines = [
       ...this.textFrameWork(),
       `ldx #${zones - 1}`,
-      '@_txtplot1', `lda ${hi},x`, 'beq _txtplot2', 'sta temp2', `lda ${lo},x`, 'sta temp1',
-      `lda #$${((data.paint.palette << 5) | ((32 - lineChars) & 31)).toString(16).toUpperCase()}`, 'sta temp3', `lda #${x}`, 'sta temp4',
+      '@_txtplot1', `lda ${hi},x`, 'beq _txtplot2',
+      ...(bkRow ? ['lda #<_txtfill', 'sta temp1', 'lda #>_txtfill', 'sta temp2', `lda ${paletteWidth(fillChars)}`, 'sta temp3', `lda #${x}`,
+        'sta temp4', 'stx temp5', `stx ${index}`, 'jsr plotcharacters', `ldx ${index}`] : []),
+      ...hiddenCheck,
+      ...(bkRow ? [`lda ${hi},x`] : []), 'sta temp2', `lda ${lo},x`, 'sta temp1',
+      `lda ${paletteWidth(lineChars)}`, 'sta temp3', `lda #${x}`, 'sta temp4',
       'stx temp5', `stx ${index}`, 'jsr plotcharacters', `ldx ${index}`,
-      '@_txtplot2', 'dex', 'bpl _txtplot1', 'rts',
+      '@_txtplot2', 'dex', 'bpl _txtplot1', ...cursorLines, 'rts',
+      // (The background row's characters, and the cursor's two.)
+      ...(bkRow ? ['@_txtfill', `.byte ${Array(fillChars).fill(graphics.fillChar(bkRow.pixel)).join(',')}`] : []),
+      ...(cursor ? ['@_txtcurc', `.byte ${graphics.cursorChar}`, '@_txtendc', `.byte ${graphics.cursorChar + bytes}`] : []),
       // A message's lines (temp1 and temp2 where its first is, temp3 the show byte) on row _txtrow and, with two shown, the one under it.
       ...(withArea ? [
         // (The area: the message's place, its lines past those shown (12 times the number in temp3's bits 2-7), two rows or one.)
@@ -526,8 +633,12 @@ export default (Blockly, B) => {
         '@_txtsod', `.byte ${byPlace((entry) => (scrollOf.has(String(entry.id)) ? oddPlace(scrollOf.get(String(entry.id))) : 0)).join(',')}`,
       ] : []),
     ]).join('\n');
+    const hex = (n) => `$${(n & 255).toString(16).toUpperCase().padStart(2, '0')}`;
+    const bkStart = Number((this.config || {}).textBkColor);
     const setup = ['asm', 'jsr _txtclear', 'end',
-      ...(this.textColorUsed ? [`${v('_txtcol')} = $${data.paint.color.toString(16).toUpperCase().padStart(2, '0')}`] : [])];
+      ...(this.textColorUsed ? [`${v('_txtcol')} = ${hex(data.paint.color)}`] : []),
+      ...(bkRow ? [`${bkRow.register} = ${hex(Number.isFinite(bkStart) ? bkStart : 0)}`] : []),
+      ...(cursor ? [`${v('_txtcc')} = ${hex(CURSOR_COLOR)}`, `${v('_txtec')} = ${hex(CURSOR_COLOR)}`] : [])];
     return {subroutines: ['@_txtplot', ...asm(routines)].join('\n'), asmTables, setup};
   };
 };

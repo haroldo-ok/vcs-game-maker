@@ -36,7 +36,7 @@
             @mousemove="(e) => { handleMouse(e); handleHover(e); }"
           />
           <canvas
-            v-if="columnBackdrop || rowBackdrop || rowColorsFine || cellColors"
+            v-if="hasBackdrop"
             ref="backdropOverlay"
             class="editor-canvas backdrop-canvas"
           />
@@ -199,6 +199,8 @@ export default {
     // Whether the cellColors are drawn over the cells that are on too (the picture over the ball, painted in the title screen's Ball mode); without it
     // they are only for the cells that are off (the ball behind the picture), so a cell just drawn shows as drawn whatever the list says.
     cellColorsCover: {type: Boolean, default: false},
+    // The cells that are off shown as a dark gray checkerboard (the see-through pixels of a 7800 tile or sprite), where no backdrop color is given.
+    offChecker: {type: Boolean, default: false},
     // The widths a row's cells may have (the title screen's ball: 1, 2, 4 or 8 cells), null for any: with it, the cells that are on in a row are
     // one run of one of these widths, and a stroke that leaves a row otherwise is made to (see snapRowRuns).
     rowRunWidths: {type: Array, default: null},
@@ -295,6 +297,10 @@ export default {
     columnBackdropKey() {
       return this.columnBackdrop ? this.columnBackdrop.join() : '';
     },
+    // Whether the backdrop canvas is over the drawing: a backdrop color, colors for the cells, or the checkerboard.
+    hasBackdrop() {
+      return !!(this.columnBackdrop || this.rowBackdrop || this.rowColorsFine || this.cellColors || this.offChecker);
+    },
     rowColorsKey() {
       return this.rowColors ? this.rowColors.join() : '';
     },
@@ -351,6 +357,9 @@ export default {
       this.$nextTick(() => this.setupBackdrop());
     },
     cellColorsCover() {
+      this.$nextTick(() => this.setupBackdrop());
+    },
+    offChecker() {
       this.$nextTick(() => this.setupBackdrop());
     },
     rowBackdropKey() {
@@ -713,8 +722,26 @@ export default {
         }
         return;
       }
-      ctx.fillStyle = color;
+      ctx.fillStyle = off && this.offChecker && color === this.bgColor ? this.checkerPattern(ctx, canvas) : color;
       ctx.fillRect(left, top, right - left, bottom - top);
+    },
+
+    // The checkerboard of the cells that are off (offChecker): squares of 6 CSS pixels, #444 and #222 as the Empty tile's box on the Playfield
+    // tab, lined up with the canvas so that neighbouring cells continue it. Made again when the canvas's scale changes.
+    checkerPattern(ctx, canvas) {
+      const size = Math.max(1, Math.round(6 * canvas.width / Math.max(1, canvas.clientWidth)));
+      if (this.checker && this.checker.ctx === ctx && this.checker.size === size) return this.checker.pattern;
+      const tile = document.createElement('canvas');
+      tile.width = size * 2;
+      tile.height = size * 2;
+      const t = tile.getContext('2d');
+      t.fillStyle = '#222222';
+      t.fillRect(0, 0, size * 2, size * 2);
+      t.fillStyle = '#444444';
+      t.fillRect(0, 0, size, size);
+      t.fillRect(size, size, size, size);
+      this.checker = {ctx, size, pattern: ctx.createPattern(tile, 'repeat')};
+      return this.checker.pattern;
     },
 
     teardownGridOverlay() {
@@ -1616,7 +1643,7 @@ export default {
           pixel.x >= 0 && pixel.y >= 0 && pixel.x < width && pixel.y < height);
         const drawn = this.mirrorPixels(inside, logToHistory);
         const result = set(drawn, logToHistory);
-        if (this.columnBackdrop || this.rowBackdrop || this.rowColorsFine || this.cellColors) this.paintBackdropCells(drawn);
+        if (this.hasBackdrop) this.paintBackdropCells(drawn);
         return result;
       };
       // Not logged to the history: this is loading the image, not an edit, and as

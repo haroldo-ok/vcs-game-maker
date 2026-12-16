@@ -18,6 +18,17 @@
           adds a little overhead too, so stay comfortably under that.
         </p>
 
+        <!-- A 7800 project: the four palettes the title's graphics take their 12 colors from while it shows (generators/b7800/titlescreen.js). -->
+        <div v-if="console7800" class="title-palettes-7800-row">
+          <v-select
+            v-model="titlePalettes7800"
+            :items="TITLE_PALETTE_ITEMS_7800"
+            label="Title palettes"
+            hint="The four palettes the title screen's colors go in while it shows; the game's colors in them come back after it. Sprites, text or score drawn in the other four keep their colors."
+            persistent-hint
+            class="title-palettes-7800-field"
+          />
+        </div>
         <graphic-editor-toolbar class="tight-under-intro" :active-editor="effectiveFrameEditor" :card-columns.sync="cardColumns" card-columns-what="title pages" @height-hotkey="handleSetHeightHotkey">
           <template v-slot:zoom>
             <editor-zoom v-model="zoom" :levels="titlescreenZoomLevels" />
@@ -920,6 +931,8 @@ import {recordFieldsChange, recordRowColorsChange} from '../utils/row-color-hist
 import {useTitleScreenStorage, useErrorStorage, usePixelGridOverlayStorage,
   usePlayerAnimationsStorage, useColorPaletteStorage, useTitleCardColumnsStorage, useConfigurationStorage} from '../hooks/project';
 import {isSingleHeight} from '../utils/sprite-lines';
+import {DEFAULTS_7800, is7800} from '../hooks/rom-7800';
+import {configSetting} from '../utils/console';
 import {useEditorZoom, ZOOM_LEVELS} from '../hooks/zoom';
 
 // A 96-wide card at 50% (the lowest level every other tab offers) can still
@@ -962,6 +975,11 @@ export default defineComponent({
   setup() {
     const instance = getCurrentInstance();
     const titleScreenStorage = useTitleScreenStorage();
+    // A 7800 project: the palettes the title's graphics use, 0 to 3 or 4 to 7 (the value is the first).
+    const titleConfigStorage = useConfigurationStorage();
+    const console7800 = computed(() => is7800(titleConfigStorage.value));
+    const titlePalettes7800 = configSetting(titleConfigStorage, 'titlePalettes7800', DEFAULTS_7800.titlePalettes7800);
+    const TITLE_PALETTE_ITEMS_7800 = [{value: 0, text: 'Palettes 0 to 3'}, {value: 4, text: 'Palettes 4 to 7'}];
     // The ROM bytes beside each graphic's ID (see utils/graphic-bytes.js): its data as the build keeps it, the cards counted in build order, so
     // what a graphic shares with an earlier one (a picture, a row color list, a ball loop) is counted with that one, as the build measures it. A
     // card the build leaves out (hidden) is counted alone.
@@ -971,6 +989,8 @@ export default defineComponent({
     const lastBuildTitleCompact = useLastBuildTitleCompact();
     const titleCardEstimates = computed(() => titleCardGraphicBytesInOrder(titleScreenStorage, lastBuildTitleCompact.value || titleScreenBuildsCompact()));
     const titleCardBytesEstimate = (screen, card) => {
+      // (Not on the second console: its title is built another way, and these are the first console's bank bytes.)
+      if (console7800.value) return null;
       const ref = `${screen.id}:${card.id}`;
       return ref in titleCardEstimates.value ? titleCardEstimates.value[ref] : titleCardGraphicBytes(card, ref);
     };
@@ -978,6 +998,7 @@ export default defineComponent({
     // while no page has changed since, else worked out (the kernel code and every page), with what the title screen's bank holds.
     const titleConfigurationStorage = useConfigurationStorage();
     const titleTotalLabel = computed(() => {
+      if (console7800.value) return null;
       const screens = (titleScreenStorage.value || {}).screens || [];
       const entry = measuredGraphicBytes.value.titleTotal;
       const of = ` of ${TITLE_BANK_USABLE_BYTES} bytes`;
@@ -2501,6 +2522,7 @@ export default defineComponent({
     };
 
     return {
+      console7800, titlePalettes7800, TITLE_PALETTE_ITEMS_7800,
       measuredGraphicBytes, titleCardBytesEstimate, titleTotalLabel,
       state, cardColumns, handleChildChange, handleFrameDurationChange,
       quickColorPalette, selectedQuickColor,
@@ -2541,6 +2563,16 @@ export default defineComponent({
 <style scoped>
 .titlescreen-intro-paragraph {
   margin-bottom: 16px;
+}
+
+/* The Title palettes setting of a 7800 project, as the Text tab's Text palette row. */
+.title-palettes-7800-row {
+  padding-top: 4px;
+  margin-bottom: 16px;
+}
+
+.title-palettes-7800-field {
+  max-width: 260px;
 }
 
 /* The "Set height" button passed into GraphicEditorToolbar.vue's

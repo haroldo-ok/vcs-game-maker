@@ -525,6 +525,9 @@ export default (Blockly, B) => {
         `${w} = ${pair.a}`, `${anim} = ${pair.b}`, 'gosub _sprhit', `${pair.start} = 0`, `${pair.stop} = 0`,
         `if ${hit} then goto _sprover${i}`, `if ${pair.last} then ${pair.stop} = 1`, `${pair.last} = 0`, `goto _sprovered${i}`,
         `@_sprover${i}`, `if !${pair.last} then ${pair.start} = 1`, `${pair.last} = 1`, `@_sprovered${i}`]),
+      // (Not while the title is drawn in its loop: see b7800/titlescreen.js. With a Player card the animations go on, and the page draws
+      // Player 0 and 1.)
+      ...(this.titleLoopBit() && !this.titlePlayers ? [`if ${this.titleLoopBit()} then goto _sprloopend`] : []),
       `${index} = ${count}`,
       '@_sprloop',
       `${index} = ${index} - 1`,
@@ -547,6 +550,7 @@ export default (Blockly, B) => {
       ...(framePalettes ? [`${timer} = _framepal[${timer}]`, `if ${timer} < 8 then ${arr('_sprp', index)} = ${timer}`] : []),
       '@_sprdraw',
       `${arr('_sprs', index)} = ${flags}`,
+      ...(this.titleLoopBit() && this.titlePlayers ? [`if ${this.titleLoopBit()} then goto _sprnext`] : []),
       `if !${flags}{0} then goto _sprnext`,
       `${px} = ${arr('_sprx', index)}`,
       `${py} = ${arr('_spry', index)}`,
@@ -559,6 +563,7 @@ export default (Blockly, B) => {
         `${px} = ${copies} + ${arr('_sprx', index)}`, plot] : []),
       '@_sprnext',
       `if ${index} then goto _sprloop`,
+      ...(this.titleLoopBit() && !this.titlePlayers ? ['@_sprloopend'] : []),
     ];
     // The sprites the blocks name start shown, on animation 0's first frame, at 0, 0; the missiles and the ball start hidden (height 0),
     // 1 color clock wide, stopped (their frame is their height), the ball in palette 7.

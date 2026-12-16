@@ -459,6 +459,7 @@
                         :indexColors="is7800Project ? indexColors7800(animation, frame) : null"
                         :cellColors="is7800Project ? cellColors7800(animation, frame) : null"
                         :cellColorsCover="is7800Project"
+                        :offChecker="is7800Project"
                         :normalizePixels="is7800Project ? normalizer7800(animation) : null"
                         @pick-value="(value) => { drawValue7800 = value; }"
                         :name="animation.name || name"

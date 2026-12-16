@@ -1442,7 +1442,9 @@
         {{/if}}
         <block type="text_minikernel_show">{{#if tiles7800On}}<value name="ROW"><shadow type="math_number"><field name="NUM">0</field></shadow></value>{{/if}}</block>
         <block type="text_minikernel_show_row"></block>
+        {{#unless tiles7800On}}
         <block type="text_minikernel_show_named"></block>
+        {{/unless}}
         <block type="text_minikernel_show_named_row"></block>
         <block type="text_minikernel_show_scroll">
             {{#if tiles7800On}}<value name="ROW"><shadow type="math_number"><field name="NUM">0</field></shadow></value>{{/if}}

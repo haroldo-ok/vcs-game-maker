@@ -117,6 +117,7 @@
               :indexColors="indexColors(tile)"
               :cellColors="cellColors(tile)"
               :cellColorsCover="true"
+              :offChecker="true"
               :normalizePixels="normalizer"
               :allowChangingHeight="false"
               :showClearButton="!tilesSheet"

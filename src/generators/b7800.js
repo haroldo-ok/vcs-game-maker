@@ -31,6 +31,7 @@ import installSpeech from './b7800/speech';
 import installTriggers from './b7800/triggers';
 import installSpriteEffects from './b7800/sprite-effects';
 import installPfDraw, {PF_DRAW_TYPES_7800} from './b7800/pf-draw';
+import installTitle from './b7800/titlescreen';
 
 const B7800 = new Blockly.Generator('B7800');
 B7800.addReservedWords(RESERVED_NAMES_7800.join(','));
@@ -156,6 +157,13 @@ B7800.init = function(workspace) {
   this.scoreBarsUsed = false;
   this.scoreBarColorUsed = false;
   this.scoreLayoutScan();
+  // (The score's color fade and flashes, d the digits and b the bars; whether a flash of the bars is in the program, which gives them a
+  // separate color, and a background color block, which gives the score its background row: known first, for the graphic.)
+  this.scoreFade = false;
+  this.scoreFlashes = new Set();
+  this.scoreFlashBars = this.enabledBlocks.some((block) => block.type === 'score_flash' && block.getFieldValue('TARGET') !== 'digits');
+  this.scoreBkUsed = this.enabledBlocks.some((block) => block.type === 'score_bk_color_set');
+  this.scoreBkRowMade = undefined;
   // The sprite effects the blocks use (see b7800/sprite-effects.js); whether a sprite follows the playfield's scrolling is known first,
   // for the Playfield scroll blocks.
   this.spritePlayback = false;
@@ -193,6 +201,9 @@ B7800.init = function(workspace) {
   this.textScrollIds = new Set();
   this.textScrollById = false;
   this.textLiterals = new Map();
+  // (Whether a block sets the text's background color, which gives the text its background row: known first, for the graphic.)
+  this.textBkUsed = this.enabledBlocks.some((block) => block.type === 'text_minikernel_set_background');
+  this.textBkRowMade = undefined;
   // The triggers of the scenes (see b7800/triggers.js): the checks and the scenes, and whether a check is made.
   this.triggerUsed = false;
   this.triggerScan();
@@ -201,6 +212,10 @@ B7800.init = function(workspace) {
   // What the AtariVox says and keeps (see b7800/speech.js; after the sound, as it reads the music).
   this.speechScan();
   this.warnings = [];
+  // The title screen's pages and what its blocks use (see b7800/titlescreen.js).
+  this.titleGraphicsMade = undefined;
+  this.titleFadeUsed = false;
+  this.titleScan();
 };
 
 // A new label for a block's code, unique in the program.
@@ -285,7 +300,8 @@ B7800.frameLines = function(game = false) {
   // (With a background, the frame starts from the background drawn last frame: see b7800/background.js.)
   // (The sprite color blocks' work first, before the screen is drawn: see b7800/sprite-effects.js.)
   // (And first the transition's steps and the drawing engine's, before the background is drawn: see b7800/pf-draw.js.)
-  return [...(this.pfTransition ? ['gosub _bgtrframe'] : []), ...(this.colorFxUsed || this.spriteFades.size || this.spriteRainbows.size ? ['gosub _sprcolors'] : []),
+  // (First the game's colors back after the title's: see b7800/titlescreen.js.)
+  return [...this.titleRestoreLine(), ...(this.pfTransition ? ['gosub _bgtrframe'] : []), ...(this.colorFxUsed || this.spriteFades.size || this.spriteRainbows.size ? ['gosub _sprcolors'] : []),
     ...(this.pfDrawUsed ? ['gosub _pfdframe'] : []), this.bg.used ? 'gosub _bgframe' : 'clearscreen', ...(game && this.scoreData().shown ? ['gosub _scoreplot'] : []),
     ...(this.textUsed ? ['gosub _txtplot'] : []), 'gosub commongamelogic', 'drawscreen'];
 };
@@ -401,6 +417,8 @@ B7800.commonGameLogic = function() {
     const done = this.newLabel('keypad');
     lines.push(`${id} = 0`, ...KEYPAD_KEYS.map((key, i) => `if keypad${port}key${key} then ${id} = ${i + 1} : goto ${done}`), `@${done}`);
   });
+  // The title screen's animations and fades (see b7800/titlescreen.js).
+  lines.push(...this.titleCommonLines());
   return lines.join('\n');
 };
 
@@ -440,6 +458,9 @@ B7800.variableDims = function(userNames) {
 B7800.finish = function(code) {
   // (The events, subroutines and functions were collected while their blocks were made; what is left is the blocks outside them.)
   const body = code;
+  // (The Title screen update loop that draws the title, made first: the blocks of While title screen is showing are made in it.)
+  const titleUpdate = this.eventCode('title_update');
+  const titleLoop = this.titleLoopLines(titleUpdate);
   // (The project's variables that an enabled block names, by a variable field or by its id in a dropdown, as the bit blocks do.)
   const named = new Set();
   this.enabledBlocks.forEach((block) => block.inputList.forEach((input) => input.fieldRow.forEach((field) => {
@@ -463,8 +484,9 @@ B7800.finish = function(code) {
   const text = this.textProgram(chars ? chars.glyphBase : 0);
   const sound = this.soundProgram();
   const speech = this.speechProgram();
-  this.graphicFiles = {...(chars ? chars.files : {}), ...(sprites ? sprites.files : {})};
   const common = [this.commonGameLogic(), ...(sprites ? sprites.common : []), ...this.soundFrameLines(), ...this.speechFrameLines()].join('\n');
+  const title = this.titleProgram();
+  this.graphicFiles = {...(chars ? chars.files : {}), ...(sprites ? sprites.files : {}), ...(title ? title.files : {})};
   const subroutines = [...this.subroutines.entries()].map(([name, lines]) => [`@${name}`, lines, 'return'].join('\n'));
   this.drawFrames.forEach((game) => subroutines.push([`@${game ? '_drawframe' : '_drawframetitle'}`, ...this.frameLines(game), 'return'].join('\n')));
   if (background) subroutines.push(background.subroutines);
@@ -472,6 +494,7 @@ B7800.finish = function(code) {
   if (text) subroutines.push(text.subroutines);
   if (sound) subroutines.push(sound.subroutines);
   if (speech) subroutines.push(speech.subroutines);
+  if (title) subroutines.push(title.subroutines);
   const triggers = this.triggerProgram();
   if (triggers) subroutines.push(triggers);
   if (sprites) subroutines.push(sprites.subroutines.join('\n'));
@@ -487,7 +510,7 @@ B7800.finish = function(code) {
   if (text) tables.push(text.asmTables);
   if (sound) tables.push(sound.asmTables);
   if (speech && speech.asmTables) tables.push(speech.asmTables);
-  const titleUpdate = this.eventCode('title_update');
+  if (title && title.tables) tables.push(title.tables);
   const options = this.options;
   const keypadSetup = [...this.keypadsUsed].sort().map((port) => `changecontrol ${port} keypad`);
   const program = [
@@ -506,6 +529,7 @@ B7800.finish = function(code) {
     // (The characters first: they start a graphics block, see b7800/background.js.)
     ...(chars ? chars.lines : []),
     ...(sprites ? sprites.graphics : []),
+    ...(title ? title.graphics : []),
     '',
     ...keypadSetup,
     `BACKGRND = $${this.emptyProject ? 'C4' : '00'}`,
@@ -519,19 +543,22 @@ B7800.finish = function(code) {
     ...score.setup,
     ...(text ? text.setup : []),
     ...(sound ? sound.setup : []),
+    ...(title ? title.setup : []),
     '',
     'rem Event: system_start.',
     this.eventCode('system_start'),
     '',
     '@fullgameloop',
     '@title_start_begin',
+    ...this.titleStartLines(),
     this.eventCode('title_start'),
+    ...this.titleStartEndLines(),
     '',
     // (Title screen update is a loop when it has blocks; without, the title screen goes straight on to the game, as on the 2600.)
-    '@title_update_begin',
-    ...(titleUpdate ? [...this.frameLines(), titleUpdate, 'goto title_update_begin'] : []),
+    ...(titleLoop || ['@title_update_begin', ...(titleUpdate ? [...this.frameLines(), titleUpdate, 'goto title_update_begin'] : [])]),
     '',
     '@gameplay_start_begin',
+    ...this.titleLeaveLines(),
     this.eventCode('gameplay_start'),
     '',
     'rem Main loop: one frame of the game each time round.',
@@ -542,6 +569,7 @@ B7800.finish = function(code) {
     'goto main',
     '',
     '@gameover_start_begin',
+    ...this.titleLeaveLines(),
     this.eventCode('gameover_start'),
     '@gameover_update_begin',
     this.eventCode('gameover_update'),
@@ -596,6 +624,7 @@ installSpeech(Blockly, B7800);
 installTriggers(Blockly, B7800);
 installSpriteEffects(Blockly, B7800);
 installPfDraw(Blockly, B7800);
+installTitle(Blockly, B7800);
 
 // Whether a 7800 project has the block (it has code here): the toolbox of a 7800 project shows only these (see filterToolboxFor7800).
 export const supports7800 = (type) => typeof B7800.forBlock[type] === 'function';
