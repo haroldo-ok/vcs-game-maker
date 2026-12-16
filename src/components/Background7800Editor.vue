@@ -252,6 +252,43 @@
           >
             <v-icon>mdi-content-duplicate</v-icon>
           </v-btn>
+          <!-- Import of a Tiled map (utils/tmx-7800.js): into this background, or a new one after it (as the Sprites tab's frame import). -->
+          <v-menu
+            top
+            :close-on-content-click="false"
+            :value="importMenuOpenId === background.id"
+            @input="(open) => { if (!open) importMenuOpenId = null; }"
+          >
+            <template v-slot:activator="{ attrs }">
+              <v-btn
+                icon
+                small
+                title="Import a Tiled map (.tmx) with its tileset images"
+                class="player-icon-btn-size"
+                v-bind="attrs"
+                @click.stop="importMenuOpenId = background.id"
+              >
+                <v-icon>mdi-file-import-outline</v-icon>
+              </v-btn>
+            </template>
+            <v-card @click.native.stop>
+              <v-card-text class="import-tmx-menu">
+                <v-btn
+                  color="primary"
+                  block
+                  title="Select the .tmx together with its tileset images (.png) and any .tsx files it uses"
+                  @click="() => { importMenuOpenId = null; handleImportTmx(background); }"
+                >
+                  Choose .tmx and images&hellip;
+                </v-btn>
+                <v-checkbox
+                  v-model="replaceMapOnImport"
+                  label="Replace this background"
+                  hide-details
+                />
+              </v-card-text>
+            </v-card>
+          </v-menu>
           <!-- (A ROM of this background alone in the emulator, as the 2600 tab's: see buildBackgroundPreviewRom in hooks/rom.js.) -->
           <v-btn
             :title="testingId === background.id ? 'Building...' :
@@ -334,7 +371,10 @@ import PixelEditor from './PixelEditor.vue';
 import Palettes7800 from './Palettes7800.vue';
 import PixelGridToggle from './PixelGridToggle.vue';
 import TileMapCanvas from './TileMapCanvas.vue';
-import {useBackgroundCardColumnsStorage, useBackgroundsStorage, useConfigurationStorage} from '../hooks/project';
+import {useBackgroundCardColumnsStorage, useBackgroundsStorage, useConfigurationStorage, useErrorStorage} from '../hooks/project';
+import {beginCardDelete, recordCardDelete} from '../hooks/delete-history';
+import {openFileDialogMultiple} from '../utils/file';
+import {importTmx7800} from '../utils/tmx-7800';
 import {useCardSelection} from '../hooks/card-selection';
 import {useCollapsedIds} from '../hooks/collapse';
 import {useDragReorder} from '../hooks/drag-reorder';
@@ -679,6 +719,36 @@ export default defineComponent({
       save();
     };
 
+    // Import of a Tiled map (utils/tmx-7800.js): the tiles it needs added to the tile set, its map in this background or a new one after it
+    // (named after the file). One Undo step, as a card delete's (hooks/delete-history.js: a new card numbers the ones after it again).
+    const errorStorage = useErrorStorage();
+    const importMenuOpenId = ref(null);
+    const replaceMapOnImport = ref(false);
+    const handleImportTmx = async (background) => {
+      const files = await openFileDialogMultiple('.tmx,.tsx,.png,.gif,.bmp,.jpg,.jpeg,.webp');
+      if (!files || !files.length) return;
+      let result;
+      try {
+        result = await importTmx7800(files, {format: format.value, tileWidth: tileWidth.value, tileHeight: zoneHeight.value,
+          palettes: palettes.value, tiles: tiles.value, minWidth: screenColumns.value});
+      } catch (err) {
+        errorStorage.value = `Import .tmx: ${err.message}.`;
+        return;
+      }
+      const before = beginCardDelete();
+      data.value.tiles7800.push(...result.newTiles);
+      if (replaceMapOnImport.value) {
+        Vue.set(background, 'map7800', result.map);
+      } else {
+        const copy = {...JSON.parse(JSON.stringify(background)), name: result.name, map7800: result.map};
+        const idMap = insertCardAfter('background', data.value.backgrounds, background, copy);
+        if (idMap) renumbered(idMap);
+      }
+      save();
+      recordCardDelete(before);
+      if (result.notes.length) errorStorage.value = `Imported ${result.name}.tmx, with these changes:\n${result.notes.join('\n')}`;
+    };
+
     onMounted(() => {
       paintTileId.value = (tiles.value[0] || {}).id || 0;
     });
@@ -710,7 +780,7 @@ export default defineComponent({
       dragAttrs, dragCardClass, dragHandleListeners, dragTargetListeners, handleDeselectCards, graphicToolbarHeight,
       strokeKey, save, handleSetFormat, handleAddTile, handleDuplicateTile, handleDeleteTile, handleSetTileField, copiedTilePixels,
       handleCopyTile, handlePasteTile, handlePaint, handlePick, handleResize, sizeFieldsKey, handleSizeFocus, handleSizeInput, handleSizeBlur, handleSetBackgroundName, handleAddMap, handleDeleteMap,
-      handleDuplicateMap,
+      handleDuplicateMap, importMenuOpenId, replaceMapOnImport, handleImportTmx,
       maxTiles: MAX_TILES_7800, maxMapWidth: MAX_MAP_WIDTH_7800, maxMapHeight: MAX_MAP_HEIGHT_7800,
       screenColumns,
       screenRows: computed(() => mapRowsOf(options.value, scoreShown.value)),
@@ -734,6 +804,18 @@ export default defineComponent({
   top: var(--tiles-sticky-top, 0px);
   z-index: 1;
   background-color: #fff;
+}
+
+/* The Import .tmx menu of a background card, as the Sprites tab's frame import menu. */
+.import-tmx-menu {
+  width: 300px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.import-tmx-menu >>> .v-input--selection-controls {
+  margin-top: 0;
 }
 
 .desaturate-app-colors .tiles-section {
